@@ -17,24 +17,24 @@ pub struct TaskEdit {
 
 fn badge(checks: &[Check], unavailable: bool) -> (String, u32) {
     if unavailable {
-        return ("Checks unavailable".into(), 0xf2c478);
+        return ("Checks unavailable".into(), theme::WARNING);
     }
     if checks.is_empty() {
-        return ("No checks".into(), 0xabb9c8);
+        return ("No checks".into(), theme::TEXT_MUTED);
     }
     let stale = checks.iter().filter(|c| c.stale).count();
     let failed = checks.iter().filter(|c| !c.stale && !c.success).count();
     let passed = checks.len() - stale - failed;
     let mut text = format!("{passed} passed");
-    let mut color = 0x7ddba8;
+    let mut color = theme::SUCCESS;
     if failed > 0 {
         text.push_str(&format!("   {failed} failed"));
-        color = 0xff928c;
+        color = theme::DANGER;
     }
     if stale > 0 {
         text.push_str(&format!("   {stale} stale"));
         if failed == 0 {
-            color = 0xf2c478;
+            color = theme::WARNING;
         }
     }
     (text, color)
@@ -127,6 +127,18 @@ impl Workspace {
             .as_ref()
             .filter(|_| p.source.is_none() && p.error.is_none())
             .and_then(|name| data.authors.get(name));
+        // Nothing to show until a goal, walkthrough or check exists. Starting a
+        // team or an agent's `review goal` command fills it in.
+        let empty = data.goal.trim().is_empty()
+            && data.walkthrough.trim().is_empty()
+            && data.checks.is_empty()
+            && p.changes.evidence_error.is_none()
+            && author.is_none()
+            && !p.task_open
+            && p.task_edit.is_none();
+        if empty {
+            return div().into_any_element();
+        }
         let (status, color) = badge(
             &data.checks,
             p.error.is_some() || p.changes.evidence_error.is_some(),
@@ -152,7 +164,7 @@ impl Workspace {
                         data.goal
                             .lines()
                             .find(|s| !s.trim().is_empty())
-                            .unwrap_or("Set task goal")
+                            .unwrap_or("Review goal")
                     }
                     .to_owned(),
                 ),
@@ -162,7 +174,7 @@ impl Workspace {
                     div()
                         .truncate()
                         .text_xs()
-                        .text_color(rgb(0xabb9c8))
+                        .text_color(rgb(theme::TEXT_MUTED))
                         .child(text.clone()),
                 )
             })
@@ -192,7 +204,7 @@ impl Workspace {
             .text_sm()
             .border_b_1()
             .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::SIDEBAR))
+            .bg(rgb(theme::EDITOR))
             .child(header);
         if !p.task_open {
             return panel.into_any_element();
@@ -206,7 +218,7 @@ impl Workspace {
         if let Some(error) = &p.changes.evidence_error {
             details = details.child(
                 div()
-                    .text_color(rgb(0xff928c))
+                    .text_color(rgb(theme::DANGER))
                     .child(format!("Task details unavailable. {error}")),
             );
         }
@@ -221,7 +233,7 @@ impl Workspace {
                         .disabled(edit.saving),
                 )
                 .when_some(edit.error.as_ref(), |d, error| {
-                    d.child(div().text_color(rgb(0xff928c)).child(error.clone()))
+                    d.child(div().text_color(rgb(theme::DANGER)).child(error.clone()))
                 });
             if edit.saving {
                 details = details.child("Saving...");
@@ -260,7 +272,7 @@ impl Workspace {
                     div()
                         .py_1()
                         .text_xs()
-                        .text_color(rgb(0xabb9c8))
+                        .text_color(rgb(theme::TEXT_MUTED))
                         .child("Walkthrough · Reported notes"),
                 )
                 .child(if data.walkthrough.is_empty() {
@@ -274,15 +286,15 @@ impl Workspace {
                 div()
                     .py_2()
                     .text_xs()
-                    .text_color(rgb(0xabb9c8))
+                    .text_color(rgb(theme::TEXT_MUTED))
                     .child("Checks · Most recent first"),
             );
             for check in &data.checks {
                 let (result, color) = match (check.stale || p.error.is_some(), check.success) {
-                    (true, true) => ("Stale - passed", 0xf2c478),
-                    (true, false) => ("Stale - failed", 0xf2c478),
-                    (false, true) => ("Passed", 0x7ddba8),
-                    (false, false) => ("Failed", 0xff928c),
+                    (true, true) => ("Stale - passed", theme::WARNING),
+                    (true, false) => ("Stale - failed", theme::WARNING),
+                    (false, true) => ("Passed", theme::SUCCESS),
+                    (false, false) => ("Failed", theme::DANGER),
                 };
                 details = details
                     .child(

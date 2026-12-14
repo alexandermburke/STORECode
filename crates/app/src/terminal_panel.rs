@@ -478,7 +478,7 @@ impl EntityInputHandler for TerminalPanel {
 
 const FONT_SIZE: f32 = 14.;
 /// Selected cells, after Windows Terminal's selection blue.
-const SELECTED: u32 = 0x264f78;
+const SELECTED: u32 = theme::TERMINAL_SELECTION;
 const LINE_HEIGHT: f32 = 20.;
 
 /// The zero-based cell under the pointer, clamped to the grid.
@@ -598,7 +598,7 @@ impl Render for TerminalPanel {
             body = body.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(0xf2c478))
+                    .text_color(rgb(theme::WARNING))
                     .child(message.to_owned()),
             );
         }
@@ -666,7 +666,7 @@ fn paint_screen(
         let origin = point(bounds.left() + cell * col, bounds.top() + height * row);
         window.paint_quad(fill(
             Bounds::new(origin, size(px(2.), height)),
-            rgb(0xeeeeee),
+            rgb(theme::TEXT),
         ));
     }
 }

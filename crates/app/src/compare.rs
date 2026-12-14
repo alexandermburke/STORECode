@@ -29,24 +29,34 @@ fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) 
         Some(DiffLine::Context { old, new, text }) => {
             (if before { *old } else { *new }, text, None)
         }
-        Some(DiffLine::Removed { old, text }) => (*old, text, Some(0xff8d88)),
-        Some(DiffLine::Added { new, text }) => (*new, text, Some(0x65d6a1)),
-        _ => return cell.bg(rgb(0x191a1c)),
+        Some(DiffLine::Removed { old, text }) => (*old, text, Some(theme::DANGER)),
+        Some(DiffLine::Added { new, text }) => (*new, text, Some(theme::SUCCESS)),
+        _ => return cell.bg(rgb(theme::PANEL)),
     };
     let mut styled = StyledText::new(text.clone());
     if let Some(range) = span.filter(|s| !s.is_empty()) {
         styled = styled.with_highlights([(
             range,
             HighlightStyle {
-                background_color: Some(rgb(if before { 0x763d45 } else { 0x205840 }).into()),
+                background_color: Some(
+                    rgb(if before {
+                        theme::DIFF_REMOVED_WORD
+                    } else {
+                        theme::DIFF_ADDED_WORD
+                    })
+                    .into(),
+                ),
                 color: Some(rgb(0xffffff).into()),
                 ..Default::default()
             },
         )]);
     }
     cell.when_some(accent, |d, c| {
-        d.border_color(rgb(c))
-            .bg(rgb(if before { 0x302326 } else { 0x192b24 }))
+        d.border_color(rgb(c)).bg(rgb(if before {
+            theme::DIFF_REMOVED
+        } else {
+            theme::DIFF_ADDED
+        }))
     })
     .child(
         div()
@@ -54,7 +64,7 @@ fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) 
             .flex_none()
             .text_right()
             .pr_3()
-            .text_color(rgb(accent.unwrap_or(0x818793)))
+            .text_color(rgb(accent.unwrap_or(theme::TEXT_FAINT)))
             .child((number + 1).to_string()),
     )
     .child(
@@ -75,7 +85,7 @@ fn pair_row(diff: &FileDiff, block: usize, i: usize) -> Div {
         .flex()
         .w_full()
         .min_h(px(theme::ROW_HEIGHT))
-        .when(flagged, |d| d.border_y_1().border_color(rgb(0x78b7ff)))
+        .when(flagged, |d| d.border_y_1().border_color(rgb(theme::ACCENT)))
         .when(diff.kind != "Added", |d| {
             d.child(code_cell(
                 pair.before.map(line),
@@ -178,20 +188,20 @@ impl Workspace {
                 d.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xf2c478))
+                        .text_color(rgb(theme::WARNING))
                         .child("Changed again"),
                 )
             })
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0x7ddba8))
+                    .text_color(rgb(theme::SUCCESS))
                     .child(format!("+{}", diff.added)),
             )
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xff928c))
+                    .text_color(rgb(theme::DANGER))
                     .child(format!("-{}", diff.removed)),
             )
             .when(
@@ -278,7 +288,7 @@ impl Workspace {
                 .py_2()
                 .gap_1()
                 .text_sm()
-                .bg(rgb(0x1e2834));
+                .bg(rgb(theme::SURFACE));
             if step.notes.is_empty() || step.rank == 0 {
                 why = why.child(format!("{}   /   {}", step.label, step.question));
             }
@@ -303,12 +313,12 @@ impl Workspace {
                 .px_4()
                 .py_2()
                 .text_xs()
-                .text_color(rgb(0xb0b7c2))
+                .text_color(rgb(theme::TEXT_MUTED))
                 .child(text)
         };
         let caption = div()
             .flex()
-            .bg(rgb(theme::SIDEBAR))
+            .bg(rgb(theme::EDITOR))
             .flex_none()
             .when(diff.kind != "Added", |d| d.child(label(before)))
             .when(!matches!(diff.kind, "Added" | "Deleted"), |d| {
@@ -363,7 +373,7 @@ impl Workspace {
                                             "Add a line comment",
                                         )
                                         .size(px(22.))
-                                        .text_color(rgb(0x94c8ff))
+                                        .text_color(rgb(theme::ACCENT))
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 if this.current().mark_generation == generation

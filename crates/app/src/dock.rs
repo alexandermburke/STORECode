@@ -326,7 +326,7 @@ impl Workspace {
             .px_2()
             .h(px(38.))
             .flex_none()
-            .bg(rgb(theme::SIDEBAR))
+            .bg(rgb(theme::PANEL))
             .border_t_1()
             .border_color(rgb(theme::BORDER));
         for (label, program, description) in [
@@ -425,7 +425,7 @@ impl Workspace {
             bar = bar
                 .child(
                     button("End session?", false)
-                        .text_color(rgb(0xff958a))
+                        .text_color(rgb(theme::DANGER))
                         .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
                 )
                 .child(
@@ -448,7 +448,7 @@ impl Workspace {
                         .px_2()
                         .gap_1()
                         .text_xs()
-                        .text_color(rgb(0x9ecaff))
+                        .text_color(rgb(theme::ACCENT))
                         .child(unread.to_string())
                 })
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -563,10 +563,15 @@ impl Workspace {
                         .py_2()
                         .border_b_1()
                         .border_color(rgb(theme::BORDER))
-                        .child(div().text_xs().text_color(rgb(0x95caff)).child(format!(
-                            "#{}   {}  →  {}{}",
-                            message.id, message.from, message.to, reply
-                        )))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::ACCENT))
+                                .child(format!(
+                                    "#{}   {}  →  {}{}",
+                                    message.id, message.from, message.to, reply
+                                )),
+                        )
                         .child(div().child(message.body.clone())),
                 );
             }

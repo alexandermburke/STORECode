@@ -8,10 +8,10 @@ const MUTED: u32 = theme::TEXT_MUTED;
 
 fn chip(group: Group) -> Div {
     let (fg, bg) = match group {
-        Group::NeedsYou => (0xffd08a, 0x3a2e17),
-        Group::ReadyForReview => (0x9ccbff, 0x1b2a3d),
-        Group::Working => (0x8fd6a8, 0x1d3325),
-        Group::Exited => (MUTED, 0x2a2a2a),
+        Group::NeedsYou => (theme::WARNING, theme::WARNING_BG),
+        Group::ReadyForReview => (theme::ACCENT, theme::ACCENT_BG),
+        Group::Working => (theme::SUCCESS, theme::SUCCESS_BG),
+        Group::Exited => (MUTED, theme::SURFACE),
     };
     div()
         .flex_none()
@@ -144,12 +144,14 @@ impl Workspace {
             .pb_2();
         list = list.child(
             crate::motion::hover("team-overview")
-                .radius(px(0.))
+                .radius(px(6.))
+                .rounded(px(6.))
                 .flex()
                 .items_center()
-                .h(px(34.))
-                .px_3()
-                .mt_1()
+                .h(px(32.))
+                .mx_2()
+                .px_2()
+                .mt_2()
                 .cursor_pointer()
                 .when(d.agent.is_none(), |r| r.bg(rgb(theme::SELECTION)))
                 .child(div().flex_1().child("Team overview"))
@@ -164,7 +166,7 @@ impl Workspace {
         if rows.is_empty() {
             list =
                 list.child(
-                    div().px_3().py_2().text_xs().text_color(rgb(MUTED)).child(
+                    div().px_4().py_2().text_xs().text_color(rgb(MUTED)).child(
                         "No agents yet. Start Codex, Claude or a Team from the panel below.",
                     ),
                 );
@@ -176,7 +178,7 @@ impl Workspace {
             }
             list = list.child(
                 div()
-                    .px_3()
+                    .px_4()
                     .pt_3()
                     .pb_1()
                     .text_xs()
@@ -192,18 +194,16 @@ impl Workspace {
                     .unwrap_or_else(|| "No messages yet".into());
                 list = list.child(
                     crate::motion::hover(ElementId::Name(format!("agent-{name}").into()))
-                        .radius(px(0.))
+                        .radius(px(6.))
+                        .rounded(px(6.))
                         .flex()
                         .flex_col()
                         .gap_0p5()
-                        .px_3()
+                        .mx_2()
+                        .px_2()
                         .py_1p5()
-                        .border_l_2()
-                        .border_color(transparent_black())
                         .cursor_pointer()
-                        .when(selected, |r| {
-                            r.bg(rgb(theme::SELECTION)).border_color(rgb(theme::ACCENT))
-                        })
+                        .when(selected, |r| r.bg(rgb(theme::SELECTION)))
                         .child(
                             div()
                                 .flex()
@@ -211,10 +211,10 @@ impl Workspace {
                                 .gap_2()
                                 .child(div().size(px(7.)).rounded(px(4.)).bg(rgb(
                                     match row.group {
-                                        Group::NeedsYou => 0xffb648,
+                                        Group::NeedsYou => theme::WARNING,
                                         Group::ReadyForReview => theme::ACCENT,
-                                        Group::Working => 0x5fd08a,
-                                        Group::Exited => 0x5a5a5a,
+                                        Group::Working => theme::SUCCESS,
+                                        Group::Exited => theme::TEXT_FAINT,
                                     },
                                 )))
                                 .child(
@@ -239,7 +239,7 @@ impl Workspace {
                                     r.child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0xff958a))
+                                            .text_color(rgb(theme::DANGER))
                                             .child(format!("{} failing", row.failing_checks())),
                                     )
                                 })
@@ -247,7 +247,7 @@ impl Workspace {
                                     r.child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(0xffd08a))
+                                            .text_color(rgb(theme::WARNING))
                                             .child(format!("{} new", row.unread)),
                                     )
                                 }),
@@ -413,7 +413,7 @@ impl Workspace {
                 )
                 .border_1()
                 .border_color(rgb(theme::BORDER))
-                .text_color(rgb(0xff958a))
+                .text_color(rgb(theme::DANGER))
                 .on_click(cx.listener(move |this, _, w, cx| this.stop_agent(&stop, w, cx))),
             );
         }
@@ -508,8 +508,8 @@ impl Workspace {
                     .p_3()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(0x6b5320))
-                    .bg(rgb(0x2a2214))
+                    .border_color(rgb(theme::WARNING_BORDER))
+                    .bg(rgb(theme::WARNING_BG))
                     .child(question.clone()),
             );
         }
@@ -520,7 +520,7 @@ impl Workspace {
                     div()
                         .flex()
                         .gap_2()
-                        .text_color(rgb(0xffd08a))
+                        .text_color(rgb(theme::WARNING))
                         .child("!")
                         .child(concern),
                 );
@@ -532,7 +532,7 @@ impl Workspace {
             let mut list = div().flex().flex_col().gap_1();
             for item in &status.plan {
                 let (mark, color) = match item.state {
-                    StepState::Done => ("✓", 0x8fd6a8),
+                    StepState::Done => ("✓", theme::SUCCESS),
                     StepState::Active => ("▸", theme::ACCENT),
                     StepState::Pending => ("○", MUTED),
                 };
@@ -565,9 +565,9 @@ impl Workspace {
         }
         for check in &status.checks {
             let (label, color) = match check.outcome {
-                CheckOutcome::Pass => ("Pass", 0x8fd6a8),
-                CheckOutcome::Fail => ("Fail", 0xff958a),
-                CheckOutcome::Pending => ("Pending", 0xffd08a),
+                CheckOutcome::Pass => ("Pass", theme::SUCCESS),
+                CheckOutcome::Fail => ("Fail", theme::DANGER),
+                CheckOutcome::Pending => ("Pending", theme::WARNING),
                 CheckOutcome::Skipped => ("Skipped", MUTED),
             };
             checks = checks.child(
@@ -610,7 +610,7 @@ impl Workspace {
                         .child(
                             div()
                                 .w(px(96.))
-                                .text_color(rgb(if in_git { 0x8fd6a8 } else { MUTED }))
+                                .text_color(rgb(if in_git { theme::SUCCESS } else { MUTED }))
                                 .child(if in_git { "Changed" } else { "No changes" }),
                         )
                         .child(div().font_family(theme::MONO_FONT).child(path.clone())),
@@ -640,7 +640,7 @@ fn message_row(m: &store_code_agents::relay::Message, count: usize) -> Div {
                 .flex()
                 .gap_2()
                 .text_xs()
-                .text_color(rgb(if to_you { 0xffd08a } else { MUTED }))
+                .text_color(rgb(if to_you { theme::WARNING } else { MUTED }))
                 .child(format!("#{}  {} → {}", m.id, label(&m.from), label(&m.to)))
                 .when(count > 1, |d| d.child(format!("×{count}"))),
         )

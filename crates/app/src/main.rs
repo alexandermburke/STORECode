@@ -1,5 +1,6 @@
 //! STORE Code. Open one or more local reviews with optional --base <revision>.
 mod anchor;
+mod chrome;
 mod compare;
 mod controls;
 mod dock;
@@ -376,6 +377,7 @@ fn main() -> anyhow::Result<()> {
                 },
                 cx,
                 move |window, cx| {
+                    chrome::match_title_bar(window);
                     let view = cx.new(|cx| {
                         let mut ws = Workspace::new(paths, active, revision, cx);
                         ws.probe = probe;

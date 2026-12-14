@@ -18,16 +18,33 @@ pub(super) fn button(label: &'static str, active: bool) -> Hover {
         .whitespace_nowrap()
         .cursor_pointer()
         .when(active, |d| d.bg(rgb(theme::SELECTION)))
-        .text_color(rgb(if active { 0xffffff } else { theme::TEXT }))
+        .text_color(rgb(if active { 0xffffff } else { theme::TEXT_MUTED }))
         .child(label)
+}
+
+/// A pill that groups mutually exclusive buttons, like Codex's mode switches.
+pub(super) fn segment() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(theme::SURFACE))
+}
+
+/// A button inside [`segment`].
+pub(super) fn segment_button(label: &'static str, active: bool) -> Hover {
+    button(label, active).h(px(24.)).rounded(px(6.))
 }
 
 pub(super) fn kind_color(kind: &str) -> u32 {
     match kind {
-        "Added" => 0x7ddba8,
-        "Modified" => 0xf2c478,
-        "Deleted" | "Unavailable" => 0xff928c,
-        "Back to base" => 0x96bcff,
+        "Added" => theme::SUCCESS,
+        "Modified" => theme::WARNING,
+        "Deleted" | "Unavailable" => theme::DANGER,
+        "Back to base" => theme::ACCENT,
         _ => theme::TEXT_MUTED,
     }
 }
@@ -96,21 +113,22 @@ impl Workspace {
         let hint = format!("{path}   ·   {description}");
         let index = self.active;
         hover(("path", i))
-            .radius(px(0.))
+            .radius(px(6.))
+            .rounded(px(6.))
             .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
             .flex()
             .w_full()
             .items_center()
             .gap_2()
-            .px_3()
-            .h(px(31.))
+            .px_2()
+            .h(px(30.))
             .when(active, |d| d.bg(rgb(theme::SELECTION)))
             .cursor_pointer()
             .child(
                 div()
                     .w(px(12.))
                     .flex_none()
-                    .text_color(rgb(0x93baff))
+                    .text_color(rgb(theme::ACCENT))
                     .child(mark),
             )
             .child(
@@ -187,18 +205,16 @@ impl Workspace {
             projects = projects.child(
                 hover(("project", i))
                     .group("project-row")
-                    .radius(px(0.))
+                    .radius(px(6.))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(34.))
-                    .border_l_2()
-                    .border_color(transparent_black())
-                    .px_3()
+                    .h(px(32.))
+                    .mx_2()
+                    .px_2()
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .when(i == self.active, |d| {
-                        d.bg(rgb(theme::SELECTION)).border_color(rgb(theme::ACCENT))
-                    })
+                    .when(i == self.active, |d| d.bg(rgb(theme::SELECTION)))
                     .child(
                         div()
                             .flex_1()
@@ -212,12 +228,17 @@ impl Workspace {
                             div()
                                 .id(("sessions", i))
                                 .flex_none()
-                                .text_color(rgb(0x95caff))
+                                .text_color(rgb(theme::ACCENT))
                                 .child(glyph(IconName::SquareTerminal))
                                 .tooltip(move |w, cx| Tooltip::new(info.clone()).build(w, cx)),
                         )
                     })
-                    .child(div().text_xs().text_color(rgb(0xabb9c8)).child(badge))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(badge),
+                    )
                     .when(open > 1, |d| {
                         d.child(
                             icon_button(
@@ -254,10 +275,13 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_3()
+                        .mx_2()
+                        .mt_1()
+                        .px_2()
                         .py_1()
+                        .rounded(px(6.))
                         .text_xs()
-                        .bg(rgb(theme::SELECTION))
+                        .bg(rgb(theme::DANGER_BG))
                         .child(div().flex_1().child(format!(
                             "Remove and end {running} running session{}?",
                             if running == 1 { "" } else { "s" }
@@ -265,7 +289,7 @@ impl Workspace {
                         .child(
                             button("Remove", false)
                                 .h(px(22.))
-                                .text_color(rgb(0xff958a))
+                                .text_color(rgb(theme::DANGER))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.close_project(i, cx)),
                                 ),
@@ -286,35 +310,39 @@ impl Workspace {
         } else {
             current.layout.sections.len()
         };
-        let mut tabs = div()
+        let mut views = segment();
+        for (all, label) in [(false, "Review queue"), (true, "All files")] {
+            views = views.child(segment_button(label, all == current.all_files).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    let p = &mut this.projects[this.active];
+                    p.all_files = all;
+                    if !all {
+                        p.source = None;
+                    }
+                    p.file_scroll = UniformListScrollHandle::new();
+                    cx.notify();
+                }),
+            ));
+        }
+        let tabs = div()
             .flex()
             .items_center()
             .gap_1()
-            .p_2()
+            .mx_2()
+            .mt_2()
+            .mb_1()
+            .pt_2()
             .border_t_1()
-            .border_color(rgb(theme::BORDER));
-        for (all, label) in [(false, "Review queue"), (true, "All files")] {
-            tabs = tabs.child(
-                button(label, all == current.all_files).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let p = &mut this.projects[this.active];
-                        p.all_files = all;
-                        if !all {
-                            p.source = None;
-                        }
-                        p.file_scroll = UniformListScrollHandle::new();
-                        cx.notify();
-                    },
-                )),
+            .border_color(rgb(theme::BORDER))
+            .child(views)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(n.to_string()),
             );
-        }
-        tabs = tabs.child(div().flex_1()).child(
-            div()
-                .px_2()
-                .text_xs()
-                .text_color(rgb(theme::TEXT_MUTED))
-                .child(n.to_string()),
-        );
         div()
             .w(px(width))
             .flex_none()
@@ -329,14 +357,20 @@ impl Workspace {
                     .justify_between()
                     .px_3()
                     .h(px(44.))
-                    .child(div().text_xs().text_color(rgb(0xb5bbc4)).child("Projects"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child("Projects"),
+                    )
                     .child(
                         icon_button("add-project", IconName::FolderOpen, "Add project (Ctrl+O)")
                             .w_auto()
                             .px_2()
                             .gap_2()
                             .child("Add project")
-                            .text_color(rgb(0x9ecaff))
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_MUTED))
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
                             ),
@@ -347,7 +381,7 @@ impl Workspace {
                     div()
                         .px_3()
                         .py_2()
-                        .text_color(rgb(0xff958a))
+                        .text_color(rgb(theme::DANGER))
                         .child(err.clone()),
                 )
             })
@@ -366,6 +400,7 @@ impl Workspace {
                         }),
                     )
                     .track_scroll(&current.file_scroll)
+                    .px_2()
                     .size_full(),
                 ))
             })
@@ -401,18 +436,22 @@ impl Workspace {
                 })),
             )
             .child(separator());
+        let mut range = segment();
         for (since, label) in [(true, "Since review"), (false, "All changes")] {
-            bar = bar.child(button(label, p.since == since).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let p = &mut this.projects[this.active];
-                    p.since = since;
-                    p.rebuild();
-                    cx.notify();
-                },
-            )));
+            range = range.child(
+                segment_button(label, p.since == since).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let p = &mut this.projects[this.active];
+                        p.since = since;
+                        p.rebuild();
+                        cx.notify();
+                    },
+                )),
+            );
         }
+        bar = bar.child(range);
         bar = bar.child(div().flex_1());
-        let mut groups = div().flex().items_center().gap_1();
+        let mut groups = segment();
         let has_groups = p.focused
             && !p.expanded
             && p.layout.agent_count > 0
@@ -428,7 +467,7 @@ impl Workspace {
                     continue;
                 }
                 groups = groups.child(
-                    button(label, (p.local_checks && local_count > 0) == local)
+                    segment_button(label, (p.local_checks && local_count > 0) == local)
                         .child(div().ml_1().text_xs().child(count.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let p = &mut this.projects[this.active];
@@ -449,9 +488,10 @@ impl Workspace {
             }
         }
         let orchestrate = p.dock.orchestrate;
+        let mut modes = segment();
         for (focused, label) in [(true, "Focus"), (false, "Continuous")] {
-            bar = bar.child(
-                button(
+            modes = modes.child(
+                segment_button(
                     label,
                     !orchestrate && p.focused == focused && p.source.is_none(),
                 )
@@ -473,8 +513,8 @@ impl Workspace {
             );
         }
         let waiting = self.needs_you();
-        bar = bar.child(
-            button("Orchestrate", orchestrate)
+        modes = modes.child(
+            segment_button("Orchestrate", orchestrate)
                 .gap_1()
                 .when(waiting > 0, |b| {
                     b.child(
@@ -482,8 +522,8 @@ impl Workspace {
                             .px_1()
                             .rounded(px(8.))
                             .text_xs()
-                            .bg(rgb(0x3a2e17))
-                            .text_color(rgb(0xffd08a))
+                            .bg(rgb(theme::WARNING_BG))
+                            .text_color(rgb(theme::WARNING))
                             .child(waiting.to_string()),
                     )
                 })
@@ -492,6 +532,7 @@ impl Workspace {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.set_orchestrate(true, cx))),
         );
+        bar = bar.child(modes);
         div().flex_none().child(bar).children(secondary)
     }
 
@@ -517,7 +558,11 @@ impl Workspace {
             false,
         )
         .when(!p.focused, |d| d.h(px(22.)).text_xs())
-        .bg(rgb(if reviewed { 0x244037 } else { 0x225e96 }))
+        .bg(rgb(if reviewed {
+            theme::SUCCESS_BG
+        } else {
+            theme::PRIMARY
+        }))
         .text_color(rgb(0xffffff))
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.active != index {
@@ -562,13 +607,13 @@ impl Workspace {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x80c990))
+                        .text_color(rgb(theme::SUCCESS))
                         .child(format!("+{}", diff.added)),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xff958a))
+                        .text_color(rgb(theme::DANGER))
                         .child(format!("-{}", diff.removed)),
                 )
                 .child(div().flex_1());
@@ -608,7 +653,9 @@ impl Workspace {
             ),
         };
         line.bg(rgb(background))
-            .when(project.hunk == Some(row), |d| d.bg(rgb(0x184e70)))
+            .when(project.hunk == Some(row), |d| {
+                d.bg(rgb(theme::DIFF_CURRENT))
+            })
             .font_family(theme::MONO_FONT)
             .child(text)
             .into_any_element()
@@ -733,21 +780,21 @@ impl Render for Workspace {
                     ))
                     .child(
                         div()
-                            .text_color(rgb(0x7ddba8))
+                            .text_color(rgb(theme::SUCCESS))
                             .child(format!("+{}", p.layout.added)),
                     )
                     .child(
                         div()
-                            .text_color(rgb(0xff928c))
+                            .text_color(rgb(theme::DANGER))
                             .child(format!("-{}", p.layout.removed)),
                     )
             })
             .child(
                 div()
                     .text_color(rgb(if p.error.is_some() {
-                        0xff958a
+                        theme::DANGER
                     } else {
-                        0x80c990
+                        theme::SUCCESS
                     }))
                     .child(if p.error.is_some() {
                         "Retrying"
@@ -832,11 +879,11 @@ impl Render for Workspace {
                                     .border_color(rgb(theme::BORDER))
                             })
                             .when(!full,|d|d.child(self.toolbar(compact,cx)).when(!orchestrating, |d| d.child(self.task_panel(cx)).child(self.feedback_view(cx)))
-                            .when_some(p.save_error.as_ref().or(p.changes.storage_error.as_ref()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
+                            .when_some(p.save_error.as_ref().or(p.changes.storage_error.as_ref()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::WARNING))
                                 .child(error.clone())))
-                            .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
+                            .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::WARNING))
                                 .child(format!("Agent suggestions unavailable. Showing local priorities. {error}"))))
-                            .when_some(p.error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xff958a))
+                            .when_some(p.error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::DANGER))
                                 .child(format!("Review unavailable or stale. Retrying automatically. {error}"))))
                             .child(if orchestrating { self.orchestrate_view(cx) } else { motion::enter(review_key, self.review(cx)).into_any_element() }))
                             .child(self.terminal_view(compact,cx)),

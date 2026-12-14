@@ -168,7 +168,7 @@ impl Workspace {
         let mut panel = div()
             .id(("feedback", project))
             .flex_none()
-            .bg(rgb(theme::SIDEBAR))
+            .bg(rgb(theme::SURFACE))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
             .text_sm()
@@ -192,7 +192,9 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .when(outdated, |d| d.text_color(rgb(0xff928c)).child("Stale - "))
+                            .when(outdated, |d| {
+                                d.text_color(rgb(theme::DANGER)).child("Stale - ")
+                            })
                             .child(format!("{}:{} - {}", anchor.path, anchor.line, text)),
                     )
                     .when(!f.sending, |d| {
@@ -273,7 +275,7 @@ impl Workspace {
         }
         panel
             .when_some(f.error.as_ref(), |d, error| {
-                d.child(div().text_color(rgb(0xff928c)).child(error.clone()))
+                d.child(div().text_color(rgb(theme::DANGER)).child(error.clone()))
             })
             .into_any_element()
     }

@@ -102,6 +102,24 @@ impl Workspace {
             return;
         };
         let text = input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        // The team goal doubles as the review goal, so it is typed once.
+        if p.changes.evidence.goal.trim().is_empty() {
+            let root = p.path.clone();
+            let base = p.changes.base.clone();
+            let goal = text.clone();
+            let walkthrough = p.changes.evidence.walkthrough.clone();
+            let pending = p.pending.clone();
+            cx.background_spawn(async move {
+                match store_code_git::evidence::save_text(&root, &base, &goal, &walkthrough) {
+                    Ok(()) => pending.store(true, std::sync::atomic::Ordering::Release),
+                    Err(error) => eprintln!("Could not save the team goal for review: {error:#}"),
+                }
+            })
+            .detach();
+        }
         if let Some(lead) = &d.team.existing_lead {
             let index = self.active;
             let mut members = self.open_agents();
@@ -301,7 +319,7 @@ impl Workspace {
                         },
                         false,
                     )
-                    .text_color(rgb(0xff958a))
+                    .text_color(rgb(theme::DANGER))
                     .on_click(cx.listener(|this, _, w, cx| this.stop_team(w, cx))),
                 ),
             );
@@ -352,7 +370,11 @@ impl Workspace {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(if alive { 0x7ddba8 } else { theme::TEXT_MUTED }))
+                                .text_color(rgb(if alive {
+                                    theme::SUCCESS
+                                } else {
+                                    theme::TEXT_MUTED
+                                }))
                                 .child(if alive { "Open" } else { "Closed" }),
                         )
                         .child(div().flex_1().truncate().child(text))
@@ -468,14 +490,18 @@ impl Workspace {
                     );
                 }
             } else {
+                let mut lead = crate::view::segment();
                 for (label, claude) in [("Codex", false), ("Claude", true)] {
-                    choices = choices.child(button(label, t.lead_claude == claude).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.projects[this.active].dock.team.lead_claude = claude;
-                            cx.notify();
-                        }),
-                    ));
+                    lead = lead.child(
+                        crate::view::segment_button(label, t.lead_claude == claude).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.projects[this.active].dock.team.lead_claude = claude;
+                                cx.notify();
+                            }),
+                        ),
+                    );
                 }
+                choices = choices.child(lead);
                 choices = choices.child(separator()).child("Workers");
                 for (name, claude, count) in [("Codex", false, t.codex), ("Claude", true, t.claude)]
                 {
@@ -507,7 +533,7 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .rounded_md()
-                            .bg(rgb(theme::SIDEBAR))
+                            .bg(rgb(theme::SURFACE))
                             .child(control(false))
                             .child(format!("{count} {name}"))
                             .child(control(true)),
@@ -533,7 +559,7 @@ impl Workspace {
                     else if t.codex+t.claude==0 {"Choose 1 to 4 workers."}
                     else if p.error.is_some() {"Open a working Git project to start a team."}
                     else {"All selected agents receive this goal and share the checkout. The lead assigns work and reviews replies. Provider usage applies."}))
-                .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(0x225e96))
+                .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(theme::PRIMARY))
                     .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
         }
         body.into_any_element()

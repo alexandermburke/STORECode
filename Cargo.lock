@@ -6438,11 +6438,13 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "gpui-kit",
+ "raw-window-handle",
  "serde_json",
  "store_code_agents",
  "store_code_core",
  "store_code_git",
  "store_code_terminal",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
