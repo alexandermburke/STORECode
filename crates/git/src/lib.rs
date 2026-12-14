@@ -16,6 +16,7 @@ pub mod plan;
 mod priority;
 mod review;
 mod review_store;
+pub mod session;
 mod steps;
 mod test_context;
 pub mod watch;

@@ -1,4 +1,5 @@
 //! Tab and focus management. InteractiveTerminal owns PTY IO on a worker.
+mod orchestrate;
 mod team_panel;
 use super::*;
 use crate::controls::{icon_button, separator};
@@ -35,6 +36,13 @@ pub struct Dock {
     relay: Arc<OnceLock<Result<Relay, String>>>,
     snapshot: Snapshot,
     seen: u64,
+    /// Orchestrate mode replaces the review with the agent overview.
+    pub orchestrate: bool,
+    /// Agent shown in Orchestrate. `None` shows the team overview.
+    agent: Option<String>,
+    /// Newest message to the reviewer opened per agent.
+    agent_seen: std::collections::HashMap<String, u64>,
+    stop_confirm: bool,
 }
 
 impl Dock {
@@ -63,6 +71,11 @@ impl Dock {
             .iter()
             .filter(|m| m.id > self.seen)
             .count()
+    }
+
+    /// Sessions still running in this project.
+    pub fn running(&self) -> usize {
+        self.tabs.iter().filter(|t| !t.exited).count()
     }
 
     pub fn summary(&self) -> String {
@@ -346,13 +359,12 @@ impl Workspace {
                         cx.notify();
                     }));
                 tabs = tabs.child(
-                    div()
+                    crate::motion::hover(("tab-shell", i))
                         .flex_none()
                         .flex()
                         .items_center()
                         .rounded_md()
                         .when(active, |b| b.bg(rgb(theme::SELECTION)))
-                        .when(!active, |b| b.hover(|d| d.bg(rgb(theme::HOVER))))
                         .child(tab_label)
                         .when(active && !d.confirm, |b| {
                             b.child(
@@ -478,7 +490,12 @@ impl Workspace {
             dock = dock.child("Starting session...");
         }
         if d.team.visible {
-            return dock.child(self.team_view(cx)).into_any_element();
+            return dock
+                .child(crate::motion::enter(
+                    ElementId::Name(format!("dock-team-{}", self.active).into()),
+                    self.team_view(cx),
+                ))
+                .into_any_element();
         }
         if d.feed {
             let mut log = div()
@@ -511,9 +528,13 @@ impl Workspace {
                         .child(div().child(message.body.clone())),
                 );
             }
-            dock = dock.child(log);
+            dock = dock.child(crate::motion::enter(
+                ElementId::Name(format!("dock-feed-{}", self.active).into()),
+                log,
+            ));
         } else if let Some(tab) = d.tabs.get(d.active) {
-            dock = dock.child(
+            dock = dock.child(crate::motion::enter(
+                ElementId::Name(format!("dock-tab-{}-{}", self.active, d.active).into()),
                 div()
                     .flex_1()
                     .min_h_0()
@@ -522,7 +543,7 @@ impl Workspace {
                     .px_2()
                     .overflow_hidden()
                     .child(tab.panel.clone()),
-            );
+            ));
         }
         dock.into_any_element()
     }

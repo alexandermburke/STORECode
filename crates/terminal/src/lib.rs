@@ -11,7 +11,7 @@ mod interactive;
 mod screen;
 
 pub use input::TerminalKey;
-pub use interactive::{Frame, InteractiveTerminal};
+pub use interactive::{Frame, InteractiveTerminal, Select};
 pub use screen::{Run, Screen};
 
 use alacritty_terminal::event::{Event, EventListener};

@@ -6,6 +6,7 @@ mod dock;
 mod feedback;
 mod folders;
 mod measure;
+mod motion;
 mod navigation;
 mod project;
 mod task_panel;
@@ -45,15 +46,20 @@ struct Workspace {
     dock_height: f32,
     drag: Option<view::Drag>,
     focus: FocusHandle,
+    /// The opening splash is still on screen.
+    intro: bool,
+    /// Project whose running sessions the next remove click will end.
+    removing: Option<usize>,
 }
 
 impl Workspace {
-    fn new(paths: Vec<PathBuf>, revision: String, cx: &mut Context<Self>) -> Self {
+    fn new(paths: Vec<PathBuf>, active: usize, revision: String, cx: &mut Context<Self>) -> Self {
+        let active = active.min(paths.len().saturating_sub(1));
         let mut workspace = Self {
             probe: None,
             measuring: false,
             projects: paths.into_iter().map(Project::new).collect(),
-            active: 0,
+            active,
             revision,
             folder_error: None,
             sidebar: true,
@@ -61,7 +67,19 @@ impl Workspace {
             dock_height: view::DOCK_DEFAULT,
             drag: None,
             focus: cx.focus_handle(),
+            intro: true,
+            removing: None,
         };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(motion::INTRO + Duration::from_millis(60))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.intro = false;
+                cx.notify();
+            });
+        })
+        .detach();
         for index in 0..workspace.projects.len() {
             workspace.refresh(index, cx);
         }
@@ -70,10 +88,12 @@ impl Workspace {
             let reviews: Vec<_> = this
                 .projects
                 .iter()
-                .filter(|p| p.changes.review_generation() > 0)
+                .filter(|p| !p.closed && p.changes.review_generation() > 0)
                 .map(|p| p.changes.clone())
                 .collect();
+            let session = this.session();
             cx.background_spawn(async move {
+                write_session(&session);
                 for changes in reviews {
                     if let Err(error) = changes.save_review() {
                         eprintln!("Could not save review marks: {error:#}");
@@ -93,6 +113,9 @@ impl Workspace {
                 if this
                     .update(cx, |this, cx| {
                         for index in 0..this.projects.len() {
+                            if this.projects[index].closed {
+                                continue;
+                            }
                             if this.projects[index].dock.update(cx) {
                                 cx.notify();
                             }
@@ -113,6 +136,30 @@ impl Workspace {
         })
         .detach();
         workspace
+    }
+
+    /// Open projects in sidebar order and the position of the one in view.
+    fn session(&self) -> store_code_git::session::Session {
+        let open: Vec<_> = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.closed)
+            .collect();
+        store_code_git::session::Session {
+            active: open
+                .iter()
+                .position(|(i, _)| *i == self.active)
+                .unwrap_or(0),
+            projects: open.into_iter().map(|(_, p)| p.path.clone()).collect(),
+        }
+    }
+
+    /// Remember the open projects for the next launch. Runs off the UI thread.
+    fn save_session(&self, cx: &mut Context<Self>) {
+        let session = self.session();
+        cx.background_spawn(async move { write_session(&session) })
+            .detach();
     }
 
     fn current(&self) -> &Project {
@@ -237,10 +284,35 @@ fn options(args: impl IntoIterator<Item = String>) -> anyhow::Result<(Vec<PathBu
             _ => paths.push(PathBuf::from(arg)),
         }
     }
-    if paths.is_empty() {
-        paths.push(std::env::current_dir()?);
-    }
     Ok((paths, base))
+}
+
+fn write_session(session: &store_code_git::session::Session) {
+    let result = store_code_git::session::default_path()
+        .and_then(|path| store_code_git::session::save(&path, session));
+    if let Err(error) = result {
+        eprintln!("Could not save open projects: {error:#}");
+    }
+}
+
+/// Projects named on the command line win. Otherwise reopen the last session,
+/// then fall back to the current folder.
+fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize)> {
+    if !paths.is_empty() {
+        return Ok((paths, 0));
+    }
+    let last = store_code_git::session::default_path()
+        .and_then(|path| store_code_git::session::load(&path))
+        .unwrap_or_else(|error| {
+            eprintln!("Could not restore open projects: {error:#}");
+            None
+        })
+        .unwrap_or_default()
+        .existing();
+    if last.projects.is_empty() {
+        return Ok((vec![std::env::current_dir()?], 0));
+    }
+    Ok((last.projects, last.active))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -274,6 +346,7 @@ fn main() -> anyhow::Result<()> {
         None
     };
     let (paths, revision) = options(args)?;
+    let (paths, active) = startup_projects(paths)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
@@ -304,7 +377,7 @@ fn main() -> anyhow::Result<()> {
                 cx,
                 move |window, cx| {
                     let view = cx.new(|cx| {
-                        let mut ws = Workspace::new(paths, revision, cx);
+                        let mut ws = Workspace::new(paths, active, revision, cx);
                         ws.probe = probe;
                         ws
                     });
@@ -330,6 +403,6 @@ mod tests {
         assert_eq!(paths, vec![PathBuf::from("one"), PathBuf::from("two")]);
         assert_eq!(base, "HEAD~1");
         assert!(options(["--base".into()]).is_err());
-        assert_eq!(options([]).unwrap().1, "HEAD");
+        assert_eq!(options([]).unwrap(), (Vec::new(), "HEAD".into()));
     }
 }

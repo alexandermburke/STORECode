@@ -9,7 +9,6 @@ pub const TAB_ACTIVE: u32 = 0x2f2f2f;
 pub const ROW_HEIGHT: f32 = 24.;
 pub const BORDER: u32 = 0x2e2e2e;
 pub const SELECTION: u32 = 0x303030;
-pub const HOVER: u32 = 0x282828;
 pub const TEXT: u32 = 0xececec;
 pub const TEXT_MUTED: u32 = 0x8f8f8f;
 /// The one accent: active items, unread dots and drag handles.

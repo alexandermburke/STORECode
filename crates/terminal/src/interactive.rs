@@ -3,7 +3,12 @@ use super::{
     input::{paste, wheel},
     GridSize, Listener, Screen, SpawnOptions, TerminalEvent, TerminalKey, TerminalSession,
 };
-use alacritty_terminal::{grid::Scroll, term::Term};
+use alacritty_terminal::{
+    grid::{Dimensions, Scroll},
+    index::{Column, Point, Side},
+    selection::{Selection, SelectionType},
+    term::{viewport_to_point, Term},
+};
 use anyhow::{ensure, Result};
 use parking_lot::Mutex;
 use std::sync::{
@@ -27,6 +32,66 @@ enum Request {
         row: usize,
         shift: bool,
     },
+    Select(Select),
+}
+
+/// Mouse selection in viewport cells. The grid keeps it stable while scrolling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Select {
+    /// `clicks`: 1 selects characters, 2 words and 3 or more whole lines.
+    Start {
+        column: usize,
+        row: usize,
+        right_half: bool,
+        clicks: usize,
+    },
+    Extend {
+        column: usize,
+        row: usize,
+        right_half: bool,
+    },
+    Clear,
+}
+
+fn apply_selection<T: alacritty_terminal::event::EventListener>(
+    term: &mut Term<T>,
+    select: Select,
+) {
+    let point = |column: usize, row: usize| {
+        let row = row.min(term.screen_lines().saturating_sub(1));
+        let column = column.min(term.columns().saturating_sub(1));
+        viewport_to_point(
+            term.grid().display_offset(),
+            Point::new(row, Column(column)),
+        )
+    };
+    let side = |right: bool| if right { Side::Right } else { Side::Left };
+    match select {
+        Select::Start {
+            column,
+            row,
+            right_half,
+            clicks,
+        } => {
+            let ty = match clicks {
+                0 | 1 => SelectionType::Simple,
+                2 => SelectionType::Semantic,
+                _ => SelectionType::Lines,
+            };
+            term.selection = Some(Selection::new(ty, point(column, row), side(right_half)));
+        }
+        Select::Extend {
+            column,
+            row,
+            right_half,
+        } => {
+            let at = point(column, row);
+            if let Some(selection) = term.selection.as_mut() {
+                selection.update(at, side(right_half));
+            }
+        }
+        Select::Clear => term.selection = None,
+    }
 }
 
 #[derive(Default)]
@@ -99,8 +164,11 @@ impl InteractiveTerminal {
                     };
                     let result = match request {
                         Request::Key(key) => {
-                            // Typing returns to the live screen, as in VS Code.
-                            session.term.lock().scroll_display(Scroll::Bottom);
+                            // Typing returns to the live screen and ends a selection.
+                            let mut term = session.term.lock();
+                            term.scroll_display(Scroll::Bottom);
+                            term.selection = None;
+                            drop(term);
                             let bytes = key.encode(session.with_term(|term| *term.mode()));
                             if bytes.is_empty() {
                                 continue;
@@ -113,6 +181,10 @@ impl InteractiveTerminal {
                                 .and_then(|bytes| session.write(&bytes))
                         }
                         Request::Resize(size) => session.resize(size),
+                        Request::Select(select) => {
+                            apply_selection(&mut *session.term.lock(), select);
+                            Ok(())
+                        }
                         Request::Wheel {
                             lines,
                             column,
@@ -172,6 +244,10 @@ impl InteractiveTerminal {
         })
     }
 
+    pub fn select(&self, select: Select) -> Result<()> {
+        self.send(Request::Select(select))
+    }
+
     pub fn resize(&self, size: GridSize) -> Result<()> {
         ensure!(size.cols >= 2 && size.rows > 0, "Invalid terminal size.");
         self.send(Request::Resize(size))
@@ -217,6 +293,54 @@ mod tests {
             assert!(Instant::now() < deadline, "Last frame: {last:?}");
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    fn mouse_selection_copies_characters_words_and_lines() {
+        use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+        let mut term = Term::new(
+            Default::default(),
+            &GridSize { cols: 20, rows: 3 },
+            VoidListener,
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"hello world\r\nsecond line");
+        let start = |column, clicks| Select::Start {
+            column,
+            row: 0,
+            right_half: false,
+            clicks,
+        };
+        apply_selection(&mut term, start(0, 1));
+        apply_selection(
+            &mut term,
+            Select::Extend {
+                column: 4,
+                row: 0,
+                right_half: true,
+            },
+        );
+        let screen = Screen::capture(&term);
+        assert_eq!(screen.selection.as_deref(), Some("hello"));
+        assert!(screen.rows[0][0].selected && screen.rows[0][0].text == "hello");
+        assert!(!screen.rows[0][1].selected);
+        apply_selection(&mut term, start(8, 2));
+        assert_eq!(Screen::capture(&term).selection.as_deref(), Some("world"));
+        apply_selection(&mut term, start(3, 3));
+        apply_selection(
+            &mut term,
+            Select::Extend {
+                column: 0,
+                row: 1,
+                right_half: false,
+            },
+        );
+        assert_eq!(
+            Screen::capture(&term).selection.as_deref(),
+            Some("hello world\nsecond line")
+        );
+        apply_selection(&mut term, Select::Clear);
+        assert_eq!(Screen::capture(&term).selection, None);
     }
 
     #[test]

@@ -160,6 +160,13 @@ impl Workspace {
                                 .iter()
                                 .position(|p| same_checkout(&p.path, &path))
                             {
+                                if this.projects[index].closed {
+                                    // Reopen in the old slot with fresh state.
+                                    let mut project = Project::new(path);
+                                    project.revision = Some("HEAD".into());
+                                    this.projects[index] = project;
+                                    this.refresh(index, cx);
+                                }
                                 this.active = index;
                             } else {
                                 let mut project = Project::new(path);
@@ -172,10 +179,43 @@ impl Workspace {
                         Err(error) => this.folder_error = Some(error),
                     }
                 }
+                this.save_session(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Remove a project from the sidebar. Files and saved review marks stay.
+    /// Ends the project's terminals, so running sessions need a second click.
+    pub fn close_project(&mut self, index: usize, cx: &mut Context<Self>) {
+        let open = self.projects.iter().filter(|p| !p.closed).count();
+        let Some(project) = self.projects.get(index).filter(|p| !p.closed) else {
+            return;
+        };
+        if open <= 1 {
+            return;
+        }
+        let running = project.dock.running();
+        if running > 0 && self.removing != Some(index) {
+            self.removing = Some(index);
+            cx.notify();
+            return;
+        }
+        self.removing = None;
+        if project.changes.review_generation() > 0 {
+            self.save_marks(index, cx);
+        }
+        let p = &mut self.projects[index];
+        p.closed = true;
+        p.watch = None;
+        // Dropping the dock ends its terminals and the project relay.
+        p.dock = Default::default();
+        if self.active == index {
+            self.active = next_open(&self.projects, index).unwrap_or(0);
+        }
+        self.save_session(cx);
+        cx.notify();
     }
 
     pub fn show_source(&mut self, name: String, cx: &mut Context<Self>) {
@@ -222,9 +262,28 @@ impl Workspace {
     }
 }
 
+/// The nearest open project after `index`, else the nearest before it.
+fn next_open(projects: &[Project], index: usize) -> Option<usize> {
+    let open = |i: &usize| !projects[*i].closed;
+    (index + 1..projects.len())
+        .find(open)
+        .or_else(|| (0..index).rev().find(open))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{same_checkout, Path};
+    use super::{next_open, same_checkout, Path, Project};
+
+    #[test]
+    fn removing_a_project_selects_its_nearest_open_neighbor() {
+        let mut projects: Vec<_> = ["a", "b", "c", "d"].map(|p| Project::new(p.into())).into();
+        projects[2].closed = true;
+        assert_eq!(next_open(&projects, 1), Some(3));
+        projects[3].closed = true;
+        assert_eq!(next_open(&projects, 1), Some(0));
+        projects[0].closed = true;
+        assert_eq!(next_open(&projects, 1), None);
+    }
 
     #[test]
     fn distinct_checkouts_with_identical_names_are_separate() {

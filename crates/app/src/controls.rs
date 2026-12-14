@@ -1,4 +1,5 @@
 //! Small shared controls for the review and terminal toolbars.
+use crate::motion::{hover, Hover};
 use crate::theme;
 use gpui_kit::{
     component::{tooltip::Tooltip, Icon, IconName},
@@ -9,9 +10,9 @@ pub fn glyph(name: IconName) -> Icon {
     Icon::new(name).size(px(16.))
 }
 
-pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
+pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str) -> Hover {
+    hover(id)
+        .tint(0xffffff, 0.08)
         .aria_label(label)
         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .size(px(28.))
@@ -22,7 +23,6 @@ pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str
         .rounded_md()
         .text_color(rgb(theme::TEXT))
         .cursor_pointer()
-        .hover(|d| d.bg(rgb(theme::SELECTION)).text_color(rgb(0xffffff)))
         .child(glyph(name))
 }
 

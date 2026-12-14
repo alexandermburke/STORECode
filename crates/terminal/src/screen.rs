@@ -13,6 +13,8 @@ pub struct Screen {
     pub background: u32,
     /// Lines scrolled back from the live screen. Zero follows new output.
     pub display_offset: usize,
+    /// Text of the mouse selection, ready to copy.
+    pub selection: Option<String>,
 }
 
 #[derive(Debug)]
@@ -25,6 +27,7 @@ pub struct Run {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub selected: bool,
 }
 
 impl Screen {
@@ -70,6 +73,9 @@ impl Screen {
             }
             let bold = flags.contains(Flags::BOLD);
             let italic = flags.contains(Flags::ITALIC);
+            let selected = content
+                .selection
+                .is_some_and(|range| range.contains(indexed.point));
             let underline = flags.intersects(Flags::ALL_UNDERLINES);
             let wide = flags.contains(Flags::WIDE_CHAR);
             let combining = cell.zerowidth().unwrap_or_default();
@@ -82,6 +88,7 @@ impl Screen {
                         && r.background == bg
                         && r.bold == bold
                         && r.italic == italic
+                        && r.selected == selected
                         && r.underline == underline
                         && r.column + r.width == point.column.0
                 })
@@ -95,6 +102,7 @@ impl Screen {
                     bold,
                     italic,
                     underline,
+                    selected,
                 });
             }
             let run = row.last_mut().unwrap();
@@ -111,6 +119,10 @@ impl Screen {
             rows,
             cursor,
             display_offset: content.display_offset,
+            selection: term
+                .selection_to_string()
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+                .filter(|s| !s.is_empty()),
             background: resolve(Color::Named(NamedColor::Background), content.colors),
         }
     }

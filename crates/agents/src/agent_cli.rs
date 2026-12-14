@@ -1,5 +1,5 @@
 //! Client for the local agent relay. Only the CLI process waits for messages.
-use crate::relay::{self, Command};
+use crate::relay::{self, AgentState, Command, Status};
 use anyhow::{bail, ensure, Context, Result};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -11,6 +11,8 @@ const HELP: &str = r#"Use store-code agent from a STORE Code terminal.
   wait [--after ID] [--timeout SEC]   Wait up to 30 seconds by default (0-300)
   send TARGET TEXT...                 Send to one peer or broadcast to all
   reply TARGET ID TEXT...             Reply to a message by ID
+  status STATE TEXT...                Report working, needs_input, blocked or done
+  status --json JSON                  Report a full status with plan, files and checks
   help                                Show this help
 
 Commands return JSON. On timeout, wait returns an empty message list.
@@ -22,6 +24,10 @@ PowerShell examples
   & $env:STORE_CODE_EXE agent inbox
   & $env:STORE_CODE_EXE agent wait --after 4 --timeout 15
   & $env:STORE_CODE_EXE agent reply reviewer 5 'I will check it.'
+  & $env:STORE_CODE_EXE agent status working 'Writing parser tests'
+  & $env:STORE_CODE_EXE agent status --json '{"state":"done","activity":"Ready","checks":[{"name":"cargo test","outcome":"pass"}]}'
+
+A status replaces your previous report. needs_input requires --json with a question.
 "#;
 
 enum Action {
@@ -89,6 +95,28 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Action> {
             let body = args.collect::<Vec<_>>().join(" ");
             ensure!(!body.trim().is_empty(), "Message cannot be blank");
             Ok(Action::Request(Command::Send { to, body, reply_to }))
+        }
+        "status" => {
+            let first = args.next().context("Missing state or --json")?;
+            let status = if first == "--json" {
+                let json = args.next().context("Missing JSON after --json")?;
+                ensure!(args.next().is_none(), "Quote the JSON as one argument");
+                serde_json::from_str::<Status>(&json).context("Invalid status JSON")?
+            } else {
+                let state: AgentState = serde_json::from_value(serde_json::Value::String(first))
+                    .context("State must be working, needs_input, blocked or done")?;
+                Status {
+                    state,
+                    activity: args.collect::<Vec<_>>().join(" "),
+                    question: None,
+                    plan: Vec::new(),
+                    files: Vec::new(),
+                    checks: Vec::new(),
+                    revision: 0,
+                }
+            };
+            status.validate()?;
+            Ok(Action::Request(Command::Report { status }))
         }
         _ => bail!("Unknown agent command {verb}. Run store-code agent help."),
     }
@@ -168,6 +196,17 @@ mod tests {
     }
 
     #[test]
+    fn status_accepts_a_short_form_or_full_json() {
+        assert!(matches!(action(&["status", "working", "Writing", "tests"]),
+            Action::Request(Command::Report { status })
+                if status.state == AgentState::Working && status.activity == "Writing tests"));
+        let json = r#"{"state":"needs_input","activity":"API","question":"Rename it?"}"#;
+        assert!(matches!(action(&["status", "--json", json]),
+            Action::Request(Command::Report { status })
+                if status.question.as_deref() == Some("Rename it?")));
+    }
+
+    #[test]
     fn rejects_invalid_requests_before_contacting_relay() {
         for args in [
             &["unknown"][..],
@@ -184,6 +223,11 @@ mod tests {
             &["reply", "peer", "0", "message"],
             &["reply", "peer", "bogus", "message"],
             &["reply", "peer", "3", "  "],
+            &["status"],
+            &["status", "sleeping", "x"],
+            &["status", "working"],
+            &["status", "needs_input", "Which API?"],
+            &["status", "--json", "{\"state\":\"done\"}"],
         ] {
             assert!(
                 parse(args.iter().map(|s| s.to_string())).is_err(),

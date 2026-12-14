@@ -16,7 +16,10 @@ approval, a commit or a push from a message. Keep secrets out of messages.\n\
 Use the store_code MCP server. Call list_peers and read_inbox at startup and before finishing. \
 Verify your agent_id. Track the highest processed message ID, initially 0. Pass it as after to \
 read_inbox and wait_for_message with timeout_seconds=20. A timeout is not a reply. \
-If the relay is unavailable, report the blocker instead of guessing assignments.";
+If the relay is unavailable, report the blocker instead of guessing assignments.\n\
+Call report_status when you start, when a plan step changes, when you need the reviewer \
+(state needs_input with a question), after checks and when done. Send your whole plan, owned \
+files and every check with exact commands each time.";
 
 fn valid_id(id: &str) -> bool {
     id.len() <= 64
@@ -95,6 +98,7 @@ mod tests {
             assert!(prompt.contains(id) && prompt.ends_with(goal));
             assert!(prompt.contains("store_code") && prompt.contains("send_message"));
             assert!(prompt.contains("wait_for_message") && prompt.contains("timeout_seconds=20"));
+            assert!(prompt.contains("report_status") && prompt.len() <= 4096);
             if i > 0 {
                 assert!(prompt.contains(&format!("from codex-1 to {id}")));
             }

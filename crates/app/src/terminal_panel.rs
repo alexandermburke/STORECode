@@ -3,7 +3,7 @@ use crate::theme;
 use gpui_kit::*;
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 use store_code_terminal::{
-    Frame, GridSize, InteractiveTerminal, Screen, SpawnOptions, TerminalKey,
+    Frame, GridSize, InteractiveTerminal, Screen, Select, SpawnOptions, TerminalKey,
 };
 
 pub struct TerminalPanel {
@@ -18,6 +18,8 @@ pub struct TerminalPanel {
     grid_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Partial wheel lines carried between precise touchpad events.
     wheel_rest: f32,
+    /// Cell where the current mouse drag started, and whether it moved.
+    drag: Option<((usize, usize), bool)>,
 }
 
 impl TerminalPanel {
@@ -96,6 +98,7 @@ impl TerminalPanel {
             cell_width: px(8.),
             grid_bounds: Rc::default(),
             wheel_rest: 0.,
+            drag: None,
         }
     }
 
@@ -128,6 +131,10 @@ impl TerminalPanel {
             return;
         }
         cx.stop_propagation();
+        // Ctrl+C copies a selection, as in Windows Terminal. Without one it interrupts.
+        if m.control && !m.alt && k.key == "c" && self.copy_selection(cx) {
+            return;
+        }
         if m.control && m.shift && !m.alt && k.key == "c" {
             if let Some(frame) = &self.frame {
                 cx.write_to_clipboard(ClipboardItem::new_string(frame.screen.text()));
@@ -153,6 +160,94 @@ impl TerminalPanel {
             },
             cx,
         );
+    }
+
+    fn selection(&self) -> Option<&str> {
+        self.frame.as_ref()?.screen.selection.as_deref()
+    }
+
+    /// Copy and clear the selection. False when nothing is selected.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selection().map(str::to_owned) else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.select(Select::Clear);
+        true
+    }
+
+    fn select(&self, select: Select) {
+        // Selection is best effort. An exited process keeps its last frame.
+        if let Some(session) = &self.session {
+            let _ = session.select(select);
+        }
+    }
+
+    fn pointer_cell(&self, position: Point<Pixels>) -> (usize, usize, bool) {
+        let bounds = self.grid_bounds.get();
+        let (column, row) = cell_at(position, bounds, self.cell_width, self.size);
+        let x = f32::from(position.x - bounds.left()) / f32::from(self.cell_width).max(1.);
+        (column, row, x - column as f32 >= 0.5)
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.stop_propagation();
+        let (column, row, right_half) = self.pointer_cell(event.position);
+        if event.modifiers.shift && self.selection().is_some() {
+            self.select(Select::Extend {
+                column,
+                row,
+                right_half,
+            });
+            self.drag = Some(((column, row), true));
+            return;
+        }
+        self.select(Select::Start {
+            column,
+            row,
+            right_half,
+            clicks: event.click_count,
+        });
+        self.drag = Some(((column, row), event.click_count > 1));
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some((last, _)) = self.drag else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let (column, row, right_half) = self.pointer_cell(event.position);
+        if (column, row) != last {
+            self.drag = Some(((column, row), true));
+        }
+        self.select(Select::Extend {
+            column,
+            row,
+            right_half,
+        });
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        // A plain click clears the selection instead of selecting one cell.
+        if let Some((_, false)) = self.drag.take() {
+            self.select(Select::Clear);
+        }
+    }
+
+    /// Right-click copies a selection, or pastes when there is none.
+    fn right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.stop_propagation();
+        if self.copy_selection(cx) || self.exited() {
+            return;
+        }
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste(text, cx);
+        }
     }
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +387,8 @@ impl EntityInputHandler for TerminalPanel {
 }
 
 const FONT_SIZE: f32 = 14.;
+/// Selected cells, after Windows Terminal's selection blue.
+const SELECTED: u32 = 0x264f78;
 const LINE_HEIGHT: f32 = 20.;
 
 /// The zero-based cell under the pointer, clamped to the grid.
@@ -395,13 +492,11 @@ impl Render for TerminalPanel {
             .bg(rgb(theme::PANEL))
             .key_context("Terminal")
             .track_focus(&self.focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|panel, _, window, cx| {
-                    window.focus(&panel.focus, cx);
-                    cx.stop_propagation();
-                }),
-            )
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_down_out(cx.listener(|panel, _, window, cx| {
                 if panel.focus.is_focused(window) {
                     window.focus(&panel.workspace_focus, cx);
@@ -436,7 +531,12 @@ fn paint_screen(
         let y = bounds.top() + height * i;
         for run in row {
             let origin = point(bounds.left() + cell * run.column, y);
-            if run.background != screen.background {
+            if run.selected {
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(cell * run.width, height)),
+                    rgb(SELECTED),
+                ));
+            } else if run.background != screen.background {
                 window.paint_quad(fill(
                     Bounds::new(origin, size(cell * run.width, height)),
                     rgb(run.background),

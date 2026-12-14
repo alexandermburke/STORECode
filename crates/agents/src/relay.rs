@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 const PORT: &str = "STORE_CODE_RELAY_PORT";
 const TOKEN: &str = "STORE_CODE_RELAY_TOKEN";
 const HISTORY: usize = 128;
+const STATUSES: usize = 64;
 const MAX_REQUEST: usize = 16 * 1024;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,12 +30,148 @@ pub enum Command {
         body: String,
         reply_to: Option<u64>,
     },
+    /// Replace the sender's reported status. Advisory: the app cross-checks it.
+    Report {
+        status: Status,
+    },
+}
+
+/// What an agent says it is doing.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Working,
+    /// Waiting on the reviewer. Put the question in `question`.
+    NeedsInput,
+    /// Cannot continue without outside help.
+    Blocked,
+    /// Finished and ready for review.
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Active,
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PlanItem {
+    pub text: String,
+    pub state: StepState,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckOutcome {
+    Pass,
+    Fail,
+    Pending,
+    /// Intentionally not run. Say why in `detail`.
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CheckReport {
+    /// The command or check name, such as `cargo test --workspace`.
+    pub name: String,
+    pub outcome: CheckOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    pub state: AgentState,
+    /// One line about the current step.
+    pub activity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan: Vec<PlanItem>,
+    /// Repository-relative files the agent owns or changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckReport>,
+    /// Set by the relay: order of this report among all reports.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+fn plain(text: &str, max: usize, multiline: bool) -> bool {
+    text.len() <= max
+        && text
+            .chars()
+            .all(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\r' | '\t')))
+}
+
+impl Status {
+    /// Bounded plain text only. Reports render in the reviewer's UI.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.activity.trim().is_empty() && plain(&self.activity, 300, false),
+            "Activity must be one line of 1 to 300 bytes"
+        );
+        if let Some(q) = &self.question {
+            ensure!(
+                !q.trim().is_empty() && plain(q, 2000, true),
+                "Question must be 1 to 2000 bytes"
+            );
+        }
+        ensure!(
+            self.state != AgentState::NeedsInput || self.question.is_some(),
+            "needs_input requires a question"
+        );
+        ensure!(self.plan.len() <= 30, "Report up to 30 plan items");
+        for item in &self.plan {
+            ensure!(
+                !item.text.trim().is_empty() && plain(&item.text, 200, false),
+                "Plan items must be one line of 1 to 200 bytes"
+            );
+        }
+        ensure!(self.files.len() <= 100, "Report up to 100 files");
+        for file in &self.files {
+            ensure!(
+                !file.trim().is_empty() && plain(file, 260, false),
+                "File paths must be 1 to 260 bytes"
+            );
+        }
+        ensure!(self.checks.len() <= 20, "Report up to 20 checks");
+        for check in &self.checks {
+            ensure!(
+                !check.name.trim().is_empty() && plain(&check.name, 120, false),
+                "Check names must be one line of 1 to 120 bytes"
+            );
+            if let Some(detail) = &check.detail {
+                ensure!(
+                    plain(detail, 1000, true),
+                    "Check detail must be up to 1000 bytes"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Snapshot {
     pub peers: Vec<String>,
     pub messages: Vec<Message>,
+    /// Latest report per agent. Reviewer snapshots only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub statuses: BTreeMap<String, Status>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub status_revision: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,6 +202,8 @@ struct State {
     peers: BTreeMap<String, Peer>,
     messages: VecDeque<Message>,
     last_id: u64,
+    statuses: BTreeMap<String, Status>,
+    status_revision: u64,
 }
 
 impl State {
@@ -121,11 +260,38 @@ impl State {
                 self.messages.push_back(message.clone());
                 vec![message]
             }
+            Command::Report { mut status } => {
+                status.validate()?;
+                self.status_revision += 1;
+                status.revision = self.status_revision;
+                let id = id.clone();
+                self.statuses.insert(id, status);
+                // Keep reports from exited sessions, but bound the total.
+                while self.statuses.len() > STATUSES {
+                    let oldest = self
+                        .statuses
+                        .iter()
+                        .min_by_key(|(_, s)| s.revision)
+                        .map(|(k, _)| k.clone());
+                    self.statuses.remove(&oldest.unwrap_or_default());
+                }
+                Vec::new()
+            }
         };
         Ok(Snapshot {
             peers: self.peers(),
             messages,
+            ..Default::default()
         })
+    }
+
+    fn reviewer_snapshot(&self) -> Snapshot {
+        Snapshot {
+            peers: self.peers(),
+            messages: self.messages.iter().cloned().collect(),
+            statuses: self.statuses.clone(),
+            status_revision: self.status_revision,
+        }
     }
 }
 
@@ -255,23 +421,18 @@ impl Relay {
     pub fn snapshot_if_changed(&self, previous: &Snapshot) -> Option<Snapshot> {
         let state = self.state.try_lock().ok()?;
         if state.last_id == previous.messages.last().map_or(0, |m| m.id)
+            && state.status_revision == previous.status_revision
             && state.peers.keys().eq(previous.peers.iter())
         {
             return None;
         }
-        Some(Snapshot {
-            peers: state.peers(),
-            messages: state.messages.iter().cloned().collect(),
-        })
+        Some(state.reviewer_snapshot())
     }
 
     /// Human view only. Never include terminal tokens in the snapshot.
     pub fn try_snapshot(&self) -> Option<Snapshot> {
         let state = self.state.try_lock().ok()?;
-        Some(Snapshot {
-            peers: state.peers(),
-            messages: state.messages.iter().cloned().collect(),
-        })
+        Some(state.reviewer_snapshot())
     }
 }
 
@@ -458,6 +619,70 @@ mod tests {
         let snapshot = relay.try_snapshot().unwrap();
         assert_eq!(snapshot.messages.len(), HISTORY);
         assert_eq!(snapshot.messages[0].id, 2);
+        Ok(())
+    }
+
+    fn report(state: AgentState, activity: &str) -> Status {
+        Status {
+            state,
+            activity: activity.into(),
+            question: None,
+            plan: Vec::new(),
+            files: Vec::new(),
+            checks: Vec::new(),
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn reports_are_per_sender_validated_and_reviewer_only() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let a = client(&relay, "a")?;
+        let b = client(&relay, "b")?;
+        let before = relay.try_snapshot().unwrap();
+        let mut status = report(AgentState::Working, "Writing the parser");
+        status.plan.push(PlanItem {
+            text: "Parse headers".into(),
+            state: StepState::Active,
+        });
+        status.checks.push(CheckReport {
+            name: "cargo test".into(),
+            outcome: CheckOutcome::Pass,
+            detail: None,
+        });
+        status.revision = 99;
+        let reply = a(Command::Report {
+            status: status.clone(),
+        })?;
+        assert!(reply.statuses.is_empty() && reply.messages.is_empty());
+        let after = relay
+            .snapshot_if_changed(&before)
+            .expect("report is a change");
+        assert_eq!(after.statuses["a"].plan, status.plan);
+        assert_eq!(after.statuses["a"].revision, 1);
+        assert!(relay.snapshot_if_changed(&after).is_none());
+        b(Command::Report {
+            status: report(AgentState::Done, "Finished"),
+        })?;
+        a(Command::Report {
+            status: report(AgentState::Blocked, "Waiting on b"),
+        })?;
+        let latest = relay.try_snapshot().unwrap();
+        assert_eq!(latest.statuses["a"].state, AgentState::Blocked);
+        assert!(latest.statuses["a"].plan.is_empty());
+        assert_eq!(latest.statuses["b"].revision, 2);
+        assert_eq!(latest.status_revision, 3);
+        // Agents cannot read other reports through the relay.
+        assert!(b(Command::List)?.statuses.is_empty());
+        for bad in [
+            report(AgentState::NeedsInput, "Need a decision"),
+            report(AgentState::Working, "  "),
+            report(AgentState::Working, "two\nlines"),
+            report(AgentState::Working, "\x1b[31mred"),
+        ] {
+            assert!(a(Command::Report { status: bad }).is_err());
+        }
+        assert_eq!(relay.try_snapshot().unwrap().status_revision, 3);
         Ok(())
     }
 

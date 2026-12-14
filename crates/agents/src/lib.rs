@@ -13,6 +13,7 @@ pub mod agent_cli;
 pub mod claude_stream;
 pub mod launch;
 pub mod mcp;
+pub mod orchestrate;
 pub mod relay;
 pub mod team;
 pub mod usage;

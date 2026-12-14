@@ -11,7 +11,7 @@ pub(super) struct Team {
     codex: usize,
     claude: usize,
     pub stopping: bool,
-    recipient: Option<String>,
+    pub(super) recipient: Option<String>,
     sending: bool,
     notice: Option<String>,
     existing_lead: Option<String>,
@@ -415,13 +415,11 @@ impl Workspace {
                 for (i, id) in available.iter().enumerate() {
                     let id = id.clone();
                     choices = choices.child(
-                        div()
-                            .id(("choose-lead", i))
+                        crate::motion::hover(("choose-lead", i))
                             .px_2()
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|d| d.bg(rgb(theme::HOVER)))
                             .when(t.existing_lead.as_ref() == Some(&id), |d| {
                                 d.bg(rgb(theme::SELECTION))
                             })

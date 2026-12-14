@@ -1,13 +1,13 @@
 use super::*;
 use crate::controls::{glyph, icon_button, separator};
+use crate::motion::{self, hover, Hover};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
 use store_code_git::diff::DiffLine;
 
-pub(super) fn button(label: &'static str, active: bool) -> Stateful<Div> {
-    div()
-        .id(label)
+pub(super) fn button(label: &'static str, active: bool) -> Hover {
+    hover(label)
         .flex_none()
         .flex()
         .items_center()
@@ -19,7 +19,6 @@ pub(super) fn button(label: &'static str, active: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(active, |d| d.bg(rgb(theme::SELECTION)))
         .text_color(rgb(if active { 0xffffff } else { theme::TEXT }))
-        .hover(|d| d.bg(rgb(theme::HOVER)))
         .child(label)
 }
 
@@ -96,8 +95,8 @@ impl Workspace {
         };
         let hint = format!("{path}   ·   {description}");
         let index = self.active;
-        div()
-            .id(("path", i))
+        hover(("path", i))
+            .radius(px(0.))
             .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
             .flex()
             .w_full()
@@ -107,7 +106,6 @@ impl Workspace {
             .h(px(31.))
             .when(active, |d| d.bg(rgb(theme::SELECTION)))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(theme::HOVER)))
             .child(
                 div()
                     .w(px(12.))
@@ -168,7 +166,11 @@ impl Workspace {
     fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
         let mut projects = div().id("projects").max_h(px(190.)).overflow_y_scroll();
+        let open = self.projects.iter().filter(|p| !p.closed).count();
         for (i, p) in self.projects.iter().enumerate() {
+            if p.closed {
+                continue;
+            }
             let name = p
                 .path
                 .file_name()
@@ -183,8 +185,9 @@ impl Workspace {
                 format!("{} pending", p.changes.files().len() - p.layout.reviewed)
             };
             projects = projects.child(
-                div()
-                    .id(("project", i))
+                hover(("project", i))
+                    .group("project-row")
+                    .radius(px(0.))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -193,7 +196,6 @@ impl Workspace {
                     .border_color(transparent_black())
                     .px_3()
                     .cursor_pointer()
-                    .hover(|d| d.bg(rgb(theme::HOVER)))
                     .when(i == self.active, |d| {
                         d.bg(rgb(theme::SELECTION)).border_color(rgb(theme::ACCENT))
                     })
@@ -216,13 +218,66 @@ impl Workspace {
                         )
                     })
                     .child(div().text_xs().text_color(rgb(0xabb9c8)).child(badge))
+                    .when(open > 1, |d| {
+                        d.child(
+                            icon_button(
+                                ("remove-project", i),
+                                IconName::Close,
+                                "Remove from list (files stay on disk)",
+                            )
+                            .size(px(22.))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .when(self.removing != Some(i), |b| {
+                                b.invisible().group_hover("project-row", |s| s.visible())
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_project(i, cx);
+                                },
+                            )),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.active = i;
+                        this.removing = None;
                         window.focus(&this.focus, cx);
                         this.current().dock.focus(window, cx);
+                        this.save_session(cx);
                         cx.notify();
                     })),
             );
+            if self.removing == Some(i) {
+                let running = p.dock.running();
+                projects = projects.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .bg(rgb(theme::SELECTION))
+                        .child(div().flex_1().child(format!(
+                            "Remove and end {running} running session{}?",
+                            if running == 1 { "" } else { "s" }
+                        )))
+                        .child(
+                            button("Remove", false)
+                                .h(px(22.))
+                                .text_color(rgb(0xff958a))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.close_project(i, cx)),
+                                ),
+                        )
+                        .child(button("Keep", false).h(px(22.)).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.removing = None;
+                                cx.notify();
+                            },
+                        ))),
+                );
+            }
         }
         let n = if current.all_files {
             current.changes.files().len() + current.changes.unchanged.len()
@@ -297,9 +352,12 @@ impl Workspace {
                 )
             })
             .child(projects)
-            .child(tabs)
-            .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
+            .when(current.dock.orchestrate, |d| {
+                d.child(self.orchestrate_sidebar(cx))
+            })
+            .when(!current.dock.orchestrate, |d| {
+                d.child(tabs).child(motion::enter(
+                    ElementId::Name(format!("paths-{}-{}", self.active, current.all_files).into()),
                     uniform_list(
                         ("paths", self.active),
                         n,
@@ -309,8 +367,8 @@ impl Workspace {
                     )
                     .track_scroll(&current.file_scroll)
                     .size_full(),
-                ),
-            )
+                ))
+            })
     }
 
     fn toolbar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -390,26 +448,50 @@ impl Workspace {
                 bar = bar.child(groups).child(separator());
             }
         }
+        let orchestrate = p.dock.orchestrate;
         for (focused, label) in [(true, "Focus"), (false, "Continuous")] {
             bar = bar.child(
-                button(label, p.focused == focused && p.source.is_none()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let p = &mut this.projects[this.active];
-                        p.source = None;
-                        p.focused = focused;
-                        if focused {
-                            p.expanded = false;
-                            p.open_first_pick();
-                        }
-                        if let Some(row) = p.hunk {
-                            p.scroll
-                                .scroll_to_item_strict(row.saturating_sub(1), ScrollStrategy::Top);
-                        }
-                        cx.notify();
-                    },
-                )),
+                button(
+                    label,
+                    !orchestrate && p.focused == focused && p.source.is_none(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let p = &mut this.projects[this.active];
+                    p.dock.orchestrate = false;
+                    p.source = None;
+                    p.focused = focused;
+                    if focused {
+                        p.expanded = false;
+                        p.open_first_pick();
+                    }
+                    if let Some(row) = p.hunk {
+                        p.scroll
+                            .scroll_to_item_strict(row.saturating_sub(1), ScrollStrategy::Top);
+                    }
+                    cx.notify();
+                })),
             );
         }
+        let waiting = self.needs_you();
+        bar = bar.child(
+            button("Orchestrate", orchestrate)
+                .gap_1()
+                .when(waiting > 0, |b| {
+                    b.child(
+                        div()
+                            .px_1()
+                            .rounded(px(8.))
+                            .text_xs()
+                            .bg(rgb(0x3a2e17))
+                            .text_color(rgb(0xffd08a))
+                            .child(waiting.to_string()),
+                    )
+                })
+                .tooltip(|w, cx| {
+                    Tooltip::new("See what each agent is doing and what needs you").build(w, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.set_orchestrate(true, cx))),
+        );
         div().flex_none().child(bar).children(secondary)
     }
 
@@ -556,7 +638,11 @@ impl Workspace {
                 .flex_1()
                 .p_4()
                 .text_sm()
-                .child(message)
+                .child(if p.loading() {
+                    motion::working("reading-changes", message, cx)
+                } else {
+                    message.into_any_element()
+                })
                 .into_any_element();
         }
         if p.focused {
@@ -589,13 +675,31 @@ impl Render for Workspace {
         let p = self.current();
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
-        let side_width = if self.sidebar {
-            self.side_width
-                .unwrap_or((width * 0.28).clamp(238., 315.))
-                .clamp(SIDEBAR_MIN, (width * 0.6).max(SIDEBAR_MIN))
-        } else {
-            0.
-        };
+        let full_side = self
+            .side_width
+            .unwrap_or((width * 0.28).clamp(238., 315.))
+            .clamp(SIDEBAR_MIN, (width * 0.6).max(SIDEBAR_MIN));
+        // The sidebar slides rather than snapping. Dragging stays direct.
+        let open = gpui_kit::base::motion::transition(
+            "sidebar-open",
+            if self.sidebar { 1f32 } else { 0. },
+            gpui_kit::base::motion::Transition::new(motion::PANEL),
+            window,
+            cx,
+        );
+        let side_width = full_side * open;
+        let intro = self.intro && !cx.reduce_motion();
+        let orchestrating = p.dock.orchestrate;
+        let review_key = ElementId::Name(
+            format!(
+                "review-{}-{}-{}-{}",
+                self.active,
+                p.focused,
+                p.since,
+                p.source.as_ref().map_or("", |s| s.path.as_str())
+            )
+            .into(),
+        );
         let compact = width - side_width < 775.;
         let full = p.dock.open && p.dock.full;
         let footer = div()
@@ -687,6 +791,7 @@ impl Render for Workspace {
             )
             .when(self.drag == Some(Drag::Sidebar), |d| d.cursor_col_resize())
             .when(self.drag == Some(Drag::Dock), |d| d.cursor_row_resize())
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -695,13 +800,22 @@ impl Render for Workspace {
             .font_family(theme::UI_FONT)
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar, |d| {
-                        d.child(self.sidebar_view(side_width, cx))
-                            .child(resize_handle(Drag::Sidebar, self.drag, cx))
+                    .when(open > 0.001, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .overflow_hidden()
+                                .w(px(side_width))
+                                .opacity(open)
+                                .child(self.sidebar_view(full_side, cx)),
+                        )
                     })
+                    .when(self.sidebar, |d| d.child(resize_handle(Drag::Sidebar, self.drag, cx)))
                     .child(
                         div()
                             .flex()
@@ -717,18 +831,26 @@ impl Render for Workspace {
                                     .border_t_1()
                                     .border_color(rgb(theme::BORDER))
                             })
-                            .when(!full,|d|d.child(self.toolbar(compact,cx)).child(self.task_panel(cx)).child(self.feedback_view(cx))
+                            .when(!full,|d|d.child(self.toolbar(compact,cx)).when(!orchestrating, |d| d.child(self.task_panel(cx)).child(self.feedback_view(cx)))
                             .when_some(p.save_error.as_ref().or(p.changes.storage_error.as_ref()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
                                 .child(error.clone())))
                             .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
                                 .child(format!("Agent suggestions unavailable. Showing local priorities. {error}"))))
                             .when_some(p.error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xff958a))
                                 .child(format!("Review unavailable or stale. Retrying automatically. {error}"))))
-                            .child(self.review(cx)))
+                            .child(if orchestrating { self.orchestrate_view(cx) } else { motion::enter(review_key, self.review(cx)).into_any_element() }))
                             .child(self.terminal_view(compact,cx)),
-                    ),
+                    )
+                    .with_animation("intro-reveal", Animation::new(motion::INTRO), move |d, t| {
+                        if !intro {
+                            return d;
+                        }
+                        let s = motion::splash(t);
+                        d.opacity(0.2 + 0.8 * s.reveal).top(px((1. - s.reveal) * 8.))
+                    }),
             )
             .child(footer)
+            .when(intro, |d| d.child(splash_overlay()))
     }
 }
 
@@ -762,34 +884,34 @@ pub(super) fn resize_handle(
     cx: &mut Context<Workspace>,
 ) -> impl IntoElement {
     let lit = active == Some(drag);
-    let bar = div()
-        .id(match drag {
-            Drag::Sidebar => "resize-sidebar",
-            Drag::Dock => "resize-dock",
-        })
-        .flex_none()
-        .when(lit, |d| d.bg(rgb(theme::ACCENT)))
-        .hover(|d| d.bg(rgb(theme::ACCENT)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                if event.click_count >= 2 {
-                    match drag {
-                        Drag::Sidebar => this.side_width = None,
-                        Drag::Dock => this.dock_height = DOCK_DEFAULT,
-                    }
-                    this.drag = None;
-                } else {
-                    this.drag = Some(drag);
+    let bar = hover(match drag {
+        Drag::Sidebar => "resize-sidebar",
+        Drag::Dock => "resize-dock",
+    })
+    .radius(px(0.))
+    .tint(theme::ACCENT, 1.)
+    .flex_none()
+    .when(lit, |d| d.bg(rgb(theme::ACCENT)))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            if event.click_count >= 2 {
+                match drag {
+                    Drag::Sidebar => this.side_width = None,
+                    Drag::Dock => this.dock_height = DOCK_DEFAULT,
                 }
-                cx.notify();
-            }),
-        )
-        .tooltip(|w, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Drag to resize. Double-click to reset.")
-                .build(w, cx)
-        });
+                this.drag = None;
+            } else {
+                this.drag = Some(drag);
+            }
+            cx.notify();
+        }),
+    )
+    .tooltip(|w, cx| {
+        gpui_kit::component::tooltip::Tooltip::new("Drag to resize. Double-click to reset.")
+            .build(w, cx)
+    });
     match drag {
         Drag::Sidebar => bar.w(px(3.)).h_full().cursor_col_resize(),
         Drag::Dock => bar.h(px(3.)).w_full().cursor_row_resize(),
@@ -797,6 +919,64 @@ pub(super) fn resize_handle(
 }
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
+
+/// The STORE Code lotus, the same artwork as the window icon.
+fn logo() -> std::sync::Arc<Image> {
+    static LOGO: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        std::sync::Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/store-code.png").to_vec(),
+        ))
+    })
+    .clone()
+}
+
+/// The opening cover: the wordmark settles in, then the cover fades to reveal
+/// the workspace underneath. Skipped under reduced motion.
+fn splash_overlay() -> impl IntoElement {
+    let mark = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(img(logo()).size(px(44.)).flex_none())
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("STORE Code"),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child("Review what your agents changed"),
+        )
+        .with_animation("intro-mark", Animation::new(motion::INTRO), |d, t| {
+            let s = motion::splash(t);
+            d.opacity(s.mark).top(px(s.rise))
+        });
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(rgb(theme::SIDEBAR))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+        .with_animation("intro-cover", Animation::new(motion::INTRO), |d, t| {
+            d.opacity(motion::splash(t).cover)
+        })
+}
 
 #[cfg(test)]
 mod resize_tests {

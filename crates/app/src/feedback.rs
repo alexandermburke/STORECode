@@ -250,14 +250,12 @@ impl Workspace {
             }
             for (index, to) in peers.into_iter().enumerate() {
                 row = row.child(
-                    div()
-                        .id(("send-review", index))
+                    crate::motion::hover(("send-review", index))
                         .cursor_pointer()
                         .rounded_md()
                         .px_2()
                         .py_1()
                         .bg(rgb(theme::SELECTION))
-                        .hover(|d| d.bg(rgb(theme::HOVER)))
                         .child(to.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.submit_feedback(project, to.clone(), cx)

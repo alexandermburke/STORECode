@@ -1,7 +1,7 @@
 //! Stdio MCP bridge. Only project messaging is exposed. stdout is reserved
 //! for newline-delimited JSON-RPC responses.
 
-use crate::relay::{self, Command, Snapshot};
+use crate::relay::{self, Command, Snapshot, Status};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -125,6 +125,15 @@ fn dispatch(
                 Tool::SendMessage { to, body, reply_to } => {
                     relay(Command::Send { to, body, reply_to })
                 }
+                Tool::ReportStatus(status) => {
+                    if let Err(problem) = status.validate() {
+                        let text = format!("Status not recorded. {problem}");
+                        return Some(json!({"jsonrpc":"2.0","id":id,"result":{
+                            "isError":true, "content":[{"type":"text","text":text}]
+                        }}));
+                    }
+                    relay(Command::Report { status })
+                }
             };
             let (failed, text) = match call {
                 Ok(snapshot) => (false, json!({
@@ -192,6 +201,7 @@ enum Tool {
         body: String,
         reply_to: Option<u64>,
     },
+    ReportStatus(Status),
 }
 
 fn tools() -> Value {
@@ -215,6 +225,25 @@ fn tools() -> Value {
                 "after":{"type":"integer","minimum":0},
                 "timeout_seconds":{"type":"integer","minimum":0,"maximum":20}
             },"additionalProperties":false}
+        },
+        {
+            "name":"report_status",
+            "description":"Tell the reviewer what you are doing. Each call replaces your previous report, so send the whole plan and all checks every time. Report when you start, when a plan step changes, when you need a decision (state needs_input with a question), when checks finish and when you are done. The reviewer verifies files and checks independently.",
+            "inputSchema":{"type":"object","properties":{
+                "state":{"type":"string","enum":["working","needs_input","blocked","done"]},
+                "activity":{"type":"string","minLength":1,"maxLength":300,"description":"One line about the current step"},
+                "question":{"type":"string","maxLength":2000,"description":"Required for needs_input. What you need the reviewer to decide"},
+                "plan":{"type":"array","maxItems":30,"items":{"type":"object","properties":{
+                    "text":{"type":"string","minLength":1,"maxLength":200},
+                    "state":{"type":"string","enum":["pending","active","done"]}
+                },"required":["text","state"],"additionalProperties":false}},
+                "files":{"type":"array","maxItems":100,"items":{"type":"string","maxLength":260},"description":"Repository-relative files you own or changed"},
+                "checks":{"type":"array","maxItems":20,"items":{"type":"object","properties":{
+                    "name":{"type":"string","minLength":1,"maxLength":120,"description":"Exact command, such as cargo test --workspace"},
+                    "outcome":{"type":"string","enum":["pass","fail","pending","skipped"]},
+                    "detail":{"type":"string","maxLength":1000,"description":"Failure summary or why it was skipped"}
+                },"required":["name","outcome"],"additionalProperties":false}}
+            },"required":["state","activity"],"additionalProperties":false}
         },
         {
             "name":"send_message",
@@ -275,13 +304,48 @@ mod tests {
             .collect::<serde_json::Result<_>>()?;
         assert_eq!(replies.len(), 8);
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 5);
         let payload: Value =
             serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap())?;
         assert_eq!(payload["agent_id"], "b");
         assert_eq!(replies[5]["error"]["code"], -32602);
         assert_eq!(replies[6]["result"]["isError"], true);
         assert_eq!(replies[7]["id"], "ping");
+        Ok(())
+    }
+
+    #[test]
+    fn report_status_validates_before_reaching_the_relay() -> Result<()> {
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"report_status\",\"arguments\":{\"state\":\"working\",\"activity\":\"Tests\",\"plan\":[{\"text\":\"Write tests\",\"state\":\"active\"}],\"checks\":[{\"name\":\"cargo test\",\"outcome\":\"fail\",\"detail\":\"2 failed\"}]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"report_status\",\"arguments\":{\"state\":\"needs_input\",\"activity\":\"Stuck\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"report_status\",\"arguments\":{\"state\":\"sleeping\",\"activity\":\"x\"}}}\n",
+        );
+        let mut output = Vec::new();
+        let calls = std::cell::RefCell::new(Vec::new());
+        serve(input.as_bytes(), &mut output, Some("b"), |command| {
+            calls.borrow_mut().push(command);
+            Ok(Snapshot::default())
+        })?;
+        let calls = calls.into_inner();
+        assert_eq!(calls.len(), 1);
+        let Command::Report { status } = &calls[0] else {
+            panic!("expected a report");
+        };
+        assert_eq!(status.plan[0].text, "Write tests");
+        assert_eq!(status.checks[0].detail.as_deref(), Some("2 failed"));
+        let replies: Vec<Value> = String::from_utf8(output)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<serde_json::Result<_>>()?;
+        assert_eq!(replies[1]["result"]["isError"], false);
+        assert_eq!(replies[2]["result"]["isError"], true);
+        assert!(replies[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("needs_input requires a question"));
+        assert_eq!(replies[3]["error"]["code"], -32602);
         Ok(())
     }
 

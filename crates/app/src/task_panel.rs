@@ -131,15 +131,14 @@ impl Workspace {
             &data.checks,
             p.error.is_some() || p.changes.evidence_error.is_some(),
         );
-        let header = div()
-            .id("task-summary")
+        let header = crate::motion::hover("task-summary")
+            .radius(px(0.))
             .flex()
             .items_center()
             .gap_3()
             .px_3()
             .h(px(32.))
             .cursor_pointer()
-            .hover(|d| d.bg(rgb(theme::HOVER)))
             .child(glyph(if p.task_open {
                 IconName::ChevronDown
             } else {
@@ -302,7 +301,13 @@ impl Workspace {
                     );
             }
         }
-        panel = panel.child(details);
+        panel = panel.child(
+            crate::motion::enter(
+                ElementId::Name(format!("task-details-{}", self.active).into()),
+                details,
+            )
+            .fit(),
+        );
         panel.into_any_element()
     }
 }

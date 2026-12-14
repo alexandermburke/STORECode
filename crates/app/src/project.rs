@@ -45,6 +45,8 @@ pub struct Project {
     pub feedback: crate::feedback::Feedback,
     pub task_open: bool,
     pub task_edit: Option<crate::task_panel::TaskEdit>,
+    /// Removed from the sidebar. The slot stays so pending jobs keep their index.
+    pub closed: bool,
 }
 
 impl Project {
@@ -76,6 +78,7 @@ impl Project {
             feedback: Default::default(),
             task_open: false,
             task_edit: None,
+            closed: false,
         }
     }
 
