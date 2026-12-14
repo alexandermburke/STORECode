@@ -6438,6 +6438,8 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "gpui-kit",
+ "serde_json",
+ "store_code_agents",
  "store_code_core",
  "store_code_git",
  "store_code_terminal",
@@ -6447,6 +6449,9 @@ dependencies = [
 name = "store_code_agents"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "serde",
  "serde_json",
  "store_code_core",
 ]
@@ -6470,6 +6475,7 @@ dependencies = [
  "sha2",
  "store_code_core",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

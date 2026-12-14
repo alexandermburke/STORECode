@@ -13,6 +13,106 @@ fn same_checkout(a: &Path, b: &Path) -> bool {
 }
 
 impl Workspace {
+    pub fn jump(&mut self, context_only: bool, cx: &mut Context<Self>) {
+        let index = self.active;
+        let p = &mut self.projects[index];
+        let Some(path) = p.selected.clone() else {
+            return;
+        };
+        let changes = p.changes.clone();
+        let since = p.since;
+        let block = p.block;
+        let version = p.mark_generation;
+        let expanded = p.expanded;
+        let job = cx.background_spawn(async move {
+            let file = changes.files().iter().find(|f| f.path == path)?;
+            let diff = changes.diff(&path, since);
+            let step = diff.blocks.get(block)?;
+            let slice = if expanded {
+                &step.rows[..]
+            } else {
+                &step.rows[step.spotlight.clone()]
+            };
+            let pair = slice.iter().find(|r| r.before != r.after)?;
+            use store_code_git::diff::DiffLine;
+            let current = pair.after.and_then(|i| match &diff.lines[step.header + i] {
+                DiffLine::Added { new, .. } | DiffLine::Context { new, .. } => {
+                    Some(*new as usize + 1)
+                }
+                _ => None,
+            });
+            let old = pair
+                .before
+                .and_then(|i| match &diff.lines[step.header + i] {
+                    DiffLine::Removed { old, .. } | DiffLine::Context { old, .. } => {
+                        Some(*old as usize + 1)
+                    }
+                    _ => None,
+                });
+            let (source, target, label) = if let Some(n) = current {
+                (file.after.as_deref()?, n, "Working copy")
+            } else {
+                (
+                    changes.before(&path, since)?,
+                    old?,
+                    if since
+                        && changes.status(&path) == store_code_core::review::ReviewStatus::Changed
+                    {
+                        "Last reviewed"
+                    } else {
+                        "Base"
+                    },
+                )
+            };
+            let (start, lines) = if context_only {
+                let rows = store_code_git::context::context_lines(
+                    None,
+                    Some(source),
+                    None,
+                    Some(target),
+                    12,
+                );
+                let start = rows.first()?.new.as_ref()?.0;
+                (
+                    start,
+                    rows.into_iter()
+                        .filter_map(|r| r.new.map(|(_, s)| s))
+                        .collect(),
+                )
+            } else {
+                (1, source.lines().map(str::to_owned).collect())
+            };
+            Some((path, lines, start, target, label))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((path, lines, start, target, label)) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let p = &mut this.projects[index];
+                if version != p.mark_generation
+                    || p.selected.as_ref() != Some(&path)
+                    || block != p.block
+                {
+                    return;
+                }
+                let scroll = UniformListScrollHandle::new();
+                scroll.scroll_to_item_strict(target - start, ScrollStrategy::Center);
+                p.source = Some(SourcePreview {
+                    label,
+                    start,
+                    target: Some(target),
+                    scroll,
+                    path,
+                    lines,
+                    message: None,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn add_project(&mut self, _: &AddProject, _: &mut Window, cx: &mut Context<Self>) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -83,6 +183,10 @@ impl Workspace {
         let project = &mut self.projects[index];
         let root = project.path.clone();
         project.source = Some(SourcePreview {
+            start: 1,
+            target: None,
+            label: "Unchanged",
+            scroll: UniformListScrollHandle::new(),
             path: name.clone(),
             lines: Vec::new(),
             message: Some("Opening file...".into()),

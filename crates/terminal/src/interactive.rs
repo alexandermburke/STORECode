@@ -1,0 +1,313 @@
+//! Ordered input and resize requests. Only the worker owns and drops the PTY.
+use super::{
+    input::{paste, wheel},
+    GridSize, Listener, Screen, SpawnOptions, TerminalEvent, TerminalKey, TerminalSession,
+};
+use alacritty_terminal::{grid::Scroll, term::Term};
+use anyhow::{ensure, Result};
+use parking_lot::Mutex;
+use std::sync::{
+    mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError},
+    Arc,
+};
+
+pub struct InteractiveTerminal {
+    sender: SyncSender<Request>,
+    term: Arc<Mutex<Term<Listener>>>,
+    status: Arc<Mutex<Status>>,
+}
+
+enum Request {
+    Key(TerminalKey),
+    Paste(String),
+    Resize(GridSize),
+    Wheel {
+        lines: i32,
+        column: usize,
+        row: usize,
+        shift: bool,
+    },
+}
+
+#[derive(Default)]
+struct Status {
+    dirty: bool,
+    title: String,
+    exited: bool,
+    error: Option<String>,
+}
+
+pub struct Frame {
+    pub screen: Screen,
+    pub title: String,
+    pub exited: bool,
+    pub error: Option<String>,
+}
+
+impl InteractiveTerminal {
+    /// Start on a background executor. Subsequent calls are nonblocking.
+    pub fn spawn(opts: SpawnOptions<'_>) -> Result<Self> {
+        Self::spawn_with_env(opts, &[])
+    }
+
+    pub fn spawn_with_env(opts: SpawnOptions<'_>, env: &[(String, String)]) -> Result<Self> {
+        let status = Arc::new(Mutex::new(Status {
+            dirty: true,
+            ..Default::default()
+        }));
+        let events = status.clone();
+        let mut session = TerminalSession::spawn_with_env(opts, env, move |event| {
+            let mut state = events.lock();
+            match event {
+                TerminalEvent::Title(title) => {
+                    state.title = title
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(100)
+                        .collect()
+                }
+                TerminalEvent::Exited => state.exited = true,
+                _ => {}
+            }
+            state.dirty = true;
+        })?;
+        let term = session.term.clone();
+        let (sender, receiver) = sync_channel(128);
+        let worker = status.clone();
+        std::thread::Builder::new()
+            .name("pty-input".into())
+            .spawn(move || {
+                while !worker.lock().exited {
+                    // ConPTY keeps stdout open until the master closes. Poll the
+                    // process on idle, then drop the session here so the reader
+                    // drains the last bytes before publishing Exited.
+                    let request = match receiver.recv_timeout(std::time::Duration::from_millis(150))
+                    {
+                        Ok(request) => request,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => match session.child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) => continue,
+                            Err(err) => {
+                                let mut state = worker.lock();
+                                state.error =
+                                    Some(format!("Could not check terminal status. {err}"));
+                                state.dirty = true;
+                                break;
+                            }
+                        },
+                    };
+                    let result = match request {
+                        Request::Key(key) => {
+                            // Typing returns to the live screen, as in VS Code.
+                            session.term.lock().scroll_display(Scroll::Bottom);
+                            let bytes = key.encode(session.with_term(|term| *term.mode()));
+                            if bytes.is_empty() {
+                                continue;
+                            }
+                            session.write(&bytes)
+                        }
+                        Request::Paste(text) => {
+                            session.term.lock().scroll_display(Scroll::Bottom);
+                            paste(&text, session.with_term(|term| *term.mode()))
+                                .and_then(|bytes| session.write(&bytes))
+                        }
+                        Request::Resize(size) => session.resize(size),
+                        Request::Wheel {
+                            lines,
+                            column,
+                            row,
+                            shift,
+                        } => {
+                            let mode = session.with_term(|term| *term.mode());
+                            match wheel(mode, lines, column, row, shift) {
+                                Some(bytes) if bytes.is_empty() => Ok(()),
+                                Some(bytes) => session.write(&bytes),
+                                None => {
+                                    session.term.lock().scroll_display(Scroll::Delta(lines));
+                                    Ok(())
+                                }
+                            }
+                        }
+                    };
+                    let mut state = worker.lock();
+                    state.error = result.err().map(|e| e.to_string());
+                    state.dirty = true;
+                }
+            })?;
+        Ok(Self {
+            sender,
+            term,
+            status,
+        })
+    }
+
+    fn send(&self, request: Request) -> Result<()> {
+        self.sender.try_send(request).map_err(|err| match err {
+            TrySendError::Full(_) => anyhow::anyhow!("Terminal busy. Input was not sent."),
+            TrySendError::Disconnected(_) => anyhow::anyhow!("Terminal closed."),
+        })
+    }
+
+    pub fn key(&self, key: TerminalKey) -> Result<()> {
+        self.send(Request::Key(key))
+    }
+
+    pub fn paste(&self, text: String) -> Result<()> {
+        ensure!(text.len() <= 1024 * 1024, "Paste up to 1 MiB at a time.");
+        self.send(Request::Paste(text))
+    }
+
+    /// Scroll by whole lines. Positive values move back through history.
+    /// Full-screen programs receive wheel reports or arrow keys instead.
+    pub fn scroll(&self, lines: i32, column: usize, row: usize, shift: bool) -> Result<()> {
+        if lines == 0 {
+            return Ok(());
+        }
+        self.send(Request::Wheel {
+            lines,
+            column,
+            row,
+            shift,
+        })
+    }
+
+    pub fn resize(&self, size: GridSize) -> Result<()> {
+        ensure!(size.cols >= 2 && size.rows > 0, "Invalid terminal size.");
+        self.send(Request::Resize(size))
+    }
+
+    /// Keep the previous frame while idle or while the parser holds the lock.
+    pub fn try_frame(&self) -> Option<Frame> {
+        let mut status = self.status.try_lock()?;
+        if !status.dirty {
+            return None;
+        }
+        let term = self.term.try_lock()?;
+        status.dirty = false;
+        let title = status.title.clone();
+        let exited = status.exited;
+        let error = status.error.take();
+        drop(status);
+        Some(Frame {
+            screen: Screen::capture(&term),
+            title,
+            exited,
+            error,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(term: &InteractiveTerminal, done: impl Fn(&Frame) -> bool) -> Frame {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last = String::new();
+        loop {
+            if let Some(frame) = term.try_frame() {
+                assert_eq!(frame.error, None);
+                if done(&frame) {
+                    return frame;
+                }
+                last = frame.screen.text();
+            }
+            assert!(Instant::now() < deadline, "Last frame: {last:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn wheel_scrolls_history_and_typing_returns_to_the_live_screen() -> Result<()> {
+        let command = if cfg!(windows) {
+            vec![
+                "cmd.exe".into(),
+                "/D".into(),
+                "/Q".into(),
+                "/K".into(),
+                "for /L %i in (1,1,40) do @echo line-%i".into(),
+            ]
+        } else {
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "for i in $(seq 1 40); do echo line-$i; done; exec sh".into(),
+            ]
+        };
+        let cwd = std::env::current_dir()?;
+        let term = InteractiveTerminal::spawn(SpawnOptions {
+            cwd: &cwd,
+            command,
+            size: GridSize { cols: 40, rows: 6 },
+        })?;
+        wait_for(&term, |f| f.screen.text().contains("line-40"));
+        // ConPTY can repaint after the last line. Let it settle before scrolling.
+        std::thread::sleep(Duration::from_millis(300));
+        term.scroll(20, 0, 0, false)?;
+        let back = wait_for(&term, |f| f.screen.display_offset > 0);
+        assert!(
+            !back.screen.text().contains("line-40"),
+            "{}",
+            back.screen.text()
+        );
+        term.key(TerminalKey {
+            text: Some("x".into()),
+            ..Default::default()
+        })?;
+        wait_for(&term, |f| f.screen.display_offset == 0);
+        Ok(())
+    }
+
+    #[test]
+    fn resizes_then_sends_real_input_and_reads_the_result() -> Result<()> {
+        let command = if cfg!(windows) {
+            vec!["cmd.exe".into(), "/D".into(), "/Q".into()]
+        } else {
+            vec!["sh".into()]
+        };
+        let cwd = std::env::current_dir()?;
+        let term = InteractiveTerminal::spawn_with_env(
+            SpawnOptions {
+                cwd: &cwd,
+                command,
+                size: GridSize { cols: 80, rows: 12 },
+            },
+            &[("STORE_CODE_PTY_TEST".into(), "result".into())],
+        )?;
+        assert!(term.resize(GridSize { cols: 0, rows: 0 }).is_err());
+        term.resize(GridSize { cols: 72, rows: 9 })?;
+        let echo = if cfg!(windows) {
+            "echo %STORE_CODE_PTY_TEST%-"
+        } else {
+            "echo $STORE_CODE_PTY_TEST-"
+        };
+        term.paste(echo.into())?;
+        term.key(TerminalKey {
+            text: Some("42".into()),
+            ..Default::default()
+        })?;
+        term.key(TerminalKey {
+            key: "enter".into(),
+            ..Default::default()
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last = String::new();
+        loop {
+            if let Some(frame) = term.try_frame() {
+                assert_eq!(frame.error, None);
+                last = frame.screen.text();
+                if frame.screen.rows.len() == 9 && last.lines().any(|s| s.trim() == "result-42") {
+                    assert_eq!(
+                        frame.screen.rows[0].iter().map(|r| r.width).sum::<usize>(),
+                        72
+                    );
+                    return Ok(());
+                }
+            }
+            assert!(Instant::now() < deadline, "Last frame: {last:?}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}

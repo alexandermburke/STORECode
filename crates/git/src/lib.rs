@@ -5,7 +5,9 @@
 //! move to gitoxide (`gix`) later where profiling shows a need.
 
 pub mod changeset;
+pub mod context;
 pub mod diff;
+pub mod evidence;
 pub mod focus;
 mod guidance;
 mod inventory;
@@ -13,7 +15,9 @@ pub mod line_anchor;
 pub mod plan;
 mod priority;
 mod review;
+mod review_store;
 mod steps;
+mod test_context;
 pub mod watch;
 
 pub use review::ReviewFile;

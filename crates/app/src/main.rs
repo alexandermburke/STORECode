@@ -1,9 +1,15 @@
 //! STORE Code. Open one or more local reviews with optional --base <revision>.
 mod anchor;
 mod compare;
+mod controls;
+mod dock;
+mod feedback;
 mod folders;
+mod measure;
 mod navigation;
 mod project;
+mod task_panel;
+mod terminal_panel;
 mod theme;
 mod view;
 
@@ -12,7 +18,6 @@ use project::Project;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use store_code_terminal::{GridSize, SpawnOptions, TerminalSession};
 
 actions!(
     store_code,
@@ -20,6 +25,7 @@ actions!(
         Quit,
         AddProject,
         ToggleTerminal,
+        NewShell,
         ToggleSidebar,
         NextChange,
         PreviousChange
@@ -27,27 +33,55 @@ actions!(
 );
 
 struct Workspace {
+    probe: Option<measure::Probe>,
+    measuring: bool,
     projects: Vec<Project>,
     active: usize,
     revision: String,
     folder_error: Option<String>,
     sidebar: bool,
+    /// User-dragged sidebar width. `None` follows the window size.
+    side_width: Option<f32>,
+    dock_height: f32,
+    drag: Option<view::Drag>,
     focus: FocusHandle,
 }
 
 impl Workspace {
     fn new(paths: Vec<PathBuf>, revision: String, cx: &mut Context<Self>) -> Self {
         let mut workspace = Self {
+            probe: None,
+            measuring: false,
             projects: paths.into_iter().map(Project::new).collect(),
             active: 0,
             revision,
             folder_error: None,
             sidebar: true,
+            side_width: None,
+            dock_height: view::DOCK_DEFAULT,
+            drag: None,
             focus: cx.focus_handle(),
         };
         for index in 0..workspace.projects.len() {
             workspace.refresh(index, cx);
         }
+        // Finish outstanding saves on a worker within GPUI's shutdown grace period.
+        cx.on_app_quit(|this, cx| {
+            let reviews: Vec<_> = this
+                .projects
+                .iter()
+                .filter(|p| p.changes.review_generation() > 0)
+                .map(|p| p.changes.clone())
+                .collect();
+            cx.background_spawn(async move {
+                for changes in reviews {
+                    if let Err(error) = changes.save_review() {
+                        eprintln!("Could not save review marks: {error:#}");
+                    }
+                }
+            })
+        })
+        .detach();
         // Coalesce bursts, but never wait for a continuously writing agent to stop.
         cx.spawn(async move |this, cx| {
             let mut tick = 0;
@@ -59,6 +93,9 @@ impl Workspace {
                 if this
                     .update(cx, |this, cx| {
                         for index in 0..this.projects.len() {
+                            if this.projects[index].dock.update(cx) {
+                                cx.notify();
+                            }
                             let p = &this.projects[index];
                             let retry = (p.watch.is_none() || p.error.is_some()) && tick % 15 == 0;
                             if !p.scanning
@@ -96,7 +133,7 @@ impl Workspace {
         let job = cx.background_spawn(async move {
             let watcher =
                 watch.and_then(|flag| store_code_git::watch::ReviewWatch::start(&path, flag).ok());
-            let result = changes.refresh(&path, &revision);
+            let result = changes.refresh_persistent(&path, &revision, "local");
             (watcher, changes, result)
         });
         cx.spawn(async move |this, cx| {
@@ -130,77 +167,21 @@ impl Workspace {
         .detach();
     }
 
-    fn toggle_terminal(&mut self, _: &ToggleTerminal, _: &mut Window, cx: &mut Context<Self>) {
-        let index = self.active;
-        let project = &mut self.projects[index];
-        project.terminal_open = !project.terminal_open;
-        cx.notify();
-        if !project.terminal_open || project.terminal.is_some() || project.starting {
-            return;
-        }
-        project.starting = true;
-        project.terminal_error = None;
-        let path = project.path.clone();
-        let flag = project.dirty.clone();
-        let job = cx.background_spawn(async move {
-            TerminalSession::spawn(
-                SpawnOptions {
-                    command: Vec::new(),
-                    cwd: &path,
-                    size: GridSize {
-                        cols: 120,
-                        rows: 10,
-                    },
-                },
-                move |_| flag.store(true, Ordering::Release),
-            )
-        });
+    fn save_marks(&self, index: usize, cx: &mut Context<Self>) {
+        let changes = self.projects[index].changes.clone();
+        let generation = changes.review_generation();
+        let job = cx.background_spawn(async move { changes.save_review() });
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            let running = result.is_ok();
-            if this
-                .update(cx, |this, cx| {
-                    let project = &mut this.projects[index];
-                    project.starting = false;
-                    match result {
-                        Ok(session) => project.terminal = Some(session),
-                        Err(error) => project.terminal_error = Some(format!("{error:#}")),
-                    }
+            let _ = this.update(cx, |this, cx| {
+                let project = &mut this.projects[index];
+                if project.changes.review_generation() == generation {
+                    project.save_error = result
+                        .err()
+                        .map(|e| format!("Review marks not saved. {e:#}"));
                     cx.notify();
-                })
-                .is_err()
-                || !running
-            {
-                return;
-            }
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                if this
-                    .update(cx, |this, cx| {
-                        if this.active != index {
-                            return;
-                        }
-                        let project = &mut this.projects[index];
-                        if project.terminal_open && project.dirty.swap(false, Ordering::AcqRel) {
-                            if let Some(lines) = project
-                                .terminal
-                                .as_ref()
-                                .and_then(TerminalSession::try_screen_text)
-                            {
-                                project.screen = lines;
-                                cx.notify();
-                            } else {
-                                project.dirty.store(true, Ordering::Release);
-                            }
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
                 }
-            }
+            });
         })
         .detach();
     }
@@ -263,18 +244,50 @@ fn options(args: impl IntoIterator<Item = String>) -> anyhow::Result<(Vec<PathBu
 }
 
 fn main() -> anyhow::Result<()> {
-    let (paths, revision) = options(std::env::args().skip(1))?;
+    let mut args = std::env::args().skip(1).peekable();
+    let has_subcommand = args.len() > 1;
+    match args.peek().map(String::as_str) {
+        Some("agent") if has_subcommand => {
+            args.next();
+            if args.peek().is_some_and(|s| s == "mcp") {
+                return store_code_agents::mcp::run();
+            }
+            if args.peek().is_some_and(|s| s == "status-claude") {
+                println!(
+                    "{}",
+                    store_code_agents::usage::claude_status(std::io::stdin().lock())?
+                );
+                return Ok(());
+            }
+            return store_code_agents::agent_cli::run(args);
+        }
+        Some("review") if has_subcommand => {
+            args.next();
+            return store_code_git::evidence::run(args);
+        }
+        _ => {}
+    }
+    let probe = if args.peek().is_some_and(|s| s == "--bench-ui") {
+        args.next();
+        Some(measure::Probe::new())
+    } else {
+        None
+    };
+    let (paths, revision) = options(args)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            component::Theme::change(component::ThemeMode::Dark, None, cx);
             cx.bind_keys([
-                KeyBinding::new("ctrl-o", AddProject, None),
-                KeyBinding::new("f7", NextChange, None),
-                KeyBinding::new("shift-f7", PreviousChange, None),
+                KeyBinding::new("ctrl-o", AddProject, Some("!Terminal")),
+                KeyBinding::new("f7", NextChange, Some("!Terminal")),
+                KeyBinding::new("shift-f7", PreviousChange, Some("!Terminal")),
                 KeyBinding::new("ctrl-j", ToggleTerminal, None),
-                KeyBinding::new("ctrl-b", ToggleSidebar, None),
-                KeyBinding::new("ctrl-q", Quit, None),
+                KeyBinding::new("ctrl-`", ToggleTerminal, None),
+                KeyBinding::new("ctrl-shift-`", NewShell, None),
+                KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
+                KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
 
@@ -290,7 +303,11 @@ fn main() -> anyhow::Result<()> {
                 },
                 cx,
                 move |window, cx| {
-                    let view = cx.new(|cx| Workspace::new(paths, revision, cx));
+                    let view = cx.new(|cx| {
+                        let mut ws = Workspace::new(paths, revision, cx);
+                        ws.probe = probe;
+                        ws
+                    });
                     let focus = view.read(cx).focus.clone();
                     window.focus(&focus, cx);
                     view

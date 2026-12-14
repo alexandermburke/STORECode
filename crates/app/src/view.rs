@@ -1,4 +1,6 @@
 use super::*;
+use crate::controls::{glyph, icon_button, separator};
+use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
 use store_code_git::diff::DiffLine;
@@ -6,6 +8,7 @@ use store_code_git::diff::DiffLine;
 pub(super) fn button(label: &'static str, active: bool) -> Stateful<Div> {
     div()
         .id(label)
+        .flex_none()
         .flex()
         .items_center()
         .h(px(28.))
@@ -14,11 +17,7 @@ pub(super) fn button(label: &'static str, active: bool) -> Stateful<Div> {
         .text_sm()
         .whitespace_nowrap()
         .cursor_pointer()
-        .bg(rgb(if active {
-            theme::SELECTION
-        } else {
-            theme::SIDEBAR
-        }))
+        .when(active, |d| d.bg(rgb(theme::SELECTION)))
         .text_color(rgb(if active { 0xffffff } else { theme::TEXT }))
         .hover(|d| d.bg(rgb(theme::HOVER)))
         .child(label)
@@ -67,12 +66,11 @@ impl Workspace {
             diff.blocks
                 .get(step)
                 .map(|block| {
-                    let tag = if block.notes.is_empty() {
-                        block.label
+                    if let Some((line, _)) = block.notes.first() {
+                        format!("Line {line}")
                     } else {
-                        "Agent"
-                    };
-                    format!("{}  ·  {}", tag, step + 1)
+                        format!("{} · Step {}", block.label, step + 1)
+                    }
                 })
                 .unwrap_or_default()
         } else {
@@ -89,9 +87,18 @@ impl Workspace {
                 ReviewStatus::Pending => "•",
             }
         };
+        let description = match mark {
+            "✓" => "Reviewed",
+            "↻" => "Changed since review",
+            "!" => "Unavailable",
+            "•" => "Pending",
+            _ => "Unchanged",
+        };
+        let hint = format!("{path}   ·   {description}");
         let index = self.active;
         div()
             .id(("path", i))
+            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
             .flex()
             .w_full()
             .items_center()
@@ -158,7 +165,7 @@ impl Workspace {
             }))
     }
 
-    fn sidebar_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
         let mut projects = div().id("projects").max_h(px(190.)).overflow_y_scroll();
         for (i, p) in self.projects.iter().enumerate() {
@@ -182,13 +189,13 @@ impl Workspace {
                     .items_center()
                     .gap_2()
                     .h(px(34.))
+                    .border_l_2()
+                    .border_color(transparent_black())
                     .px_3()
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme::HOVER)))
                     .when(i == self.active, |d| {
-                        d.bg(rgb(theme::SELECTION))
-                            .border_l_2()
-                            .border_color(rgb(0x80baff))
+                        d.bg(rgb(theme::SELECTION)).border_color(rgb(theme::ACCENT))
                     })
                     .child(
                         div()
@@ -197,9 +204,22 @@ impl Workspace {
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
+                    .when(!p.dock.summary().is_empty(), |d| {
+                        let info = p.dock.summary();
+                        d.child(
+                            div()
+                                .id(("sessions", i))
+                                .flex_none()
+                                .text_color(rgb(0x95caff))
+                                .child(glyph(IconName::SquareTerminal))
+                                .tooltip(move |w, cx| Tooltip::new(info.clone()).build(w, cx)),
+                        )
+                    })
                     .child(div().text_xs().text_color(rgb(0xabb9c8)).child(badge))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.active = i;
+                        window.focus(&this.focus, cx);
+                        this.current().dock.focus(window, cx);
                         cx.notify();
                     })),
             );
@@ -241,24 +261,26 @@ impl Workspace {
                 .child(n.to_string()),
         );
         div()
-            .w(px(315.))
+            .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
             .text_sm()
             .bg(rgb(theme::SIDEBAR))
-            .border_r_1()
-            .border_color(rgb(theme::BORDER))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .px_3()
-                    .h(px(49.))
-                    .child(div().text_xs().text_color(rgb(0xb5bbc4)).child("PROJECTS"))
+                    .h(px(44.))
+                    .child(div().text_xs().text_color(rgb(0xb5bbc4)).child("Projects"))
                     .child(
-                        button("+  Add project", false)
+                        icon_button("add-project", IconName::FolderOpen, "Add project (Ctrl+O)")
+                            .w_auto()
+                            .px_2()
+                            .gap_2()
+                            .child("Add project")
                             .text_color(rgb(0x9ecaff))
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
@@ -289,35 +311,38 @@ impl Workspace {
                     .size_full(),
                 ),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(theme::BORDER))
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("•  Pending      ↻  Changed again      ✓  Reviewed"),
-            )
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.current();
         let mut bar = div()
             .flex()
             .items_center()
-            .gap_2()
-            .h(px(49.))
+            .gap_1()
+            .h(px(44.))
             .flex_none()
             .px_3()
             .border_b_1()
             .border_color(rgb(theme::BORDER))
             .child(
-                div()
-                    .mr_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Review"),
-            );
+                icon_button(
+                    "sidebar",
+                    if self.sidebar {
+                        IconName::PanelLeftClose
+                    } else {
+                        IconName::PanelLeftOpen
+                    },
+                    if self.sidebar {
+                        "Hide projects (Ctrl+B)"
+                    } else {
+                        "Show projects (Ctrl+B)"
+                    },
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_sidebar(&ToggleSidebar, window, cx)
+                })),
+            )
+            .child(separator());
         for (since, label) in [(true, "Since review"), (false, "All changes")] {
             bar = bar.child(button(label, p.since == since).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -328,33 +353,14 @@ impl Workspace {
                 },
             )));
         }
-        if !p.loading() && p.error.is_none() {
-            bar = bar
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!(
-                            "{} of {} reviewed",
-                            p.layout.reviewed,
-                            p.changes.files().len()
-                        )),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0x80c990))
-                        .child(format!("+{}", p.layout.added)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xff958a))
-                        .child(format!("-{}", p.layout.removed)),
-                );
-        }
         bar = bar.child(div().flex_1());
-        if p.focused && !p.expanded && p.layout.agent_count > 0 && p.source.is_none() {
+        let mut groups = div().flex().items_center().gap_1();
+        let has_groups = p.focused
+            && !p.expanded
+            && p.layout.agent_count > 0
+            && p.layout.agent_count < p.layout.picks.len()
+            && p.source.is_none();
+        if has_groups {
             let local_count = p.layout.picks.len() - p.layout.agent_count;
             for (local, label, count) in [
                 (false, "Agent picks", p.layout.agent_count),
@@ -363,7 +369,7 @@ impl Workspace {
                 if count == 0 {
                     continue;
                 }
-                bar = bar.child(
+                groups = groups.child(
                     button(label, (p.local_checks && local_count > 0) == local)
                         .child(div().ml_1().text_xs().child(count.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -374,6 +380,14 @@ impl Workspace {
                             cx.notify();
                         })),
                 );
+            }
+        }
+        let mut secondary = None;
+        if has_groups {
+            if compact {
+                secondary = Some(groups.px_3().pb_1());
+            } else {
+                bar = bar.child(groups).child(separator());
             }
         }
         for (focused, label) in [(true, "Focus"), (false, "Continuous")] {
@@ -396,25 +410,7 @@ impl Workspace {
                 )),
             );
         }
-        bar.child(
-            div()
-                .text_xs()
-                .px_2()
-                .text_color(rgb(if p.error.is_some() {
-                    0xff958a
-                } else {
-                    0x80c990
-                }))
-                .child(if p.error.is_some() {
-                    "Retrying"
-                } else if p.loading() {
-                    "Opening"
-                } else if p.watch.is_some() {
-                    "● Live"
-                } else {
-                    "Polling"
-                }),
-        )
+        div().flex_none().child(bar).children(secondary)
     }
 
     pub(super) fn mark_button(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -438,6 +434,7 @@ impl Workspace {
             },
             false,
         )
+        .when(!p.focused, |d| d.h(px(22.)).text_xs())
         .bg(rgb(if reviewed { 0x244037 } else { 0x225e96 }))
         .text_color(rgb(0xffffff))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -447,6 +444,7 @@ impl Workspace {
             let p = &mut this.projects[index];
             if p.mark_generation == version {
                 p.mark(&path);
+                this.save_marks(index, cx);
                 cx.notify();
             }
         }))
@@ -583,74 +581,79 @@ impl Workspace {
             )
             .into_any_element()
     }
-
-    fn terminal_view(&self) -> impl IntoElement {
-        let p = self.current();
-        let mut body = div()
-            .h(px(230.))
-            .flex_none()
-            .overflow_hidden()
-            .border_t_1()
-            .border_color(rgb(theme::BORDER))
-            .bg(rgb(theme::PANEL))
-            .px_3()
-            .text_sm()
-            .child(div().py_1().text_xs().child("TERMINAL   /   Read-only"));
-        if let Some(error) = &p.terminal_error {
-            body = body.child(error.clone());
-        }
-        body.child(
-            div().font_family(theme::MONO_FONT).children(
-                p.screen
-                    .iter()
-                    .map(|line| div().h(px(19.)).whitespace_nowrap().child(line.clone())),
-            ),
-        )
-    }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.measure(window, cx);
         let p = self.current();
+        let width = f32::from(window.viewport_size().width);
+        let height = f32::from(window.viewport_size().height);
+        let side_width = if self.sidebar {
+            self.side_width
+                .unwrap_or((width * 0.28).clamp(238., 315.))
+                .clamp(SIDEBAR_MIN, (width * 0.6).max(SIDEBAR_MIN))
+        } else {
+            0.
+        };
+        let compact = width - side_width < 775.;
+        let full = p.dock.open && p.dock.full;
         let footer = div()
             .flex()
             .items_center()
             .gap_3()
-            .h(px(24.))
+            .h(px(25.))
             .flex_none()
-            .bg(rgb(theme::STATUS_BAR))
+            .bg(rgb(theme::SIDEBAR))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER))
             .px_3()
             .text_xs()
-            .text_color(rgb(0xffffff))
-            .child(
-                div()
-                    .id("sidebar")
-                    .cursor_pointer()
-                    .child("Projects  Ctrl+B")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_sidebar(&ToggleSidebar, window, cx)
-                    })),
-            )
+            .text_color(rgb(theme::TEXT_MUTED))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .child(p.path.display().to_string()),
             )
             .when(!p.changes.base.is_empty(), |d| {
-                d.child(format!(
-                    "{}    Base {:.8}",
-                    p.changes.branch, p.changes.base
-                ))
+                d.child(format!("{}  ·  {:.8}", p.changes.branch, p.changes.base))
+            })
+            .when(!full && !p.loading() && p.error.is_none(), |d| {
+                d.child(separator())
+                    .child(format!(
+                        "{} of {} reviewed",
+                        p.layout.reviewed,
+                        p.changes.files().len()
+                    ))
+                    .child(
+                        div()
+                            .text_color(rgb(0x7ddba8))
+                            .child(format!("+{}", p.layout.added)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(0xff928c))
+                            .child(format!("-{}", p.layout.removed)),
+                    )
             })
             .child(
                 div()
-                    .id("terminal")
-                    .cursor_pointer()
-                    .child("Terminal  Ctrl+J")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_terminal(&ToggleTerminal, window, cx)
-                    })),
+                    .text_color(rgb(if p.error.is_some() {
+                        0xff958a
+                    } else {
+                        0x80c990
+                    }))
+                    .child(if p.error.is_some() {
+                        "Retrying"
+                    } else if p.loading() {
+                        "Opening"
+                    } else if p.watch.is_some() {
+                        "● Live"
+                    } else {
+                        "Polling"
+                    }),
             );
         div()
             .key_context("Workspace")
@@ -658,12 +661,36 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.navigate(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(Self::add_project))
-            .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::new_shell)).on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let Some(drag) = this.drag else { return };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.drag = None;
+                    cx.notify();
+                    return;
+                }
+                let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                match drag {
+                    Drag::Sidebar => this.side_width = Some(resize_sidebar(x, width)),
+                    Drag::Dock => this.dock_height = resize_dock(y, height),
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(self.drag == Some(Drag::Sidebar), |d| d.cursor_col_resize())
+            .when(self.drag == Some(Drag::Dock), |d| d.cursor_row_resize())
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(theme::EDITOR))
+            .bg(rgb(theme::SIDEBAR))
             .text_color(rgb(theme::TEXT))
             .font_family(theme::UI_FONT)
             .child(
@@ -671,22 +698,119 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar, |d| d.child(self.sidebar_view(cx)))
+                    .when(self.sidebar, |d| {
+                        d.child(self.sidebar_view(side_width, cx))
+                            .child(resize_handle(Drag::Sidebar, self.drag, cx))
+                    })
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(self.toolbar(cx))
+                            .overflow_hidden()
+                            .bg(rgb(theme::EDITOR))
+                            // Codex frames the work area as a rounded card on the sidebar.
+                            .when(self.sidebar, |d| {
+                                d.rounded_tl(px(10.))
+                                    .border_l_1()
+                                    .border_t_1()
+                                    .border_color(rgb(theme::BORDER))
+                            })
+                            .when(!full,|d|d.child(self.toolbar(compact,cx)).child(self.task_panel(cx)).child(self.feedback_view(cx))
+                            .when_some(p.save_error.as_ref().or(p.changes.storage_error.as_ref()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
+                                .child(error.clone())))
                             .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xf2c478))
                                 .child(format!("Agent suggestions unavailable. Showing local priorities. {error}"))))
                             .when_some(p.error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(0xff958a))
                                 .child(format!("Review unavailable or stale. Retrying automatically. {error}"))))
-                            .child(self.review(cx))
-                            .when(p.terminal_open, |d| d.child(self.terminal_view())),
+                            .child(self.review(cx)))
+                            .child(self.terminal_view(compact,cx)),
                     ),
             )
             .child(footer)
+    }
+}
+
+const SIDEBAR_MIN: f32 = 180.;
+const DOCK_MIN: f32 = 120.;
+/// Height of the status bar under the dock.
+const FOOTER: f32 = 25.;
+
+/// Which split the pointer is dragging.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Drag {
+    Sidebar,
+    Dock,
+}
+
+/// The sidebar starts at the window's left edge, so its width is the pointer x.
+fn resize_sidebar(x: f32, window_width: f32) -> f32 {
+    x.clamp(SIDEBAR_MIN, (window_width * 0.6).max(SIDEBAR_MIN))
+}
+
+/// The dock sits on the status bar, so its height runs from the pointer to the footer.
+pub(super) fn resize_dock(y: f32, window_height: f32) -> f32 {
+    let max = (window_height - FOOTER - 140.).max(DOCK_MIN);
+    (window_height - FOOTER - y).clamp(DOCK_MIN, max)
+}
+
+/// A thin split bar. Drag to resize, double-click to restore the default size.
+pub(super) fn resize_handle(
+    drag: Drag,
+    active: Option<Drag>,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    let lit = active == Some(drag);
+    let bar = div()
+        .id(match drag {
+            Drag::Sidebar => "resize-sidebar",
+            Drag::Dock => "resize-dock",
+        })
+        .flex_none()
+        .when(lit, |d| d.bg(rgb(theme::ACCENT)))
+        .hover(|d| d.bg(rgb(theme::ACCENT)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if event.click_count >= 2 {
+                    match drag {
+                        Drag::Sidebar => this.side_width = None,
+                        Drag::Dock => this.dock_height = DOCK_DEFAULT,
+                    }
+                    this.drag = None;
+                } else {
+                    this.drag = Some(drag);
+                }
+                cx.notify();
+            }),
+        )
+        .tooltip(|w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Drag to resize. Double-click to reset.")
+                .build(w, cx)
+        });
+    match drag {
+        Drag::Sidebar => bar.w(px(3.)).h_full().cursor_col_resize(),
+        Drag::Dock => bar.h(px(3.)).w_full().cursor_row_resize(),
+    }
+}
+
+pub(super) const DOCK_DEFAULT: f32 = 332.;
+
+#[cfg(test)]
+mod resize_tests {
+    use super::{resize_dock, resize_sidebar, DOCK_MIN, FOOTER, SIDEBAR_MIN};
+
+    #[test]
+    fn splits_follow_the_pointer_within_limits() {
+        assert_eq!(resize_sidebar(300., 1600.), 300.);
+        assert_eq!(resize_sidebar(20., 1600.), SIDEBAR_MIN);
+        assert_eq!(resize_sidebar(1500., 1000.), 600.);
+        // 1000 high window: footer at 975, pointer at 575 leaves a 400 dock.
+        assert_eq!(resize_dock(575., 1000.), 400.);
+        assert_eq!(resize_dock(970., 1000.), DOCK_MIN);
+        assert_eq!(resize_dock(0., 1000.), 1000. - FOOTER - 140.);
+        assert_eq!(resize_dock(0., 200.), DOCK_MIN);
     }
 }

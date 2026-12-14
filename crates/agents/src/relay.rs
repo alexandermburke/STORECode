@@ -1,0 +1,476 @@
+//! One in-memory, loopback-only mailbox per project. Terminal children inherit
+//! a bearer token. The listener resolves identity and never runs message text.
+
+use anyhow::{anyhow, ensure, Context, Result};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PORT: &str = "STORE_CODE_RELAY_PORT";
+const TOKEN: &str = "STORE_CODE_RELAY_TOKEN";
+const HISTORY: usize = 128;
+const MAX_REQUEST: usize = 16 * 1024;
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum Command {
+    List,
+    Inbox {
+        after: u64,
+    },
+    Send {
+        to: String,
+        body: String,
+        reply_to: Option<u64>,
+    },
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub peers: Vec<String>,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Message {
+    pub id: u64,
+    pub from: String,
+    pub to: String,
+    pub body: String,
+    pub reply_to: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    token: String,
+    command: Command,
+}
+
+type Response = Result<Snapshot, String>;
+
+struct Peer {
+    token: String,
+    joined_after: u64,
+}
+
+#[derive(Default)]
+struct State {
+    peers: BTreeMap<String, Peer>,
+    messages: VecDeque<Message>,
+    last_id: u64,
+}
+
+impl State {
+    fn peers(&self) -> Vec<String> {
+        self.peers.keys().cloned().collect()
+    }
+
+    fn handle(&mut self, request: Request) -> Result<Snapshot> {
+        let (id, peer) = self
+            .peers
+            .iter()
+            .find(|(_, peer)| peer.token == request.token)
+            .context("Invalid or expired relay token")?;
+        let visible = |m: &Message| m.id > peer.joined_after && (m.to == *id || m.to == "all");
+        let messages = match request.command {
+            Command::List => Vec::new(),
+            Command::Inbox { after } => self
+                .messages
+                .iter()
+                .filter(|m| m.id > after && visible(m))
+                .cloned()
+                .collect(),
+            Command::Send { to, body, reply_to } => {
+                ensure!(
+                    to == "all" || self.peers.contains_key(&to),
+                    "Unknown recipient"
+                );
+                ensure!(
+                    !body.trim().is_empty() && body.len() <= 4096,
+                    "Expected 1 to 4096 bytes of message text"
+                );
+                ensure!(
+                    body.chars()
+                        .all(|c| matches!(c, '\n' | '\r' | '\t') || !c.is_control()),
+                    "Unsupported message control characters"
+                );
+                if let Some(parent) = reply_to {
+                    ensure!(
+                        self.messages.iter().any(|m| m.id == parent && visible(m)),
+                        "Reply target is missing or outside this inbox"
+                    );
+                }
+                self.last_id += 1;
+                let message = Message {
+                    id: self.last_id,
+                    from: id.clone(),
+                    to,
+                    body,
+                    reply_to,
+                };
+                if self.messages.len() == HISTORY {
+                    self.messages.pop_front();
+                }
+                self.messages.push_back(message.clone());
+                vec![message]
+            }
+        };
+        Ok(Snapshot {
+            peers: self.peers(),
+            messages,
+        })
+    }
+}
+
+pub struct Relay {
+    reviewer: Option<String>,
+    port: u16,
+    state: Arc<Mutex<State>>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Relay {
+    pub fn start() -> Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        let state = Arc::new(Mutex::new(State::default()));
+        let weak = Arc::downgrade(&state);
+        let worker = thread::Builder::new()
+            .name("project-relay".into())
+            .spawn(move || serve(listener, weak))?;
+        Ok(Self {
+            reviewer: None,
+            port,
+            state,
+            worker,
+        })
+    }
+
+    pub fn register(&self, id: &str) -> Result<Vec<(String, String)>> {
+        ensure!(
+            !id.is_empty()
+                && id.trim() == id
+                && id.len() <= 64
+                && id != "all"
+                && !id.chars().any(char::is_control),
+            "Invalid terminal ID"
+        );
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret)
+            .map_err(|_| anyhow!("Cannot generate a terminal relay token"))?;
+        let mut token = String::with_capacity(64);
+        for byte in secret {
+            use std::fmt::Write;
+            write!(&mut token, "{byte:02x}")?;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?;
+        ensure!(state.peers.len() < 64, "Too many terminals in this project");
+        ensure!(!state.peers.contains_key(id), "Terminal already registered");
+        let peer = Peer {
+            token: token.clone(),
+            joined_after: state.last_id,
+        };
+        state.peers.insert(id.to_owned(), peer);
+        Ok(vec![
+            (PORT.into(), self.port.to_string()),
+            (TOKEN.into(), token),
+        ])
+    }
+
+    pub fn unregister(&self, id: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.peers.remove(id);
+        }
+    }
+
+    pub fn for_workspace() -> Result<Self> {
+        let mut relay = Self::start()?;
+        relay.reviewer = relay
+            .register("reviewer")?
+            .into_iter()
+            .find(|(k, _)| k == TOKEN)
+            .map(|(_, v)| v);
+        Ok(relay)
+    }
+
+    pub fn send_review(&self, to: String, body: String) -> Result<()> {
+        let token = self.reviewer.clone().context("Missing reviewer")?;
+        self.state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?
+            .handle(Request {
+                token,
+                command: Command::Send {
+                    to,
+                    body,
+                    reply_to: None,
+                },
+            })?;
+        Ok(())
+    }
+
+    /// Assign existing sessions through their inboxes. No terminal input is
+    /// injected. Check the entire group before delivering the first assignment.
+    pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<()> {
+        let plan = crate::team::TeamPlan::new(goal, lead, workers)?;
+        let token = self.reviewer.as_ref().context("Missing reviewer")?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?;
+        for (to, body) in &plan.prompts {
+            ensure!(
+                state.peers.contains_key(to),
+                "Session {to} is no longer connected."
+            );
+            ensure!(
+                body.len() <= 4096,
+                "Shorten the team goal to fit the inbox."
+            );
+        }
+        for (to, body) in plan.prompts {
+            state.handle(Request {
+                token: token.clone(),
+                command: Command::Send {
+                    to,
+                    body,
+                    reply_to: None,
+                },
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn snapshot_if_changed(&self, previous: &Snapshot) -> Option<Snapshot> {
+        let state = self.state.try_lock().ok()?;
+        if state.last_id == previous.messages.last().map_or(0, |m| m.id)
+            && state.peers.keys().eq(previous.peers.iter())
+        {
+            return None;
+        }
+        Some(Snapshot {
+            peers: state.peers(),
+            messages: state.messages.iter().cloned().collect(),
+        })
+    }
+
+    /// Human view only. Never include terminal tokens in the snapshot.
+    pub fn try_snapshot(&self) -> Option<Snapshot> {
+        let state = self.state.try_lock().ok()?;
+        Some(Snapshot {
+            peers: state.peers(),
+            messages: state.messages.iter().cloned().collect(),
+        })
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        // Never wait for an idle client on the UI thread. The worker only
+        // holds a weak reference between requests and exits on the next wake.
+        self.worker.thread().unpark();
+    }
+}
+
+fn serve(listener: TcpListener, state: Weak<Mutex<State>>) {
+    while state.strong_count() != 0 {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let response: Response = (|| -> Result<Snapshot> {
+                    stream.set_nonblocking(false)?;
+                    let request = read_frame(&mut stream, MAX_REQUEST)?;
+                    let owner = state.upgrade().context("Relay closed")?;
+                    let mut state = owner.lock().map_err(|_| anyhow!("Relay unavailable"))?;
+                    state.handle(request)
+                })()
+                .map_err(|error| error.to_string());
+                let _ = write_frame(&mut stream, &response, MAX_RESPONSE);
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                thread::park_timeout(Duration::from_millis(40))
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+/// Read one newline-terminated JSON value per connection, with both a total
+/// time limit and a byte limit. A trickle of bytes cannot renew the deadline.
+fn read_frame<T: DeserializeOwned>(stream: &mut TcpStream, limit: usize) -> Result<T> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .context("Relay timed out")?;
+        stream.set_read_timeout(Some(remaining))?;
+        let count = stream.read(&mut buf)?;
+        ensure!(count > 0, "Incomplete relay frame");
+        let end = buf[..count].iter().position(|b| *b == b'\n');
+        let size = end.unwrap_or(count);
+        ensure!(bytes.len() + size <= limit, "Relay frame too large");
+        bytes.extend_from_slice(&buf[..size]);
+        if end.is_some() {
+            return serde_json::from_slice(&bytes).context("Invalid relay frame");
+        }
+    }
+}
+
+fn write_frame(stream: &mut TcpStream, value: &impl Serialize, limit: usize) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    ensure!(bytes.len() <= limit, "Relay frame too large");
+    bytes.push(b'\n');
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.write_all(&bytes)?;
+    Ok(())
+}
+
+/// Send a single request from an integrated terminal, including its children.
+pub fn request(cmd: Command) -> Result<Snapshot> {
+    let port = std::env::var(PORT)
+        .context("Run this command inside a STORE Code terminal")?
+        .parse()?;
+    let token = std::env::var(TOKEN).context("Missing terminal relay token")?;
+    exchange(port, token, cmd)
+}
+
+fn exchange(port: u16, token: String, command: Command) -> Result<Snapshot> {
+    let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), TIMEOUT)?;
+    write_frame(&mut stream, &Request { token, command }, MAX_REQUEST)?;
+    let response: Response = read_frame(&mut stream, MAX_RESPONSE)?;
+    response.map_err(anyhow::Error::msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(relay: &Relay, name: &str) -> Result<impl Fn(Command) -> Result<Snapshot>> {
+        let env: BTreeMap<_, _> = relay.register(name)?.into_iter().collect();
+        let port = env[PORT].parse()?;
+        let token = env[TOKEN].clone();
+        Ok(move |command| exchange(port, token.clone(), command))
+    }
+
+    fn send(to: &str, body: &str, reply_to: Option<u64>) -> Command {
+        Command::Send {
+            to: to.into(),
+            body: body.into(),
+            reply_to,
+        }
+    }
+
+    #[test]
+    fn existing_team_gets_one_role_each_or_no_assignments() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let lead = client(&relay, "codex-1")?;
+        let worker = client(&relay, "claude-2")?;
+        let shell = client(&relay, "shell-3")?;
+        assert!(relay
+            .coordinate("Review", "codex-1", &["claude-2".into(), "missing".into()])
+            .is_err());
+        assert!(relay.try_snapshot().unwrap().messages.is_empty());
+        relay.coordinate("Review", "codex-1", &["claude-2".into()])?;
+        let inbox = Command::Inbox { after: 0 };
+        assert!(lead(inbox.clone())?.messages[0]
+            .body
+            .contains("lead codex-1"));
+        assert!(worker(inbox.clone())?.messages[0]
+            .body
+            .contains("worker claude-2"));
+        assert!(shell(inbox)?.messages.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn authenticated_roundtrip_routes_direct_broadcast_and_reply() -> Result<()> {
+        let relay = Relay::start()?;
+        let a = client(&relay, "a")?;
+        let b = client(&relay, "b")?;
+        let c = client(&relay, "c")?;
+        assert_eq!(a(Command::List)?.peers, ["a", "b", "c"]);
+        let direct = a(send("b", "review line 3\nrésumé", None))?.messages;
+        assert_eq!(direct[0].from, "a");
+        assert_eq!(direct[0].id, 1);
+        assert_eq!(b(Command::Inbox { after: 0 })?.messages, direct);
+        assert!(c(Command::Inbox { after: 0 })?.messages.is_empty());
+        assert!(c(send("a", "private", Some(1))).is_err());
+        let reply = b(send("a", "done", Some(1)))?.messages;
+        assert_eq!(reply[0].reply_to, Some(1));
+        assert_eq!(a(Command::Inbox { after: 0 })?.messages, reply);
+        let broadcast = c(send("all", "status", None))?.messages;
+        assert_eq!(b(Command::Inbox { after: 1 })?.messages, broadcast);
+        assert_eq!(a(Command::Inbox { after: 2 })?.messages, broadcast);
+        assert!(a(Command::List)?.messages.is_empty());
+        assert_eq!(relay.try_snapshot().unwrap().messages.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn tokens_are_scoped_revocable_and_never_reuse_private_history() -> Result<()> {
+        let relay = Relay::start()?;
+        let other = Relay::start()?;
+        let a = client(&relay, "a")?;
+        let old = client(&relay, "b")?;
+        assert!(relay.register("all").is_err());
+        assert!(relay.register("a").is_err());
+        let foreign = other.register("a")?.into_iter().collect::<BTreeMap<_, _>>();
+        assert!(exchange(relay.port, foreign[TOKEN].clone(), Command::List).is_err());
+        a(send("b", "private", None))?;
+        relay.unregister("b");
+        assert!(a(send("b", "after", None)).is_err());
+        let new = client(&relay, "b")?;
+        assert!(old(Command::List).is_err());
+        assert!(new(Command::Inbox { after: 0 })?.messages.is_empty());
+        assert!(a(send("all", "\x1b[31m", None)).is_err());
+        assert!(a(send("all", &"x".repeat(4097), None)).is_err());
+        assert!(a(send("all", &"x".repeat(MAX_REQUEST), None)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn history_is_bounded_and_ui_does_not_wait() -> Result<()> {
+        let relay = Relay::start()?;
+        let env = relay.register("a")?.into_iter().collect::<BTreeMap<_, _>>();
+        {
+            let mut state = relay.state.lock().unwrap();
+            assert!(relay.try_snapshot().is_none());
+            for _ in 0..=HISTORY {
+                state.handle(Request {
+                    token: env[TOKEN].clone(),
+                    command: send("all", "ok", None),
+                })?;
+            }
+        }
+        let snapshot = relay.try_snapshot().unwrap();
+        assert_eq!(snapshot.messages.len(), HISTORY);
+        assert_eq!(snapshot.messages[0].id, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn listener_shuts_down_when_relay_drops() -> Result<()> {
+        let relay = Relay::start()?;
+        let address = (Ipv4Addr::LOCALHOST, relay.port);
+        drop(relay);
+        let deadline = Instant::now() + TIMEOUT;
+        while TcpListener::bind(address).is_err() {
+            ensure!(Instant::now() < deadline, "Listener did not shut down");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}

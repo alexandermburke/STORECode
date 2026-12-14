@@ -1,0 +1,537 @@
+//! A project owns one coordinated group alongside its independent terminals.
+use super::*;
+use gpui_kit::component::input::{Textarea, TextareaState};
+
+#[derive(Default)]
+pub(super) struct Team {
+    pub visible: bool,
+    pub running: Option<TeamRun>,
+    pub goal: Option<Entity<TextareaState>>,
+    lead_claude: bool,
+    codex: usize,
+    claude: usize,
+    pub stopping: bool,
+    recipient: Option<String>,
+    sending: bool,
+    notice: Option<String>,
+    existing_lead: Option<String>,
+}
+
+pub(super) struct TeamRun {
+    pub owned: bool,
+    pub goal: String,
+    pub members: Vec<String>,
+}
+
+impl Team {
+    fn programs(&self) -> Vec<Program> {
+        let mut group = vec![if self.lead_claude {
+            Program::Claude
+        } else {
+            Program::Codex
+        }];
+        group.extend(std::iter::repeat_n(Program::Codex, self.codex));
+        group.extend(std::iter::repeat_n(Program::Claude, self.claude));
+        group
+    }
+    fn adjust(&mut self, claude: bool, add: bool) {
+        let total = self.codex + self.claude;
+        let n = if claude {
+            &mut self.claude
+        } else {
+            &mut self.codex
+        };
+        if add && total < 4 {
+            *n += 1;
+        } else if !add {
+            *n = n.saturating_sub(1);
+        }
+    }
+    pub(super) fn editor(
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        initial: String,
+    ) -> Entity<TextareaState> {
+        cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Describe the goal, constraints and what to verify")
+                .default_value(initial)
+        })
+    }
+}
+
+impl Workspace {
+    fn open_agents(&self) -> Vec<String> {
+        self.current()
+            .dock
+            .tabs
+            .iter()
+            .filter(|t| !t.exited && t.program != Program::Shell)
+            .map(|t| t.name.clone())
+            .collect()
+    }
+
+    pub(super) fn toggle_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects[self.active];
+        let d = &mut p.dock;
+        let show = !d.team.visible || !d.open;
+        d.team.visible = show;
+        d.open = show || !d.tabs.is_empty();
+        d.feed = false;
+        d.confirm = false;
+        d.team.stopping = false;
+        if show {
+            if d.team.goal.is_none() {
+                d.team.claude = 1;
+                d.team.goal = Some(Team::editor(window, cx, p.changes.evidence.goal.clone()));
+            }
+            window.focus(&self.focus, cx);
+        } else {
+            d.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let p = self.current();
+        let d = &p.dock;
+        if d.starting || d.team.running.is_some() || p.loading() || p.error.is_some() {
+            return;
+        }
+        let Some(input) = &d.team.goal else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_owned();
+        if let Some(lead) = &d.team.existing_lead {
+            let index = self.active;
+            let mut members = self.open_agents();
+            let Some(position) = members.iter().position(|id| id == lead) else {
+                return;
+            };
+            members.swap(0, position);
+            let relay = d.relay.clone();
+            let d = &mut self.projects[index].dock;
+            d.starting = true;
+            d.error = None;
+            window.focus(&self.focus, cx);
+            let job = cx.background_spawn(async move {
+                let Some(Ok(relay)) = relay.get() else {
+                    return Err("Relay unavailable".to_owned());
+                };
+                relay
+                    .coordinate(&text, &members[0], &members[1..])
+                    .map_err(|e| e.to_string())?;
+                Ok(TeamRun {
+                    owned: false,
+                    goal: text,
+                    members,
+                })
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let result = job.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let d = &mut this.projects[index].dock;
+                    d.starting = false;
+                    match result {
+                        Ok(group) => {
+                            d.team.running = Some(group);
+                            d.team.goal = Some(Team::editor(window, cx, String::new()));
+                            d.team.notice = Some(
+                                "Sent to inboxes. Ask idle agents to read their assignment.".into(),
+                            );
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
+        let programs = d.team.programs();
+        window.focus(&self.focus, cx);
+        self.launch_group(programs, Some(text), window, cx);
+    }
+
+    fn stop_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.projects[self.active].dock;
+        if d.team.sending {
+            return;
+        }
+        if !d.team.stopping && d.team.running.as_ref().is_some_and(|group| group.owned) {
+            d.team.stopping = true;
+            cx.notify();
+            return;
+        }
+        let Some(group) = d.team.running.take() else {
+            return;
+        };
+        let current = d.tabs.get(d.active).map(|t| t.name.clone());
+        d.tabs.retain(|tab| {
+            if !group.owned || !group.members.contains(&tab.name) {
+                return true;
+            }
+            if let Some(Ok(relay)) = d.relay.get() {
+                relay.unregister(&tab.name);
+            }
+            false
+        });
+        d.active = d
+            .tabs
+            .iter()
+            .position(|tab| Some(&tab.name) == current.as_ref())
+            .unwrap_or(0);
+        d.team.stopping = false;
+        d.team.recipient = None;
+        d.team.notice = None;
+        d.team.goal = Some(Team::editor(window, cx, group.goal));
+        d.error = None;
+        cx.notify();
+    }
+
+    fn send_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let d = &mut self.projects[index].dock;
+        let Some(group) = &d.team.running else {
+            return;
+        };
+        let Some(input) = &d.team.goal else {
+            return;
+        };
+        if d.team.sending {
+            return;
+        }
+        let body = input.read(cx).value().trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let target = d
+            .team
+            .recipient
+            .clone()
+            .unwrap_or_else(|| group.members[0].clone());
+        let relay = d.relay.clone();
+        d.team.sending = true;
+        d.team.notice = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let job = cx.background_spawn(async move {
+            match relay.get() {
+                Some(Ok(relay)) => relay.send_review(target, body).map_err(|e| e.to_string()),
+                _ => Err("Relay unavailable".into()),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let team = &mut this.projects[index].dock.team;
+                team.sending = false;
+                team.notice = Some(match result {
+                    Ok(()) => {
+                        team.goal = Some(Team::editor(w, cx, String::new()));
+                        "Delivered to inbox. The agent must read it.".into()
+                    }
+                    Err(e) => e,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn team_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.current();
+        let d = &p.dock;
+        let t = &d.team;
+        let mut body = div()
+            .id(("team-panel", self.active))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_4()
+            .py_2()
+            .text_sm();
+        if let Some(group) = &t.running {
+            let recipient = t.recipient.as_ref().unwrap_or(&group.members[0]);
+            let mut title = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pb_2()
+                .child(div().flex_1().min_w_0().child(group.goal.clone()));
+            if t.stopping {
+                title = title.child(
+                    icon_button("keep-team", IconName::Close, "Keep team running").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.projects[this.active].dock.team.stopping = false;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            body = body.child(
+                title.child(
+                    button(
+                        if !group.owned {
+                            "Detach team"
+                        } else if t.stopping {
+                            "End team sessions?"
+                        } else {
+                            "End team"
+                        },
+                        false,
+                    )
+                    .text_color(rgb(0xff958a))
+                    .on_click(cx.listener(|this, _, w, cx| this.stop_team(w, cx))),
+                ),
+            );
+            for (i, name) in group.members.iter().enumerate() {
+                let tab = d.tabs.iter().position(|t| t.name == *name);
+                let alive = tab.is_some_and(|index| !d.tabs[index].exited);
+                let latest = d
+                    .snapshot
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|msg| msg.from == *name || msg.to == *name);
+                let text = latest
+                    .map(|msg| format!("{} → {}   {}", msg.from, msg.to, msg.body))
+                    .unwrap_or_else(|| "No messages yet".to_owned());
+                let id = name.clone();
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .text_xs()
+                                .w(px(52.))
+                                .child(if i == 0 { "Lead" } else { "Worker" }),
+                        )
+                        .child(
+                            div()
+                                .id(("recipient", i))
+                                .w(px(92.))
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(name == recipient, |b| b.bg(rgb(theme::SELECTION)))
+                                .child(name.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.projects[this.active].dock.team.recipient =
+                                        Some(id.clone());
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if alive { 0x7ddba8 } else { theme::TEXT_MUTED }))
+                                .child(if alive { "Open" } else { "Closed" }),
+                        )
+                        .child(div().flex_1().truncate().child(text))
+                        .when_some(tab, |b, index| {
+                            b.child(
+                                icon_button(
+                                    ("open-agent", i),
+                                    IconName::SquareTerminal,
+                                    "Open session",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| {
+                                        let d = &mut this.projects[this.active].dock;
+                                        d.team.visible = false;
+                                        d.active = index;
+                                        d.focus(w, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                );
+            }
+            if let Some(input) = &t.goal {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pt_2()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
+                        )
+                        .child(
+                            button("Send to", false)
+                                .child(format!(" {recipient}"))
+                                .on_click(cx.listener(|this, _, w, cx| this.send_direction(w, cx))),
+                        ),
+                );
+            }
+            if let Some(note) = &t.notice {
+                body = body.child(div().text_xs().py_1().child(note.clone()));
+            }
+        } else {
+            let available = self.open_agents();
+            let use_existing = t.existing_lead.is_some();
+            if available.len() >= 2 || use_existing {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button("New sessions", !use_existing).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.projects[this.active].dock.team.existing_lead = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            button("Open agents", use_existing)
+                                .child(format!(" ({})", available.len()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.projects[this.active].dock.team.existing_lead =
+                                        this.open_agents().into_iter().next();
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            let mut choices = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .py_2()
+                .child("Lead");
+            if use_existing {
+                for (i, id) in available.iter().enumerate() {
+                    let id = id.clone();
+                    choices = choices.child(
+                        div()
+                            .id(("choose-lead", i))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(theme::HOVER)))
+                            .when(t.existing_lead.as_ref() == Some(&id), |d| {
+                                d.bg(rgb(theme::SELECTION))
+                            })
+                            .child(id.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.projects[this.active].dock.team.existing_lead =
+                                    Some(id.clone());
+                                cx.notify();
+                            })),
+                    );
+                }
+            } else {
+                for (label, claude) in [("Codex", false), ("Claude", true)] {
+                    choices = choices.child(button(label, t.lead_claude == claude).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.projects[this.active].dock.team.lead_claude = claude;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                choices = choices.child(separator()).child("Workers");
+                for (name, claude, count) in [("Codex", false, t.codex), ("Claude", true, t.claude)]
+                {
+                    let control = |add: bool| {
+                        let id = match (claude, add) {
+                            (false, false) => "remove-codex",
+                            (true, false) => "remove-claude",
+                            (false, true) => "add-codex",
+                            (true, true) => "add-claude",
+                        };
+                        icon_button(
+                            id,
+                            if add { IconName::Plus } else { IconName::Minus },
+                            match (claude, add) {
+                                (false, false) => "Remove Codex worker",
+                                (false, true) => "Add Codex worker",
+                                (true, false) => "Remove Claude worker",
+                                (true, true) => "Add Claude worker",
+                            },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.projects[this.active].dock.team.adjust(claude, add);
+                            cx.notify();
+                        }))
+                    };
+                    choices = choices.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .rounded_md()
+                            .bg(rgb(theme::SIDEBAR))
+                            .child(control(false))
+                            .child(format!("{count} {name}"))
+                            .child(control(true)),
+                    );
+                }
+            }
+            body = body
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Team goal"))
+                .child(choices);
+            if let Some(input) = &t.goal {
+                body = body.child(Textarea::new(input).h(px(74.)).disabled(d.starting));
+            }
+            let valid_count = if let Some(lead) = &t.existing_lead {
+                (2..=5).contains(&available.len()) && available.contains(lead)
+            } else {
+                t.codex + t.claude > 0
+            };
+            let ready = !d.starting && !p.loading() && p.error.is_none() && valid_count;
+            body=body.child(div().flex().items_center().gap_3().py_2()
+                .child(div().flex_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                    if use_existing && !valid_count {"Choose a lead from two to five open agent sessions."}
+                    else if use_existing {"All listed agents receive the goal. Other agents work for the selected lead. Idle agents must check their inbox."}
+                    else if t.codex+t.claude==0 {"Choose 1 to 4 workers."}
+                    else if p.error.is_some() {"Open a working Git project to start a team."}
+                    else {"All selected agents receive this goal and share the checkout. The lead assigns work and reviews replies. Provider usage applies."}))
+                .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(0x225e96))
+                    .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
+        }
+        body.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Program, Team};
+    #[test]
+    fn roster_is_bounded_and_lead_is_always_first() {
+        let mut t = Team {
+            lead_claude: true,
+            ..Default::default()
+        };
+        for _ in 0..6 {
+            t.adjust(false, true);
+        }
+        t.adjust(true, true);
+        assert_eq!(
+            t.programs(),
+            [
+                Program::Claude,
+                Program::Codex,
+                Program::Codex,
+                Program::Codex,
+                Program::Codex
+            ]
+        );
+        for _ in 0..7 {
+            t.adjust(false, false);
+        }
+        assert_eq!(t.programs(), [Program::Claude]);
+    }
+}

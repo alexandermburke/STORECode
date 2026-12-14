@@ -87,7 +87,10 @@ impl Paths {
             return matches!(
                 name.to_str(),
                 Some("" | "HEAD" | "index" | "packed-refs" | "config" | "store-code-review.json")
-            ) || name.starts_with("refs")
+            ) || name
+                .to_str()
+                .is_some_and(|s| s.starts_with("store-code-evidence-") && s.ends_with(".json"))
+                || name.starts_with("refs")
                 || name.starts_with("reftable")
                 || name == Path::new("info/exclude");
         }

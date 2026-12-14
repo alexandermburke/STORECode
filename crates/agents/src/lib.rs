@@ -9,7 +9,13 @@
 //! Phase 1 ships layer 1. This crate already has the launch commands and a
 //! tolerant parser for Claude's stream-json events so layer 2 can grow here.
 
+pub mod agent_cli;
 pub mod claude_stream;
+pub mod launch;
+pub mod mcp;
+pub mod relay;
+pub mod team;
+pub mod usage;
 
 use store_code_core::AgentKind;
 

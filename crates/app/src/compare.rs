@@ -1,5 +1,9 @@
 //! One change at a time. Both sides share a vertical scroll position.
 use super::*;
+use crate::controls::{icon_button, separator};
+use gpui_kit::component::IconName;
+
+const COMMENT_WIDTH: f32 = 28.;
 use crate::{
     project::SourcePreview,
     view::{button, kind_color},
@@ -140,7 +144,7 @@ impl Workspace {
             .items_center()
             .gap_3()
             .px_4()
-            .py_3()
+            .py_2()
             .flex_none()
             .child(
                 div()
@@ -148,13 +152,15 @@ impl Workspace {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child(dir.to_owned()),
-                    )
+                    .when(!dir.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(dir.to_owned()),
+                        )
+                    })
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -219,39 +225,47 @@ impl Workspace {
             .py_2()
             .border_y_1()
             .border_color(rgb(theme::BORDER))
-            .child(
-                button("‹  Previous", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx))),
-            )
-            .child(div().text_sm().child(format!(
-                "{} {} of {}",
-                if p.expanded { "Step" } else { "Priority" },
-                p.pick_position().unwrap_or(0) + 1,
-                total
-            )))
-            .child(
-                button("Next  ›", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx))),
-            )
-            .child(div().flex_1())
-            .when(!p.expanded, |d| {
+            .when(total > 1, |d| {
                 d.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!(
-                            "{} other steps",
-                            p.layout.every.len().saturating_sub(total)
-                        )),
+                    icon_button(
+                        "previous-change",
+                        IconName::ChevronLeft,
+                        "Previous change (Shift+F7)",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx))),
+                )
+                .child(div().text_sm().child(format!(
+                    "{} {} of {}",
+                    if p.expanded { "Step" } else { "Priority" },
+                    p.pick_position().unwrap_or(0) + 1,
+                    total
+                )))
+                .child(
+                    icon_button("next-change", IconName::ChevronRight, "Next change (F7)")
+                        .on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx))),
                 )
             })
-            .child(toggle)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Shift+F7   /   F7"),
-            );
+            .child(div().flex_1())
+            .when(step.is_some(), |d| {
+                d.child(
+                    icon_button("context", IconName::BookOpen, "Show surrounding lines")
+                        .on_click(cx.listener(|this, _, _, cx| this.jump(true, cx))),
+                )
+                .child(
+                    icon_button("source", IconName::FileText, "Open source at this line")
+                        .on_click(cx.listener(|this, _, _, cx| this.jump(false, cx))),
+                )
+            })
+            .child(separator())
+            .child(toggle.when(!p.expanded, |b| {
+                b.child(
+                    div()
+                        .ml_1()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(p.layout.every.len().to_string()),
+                )
+            }));
         panel = panel.child(controls);
         if let Some(step) = step {
             let mut why = div()
@@ -297,12 +311,16 @@ impl Workspace {
             .bg(rgb(theme::SIDEBAR))
             .flex_none()
             .when(diff.kind != "Added", |d| d.child(label(before)))
+            .when(!matches!(diff.kind, "Added" | "Deleted"), |d| {
+                d.child(div().w(px(1.)).flex_none())
+            })
             .when(diff.kind != "Deleted", |d| {
                 d.child(label("Current working copy".into()))
+                    .child(div().w(px(COMMENT_WIDTH)).flex_none())
             });
         let comparison = list(
             p.focus_scroll.clone(),
-            cx.processor(|this, i: usize, _, _| {
+            cx.processor(|this, i: usize, _, cx| {
                 let p = this.current();
                 let Some(s) = p.selected_section() else {
                     return div().into_any_element();
@@ -313,7 +331,54 @@ impl Workspace {
                 } else {
                     diff.blocks[p.block].spotlight.start
                 };
-                pair_row(diff, p.active_block(), i + start).into_any_element()
+                let step = &diff.blocks[p.block];
+                let row = pair_row(diff, p.block, i + start);
+                let line =
+                    step.rows[i + start]
+                        .after
+                        .and_then(|j| match &diff.lines[step.header + j] {
+                            DiffLine::Added { new, .. } | DiffLine::Context { new, .. } => {
+                                Some(*new as usize + 1)
+                            }
+                            _ => None,
+                        });
+                let path = s.path.clone();
+                let generation = p.mark_generation;
+                div()
+                    .flex()
+                    .w_full()
+                    .child(div().flex_1().min_w_0().child(row))
+                    .when(diff.kind != "Deleted", |d| {
+                        d.child(
+                            div()
+                                .w(px(COMMENT_WIDTH))
+                                .flex_none()
+                                .flex()
+                                .justify_center()
+                                .when_some(line, |d, n| {
+                                    d.child(
+                                        icon_button(
+                                            ("comment", i),
+                                            IconName::Plus,
+                                            "Add a line comment",
+                                        )
+                                        .size(px(22.))
+                                        .text_color(rgb(0x94c8ff))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                if this.current().mark_generation == generation
+                                                    && this.current().selected.as_ref()
+                                                        == Some(&path)
+                                                {
+                                                    this.comment(path.clone(), n, window, cx);
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                    })
+                    .into_any_element()
             }),
         )
         .size_full();
@@ -332,17 +397,19 @@ impl Workspace {
             .py_2()
             .bg(rgb(theme::TAB_ACTIVE))
             .child(
-                button("‹  Back to review", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.projects[this.active].source = None;
-                    cx.notify();
-                })),
+                icon_button("back-review", IconName::ArrowLeft, "Back to review").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.projects[this.active].source = None;
+                        cx.notify();
+                    }),
+                ),
             )
             .child(div().text_sm().truncate().child(source.path.clone()))
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Unchanged"),
+                    .child(source.label),
             );
         let lines = uniform_list(
             ("source", self.active),
@@ -359,11 +426,15 @@ impl Workspace {
                             .whitespace_nowrap()
                             .font_family(theme::MONO_FONT)
                             .text_sm()
-                            .child(format!("{:>5}   {}", i + 1, source.lines[i]))
+                            .when(source.target == Some(i + source.start), |d| {
+                                d.bg(rgb(theme::SELECTION))
+                            })
+                            .child(format!("{:>5}   {}", i + source.start, source.lines[i]))
                     })
                     .collect()
             }),
         )
+        .track_scroll(&source.scroll)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item(
             source

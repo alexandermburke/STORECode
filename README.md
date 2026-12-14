@@ -1,7 +1,21 @@
 # STORE Code
 
-STORE Code is STORE Management's Windows desktop app for reviewing local Git
-changes as agents save them. It runs on Rust and GPUI. No agent login is required.
+STORE Code is a Windows workspace for running CLI agents and reviewing their
+changes live. It runs on Rust and GPUI. Local review needs no provider account.
+
+## Run commands and coordinate agents
+
+Use **Shell** or Ctrl+Backtick to open PowerShell in the project.
+**+ Codex** and **+ Claude** start the installed CLIs in their own tabs.
+Tell an agent to list its peers and send a message. Ask the recipient to read
+its inbox. The inbox icon opens the conversation. Each project has its own
+relay. Messages never execute as terminal commands. See the
+[command center](docs/COMMAND_CENTER.md) for tools and shortcuts.
+
+Choose **Team** to give one goal to a lead and up to four workers. Start new
+Codex or Claude sessions, or send roles to open agent tabs. The lead assigns
+work, collects replies and checks the result. Each agent terminal requests
+usage and context indicators from its provider when available.
 
 ## Open projects
 
@@ -47,8 +61,14 @@ pre-existing edits, staged and unstaged changes, and nonignored untracked files.
   A reviewed edit that gets reverted stays visible as **Back to base** until
   you mark it reviewed again.
 
-Review marks belong to each project and last only for this session. They never
-edit, stage or commit files. `Ctrl+B` toggles the sidebar. `Ctrl+J` toggles the
-project's read-only terminal panel.
+Use **Task** to edit the goal and walkthrough and inspect [check results and
+recorded edit events](docs/EVIDENCE.md). In Focus, choose **Context** or
+**Source** to read surrounding code. Use **+** on working-copy lines to
+collect feedback, then send the batch to a specific terminal.
+
+Windows saves reviewed text locally with user-scoped encryption. Opening
+`HEAD` again can resume the original base through later commits. Use an explicit
+commit with `--base` for a separate comparison. Marks never edit, stage or commit
+files. `Ctrl+B` toggles the sidebar. `Ctrl+J` toggles the terminal panel.
 
 [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Agent instructions](AGENTS.md)

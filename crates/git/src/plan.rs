@@ -25,6 +25,7 @@ pub(crate) fn build_steps(
     lines: &[DiffLine],
     headers: &[usize],
     notes: &[(usize, &str)],
+    tests: (Option<usize>, Option<usize>),
 ) -> Vec<Step> {
     let mut steps = Vec::new();
     for (index, &header) in headers.iter().enumerate() {
@@ -32,13 +33,16 @@ pub(crate) fn build_steps(
         let aligned = focus_rows(slice);
         for range in split_steps(slice, &aligned) {
             let mut edits = Vec::new();
+            let mut tests_only = true;
             let mut suggestions = Vec::new();
             let rows = aligned[range].to_vec();
             for pair in &rows {
-                if let Some(DiffLine::Removed { text, .. }) = pair.before.map(|i| &slice[i]) {
+                if let Some(DiffLine::Removed { text, old }) = pair.before.map(|i| &slice[i]) {
+                    tests_only &= tests.0.is_some_and(|start| *old as usize >= start);
                     edits.push(text.as_str());
                 }
                 if let Some(DiffLine::Added { new, text }) = pair.after.map(|i| &slice[i]) {
+                    tests_only &= tests.1.is_some_and(|start| *new as usize >= start);
                     edits.push(text.as_str());
                     for &(line, why) in notes {
                         if line == *new as usize + 1 {
@@ -47,7 +51,11 @@ pub(crate) fn build_steps(
                     }
                 }
             }
-            let priority = classify(path, &edits);
+            let priority = if tests_only && classify(path, &[]).rank != 0 {
+                classify("tests/module.rs", &[])
+            } else {
+                classify(path, &edits)
+            };
             let is_decision = |s: &str| {
                 let line = s.trim_start();
                 [

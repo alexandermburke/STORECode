@@ -40,7 +40,7 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
 
     // Explicit sensitive filenames take precedence even in generated directories.
     if name == ".env" || name.starts_with(".env.") || matches!(ext, "pem" | "key" | "p12" | "pfx") {
-        return credentials();
+        return key_prompt();
     }
     if in_dir(&["migration", "migrations"])
         || name
@@ -113,11 +113,19 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
             || line.starts_with("-- ")
             || line.starts_with("# ")
             || line.starts_with("/*")
-            || (ext == "rs" && line.contains("\" | \"") && !line.contains("=>"))
         {
             continue;
         }
-        if let Some(priority) = sensitive(line) {
+        let priority = match ext {
+            "rs" | "c" | "cpp" | "h" | "cs" | "java" | "js" | "jsx" | "ts" | "tsx" | "go"
+            | "py" | "swift" | "kt"
+                if !name.contains(".config.") && !name.starts_with("config.") =>
+            {
+                source_priority(line, ext)
+            }
+            _ => sensitive(line),
+        };
+        if let Some(priority) = priority {
             return priority;
         }
     }
@@ -143,7 +151,92 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
     )
 }
 
-fn credentials() -> Priority {
+// Scan a single changed source line. Keep executable identifiers, including
+// those after a string. Unfinished literals are ambiguous across diff lines.
+fn source_priority(line: &str, ext: &str) -> Option<Priority> {
+    let mut code = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let quote = bytes[i];
+        if bytes[i..].starts_with(b"//") || (ext == "py" && quote == b'#') {
+            code.push_str(&line[start..i]);
+            return sensitive(&code);
+        }
+        if !matches!(quote, b'"' | b'\'' | b'`') || (quote == b'\'' && ext == "rs") {
+            i += 1;
+            continue;
+        }
+        code.push_str(&line[start..i]);
+        i += 1;
+        let from = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += if bytes[i] == b'\\' { 2 } else { 1 };
+        }
+        if i >= bytes.len() {
+            return sensitive(line);
+        }
+        let literal = &line[from..i];
+        if operational_literal(&code, literal) {
+            code.push(' ');
+            code.push_str(literal);
+        }
+        code.push(' ');
+        i += 1;
+        start = i;
+    }
+    code.push_str(&line[start..]);
+    sensitive(&code)
+}
+
+fn operational_literal(prefix: &str, value: &str) -> bool {
+    // Preserve embedded queries, shell commands, credentials read via keys,
+    // comparisons against roles and values interpolated into messages.
+    let prefix = prefix.trim_end();
+    let upper = value.trim_start().to_ascii_uppercase();
+    [
+        "DELETE FROM ",
+        "DROP TABLE ",
+        "TRUNCATE TABLE ",
+        "DROP DATABASE ",
+        "DROP SCHEMA ",
+        "SELECT ",
+        "INSERT INTO ",
+        "UPDATE ",
+        "RM -RF ",
+        "RM -FR ",
+        "REMOVE-ITEM ",
+    ]
+    .iter()
+    .any(|keyword| {
+        upper
+            .strip_prefix(keyword)
+            .is_some_and(|tail| !tail.trim().is_empty())
+    }) || value.contains('{')
+        || upper.starts_with("BEARER ")
+        || upper.contains("PASSWORD=")
+        || upper.contains("API_KEY=")
+        || value.contains("-----BEGIN ")
+        || prefix.ends_with("==")
+        || prefix.ends_with("!=")
+        || prefix
+            .strip_suffix('[')
+            .is_some_and(|before| before.ends_with(char::is_alphanumeric))
+        || [
+            "env::var(",
+            "getenv(",
+            "env(",
+            ".get(",
+            ".header(",
+            "Command::new(",
+            ".arg(",
+        ]
+        .iter()
+        .any(|context| prefix.ends_with(context))
+}
+
+fn key_prompt() -> Priority {
     prompt(
         0,
         "Credentials",
@@ -176,7 +269,7 @@ fn sensitive(text: &str) -> Option<Priority> {
         match (prior, word) {
             (_, "secret" | "secrets" | "password" | "credentials" | "credential")
             | ("api" | "private" | "signing", "key")
-            | ("access" | "refresh" | "bearer", "token") => return Some(credentials()),
+            | ("access" | "refresh" | "bearer", "token") => return Some(key_prompt()),
             (
                 _,
                 "auth" | "authentication" | "authenticate" | "authorization" | "authorize"
@@ -237,6 +330,55 @@ mod tests {
             classify("src/storage.rs", &["fs::remove_file(path)"]).rank,
             0
         );
+    }
+
+    #[test]
+    fn ignores_messages_keyword_lists_and_comments_in_source() {
+        for (path, line) in [
+            (
+                "priority.rs",
+                r#"(_, "password" | "secret" | "credential") => Some(prompt()),"#,
+            ),
+            ("priority.rs", r#"["permissions", "admin", "delete"]"#),
+            (
+                "src/banner.rs",
+                r#"println!("Delete invoice from the dashboard");"#,
+            ),
+            ("src/banner.rs", r#"format!("Password \"admin\" failed");"#),
+            (
+                "src/banner.tsx",
+                "const label = 'Invoice payment and refund';",
+            ),
+            (
+                "src/banner.ts",
+                "const label = 1; // replace admin role label",
+            ),
+            ("src/banner.py", "message = 'Admin password' # delete label"),
+        ] {
+            assert_eq!(classify(path, &[line]).rank, 1, "{line}");
+        }
+    }
+
+    #[test]
+    fn keeps_embedded_operations_and_settings_visible() {
+        for (path, line) in [
+            ("src/api.ts", "if (role === 'admin') {"),
+            ("src/db.rs", r#"let stmt = "DELETE FROM users";"#),
+            ("src/db.ts", "db.execute('drop table records');"),
+            ("src/run.rs", r#"run("rm -rf data");"#),
+            ("src/run.rs", r#"log("started"); fs::remove_file(path)?;"#),
+            ("src/run.rs", r#"println!("Token: {access_token}");"#),
+            ("src/api.rs", r#"let value = env::var("SERVICE_API_KEY");"#),
+            ("src/api.ts", "const value = headers.get('Authorization')"),
+            ("src/api.py", "value = os.environ['API_KEY']"),
+            ("config.json", r#""credentials": "new""#),
+            (
+                "tool.config.ts",
+                "export default { 'permissions': ['read'] };",
+            ),
+        ] {
+            assert_eq!(classify(path, &[line]).rank, 0, "{line}");
+        }
     }
 
     #[test]

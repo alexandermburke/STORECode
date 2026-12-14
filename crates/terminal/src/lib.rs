@@ -3,9 +3,16 @@
 //! - PTY: `portable-pty` (ConPTY on Windows).
 //! - Terminal state and escape-code parsing: `alacritty_terminal` (same as Zed).
 //!
-//! The UI never touches the PTY directly. It holds a [`TerminalSession`],
-//! writes keystrokes with [`TerminalSession::write`], and reads the screen
-//! text with [`TerminalSession::try_screen_text`] when it repaints.
+//! The UI uses [`InteractiveTerminal`] for queued input, resize and frame snapshots.
+//! [`TerminalSession`] owns the PTY and exposes blocking operations for worker threads.
+
+mod input;
+mod interactive;
+mod screen;
+
+pub use input::TerminalKey;
+pub use interactive::{Frame, InteractiveTerminal};
+pub use screen::{Run, Screen};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -62,6 +69,7 @@ impl EventListener for Listener {
                 let _ = self.writer.lock().write_all(text.as_bytes());
             }
             Event::Title(t) => (self.on_event)(TerminalEvent::Title(t)),
+            Event::ResetTitle => (self.on_event)(TerminalEvent::Title(String::new())),
             Event::Bell => (self.on_event)(TerminalEvent::Bell),
             _ => {}
         }
@@ -112,6 +120,15 @@ impl TerminalSession {
         opts: SpawnOptions<'_>,
         on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::spawn_with_env(opts, &[], on_event)
+    }
+
+    /// Apply overrides only to the child process.
+    pub fn spawn_with_env(
+        opts: SpawnOptions<'_>,
+        env: &[(String, String)],
+        on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let on_event: Arc<dyn Fn(TerminalEvent) + Send + Sync> = Arc::new(on_event);
         let pty = native_pty_system();
         let pair = pty
@@ -133,6 +150,9 @@ impl TerminalSession {
         cmd.cwd(opts.cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
 
         let child = pair.slave.spawn_command(cmd).context("spawn command")?;
         drop(pair.slave);

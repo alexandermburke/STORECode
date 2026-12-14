@@ -7,9 +7,12 @@ use std::{
 use store_code_core::review::ReviewStatus;
 use store_code_git::plan::{shortlist, Pick};
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
-use store_code_terminal::TerminalSession;
 
 pub struct SourcePreview {
+    pub label: &'static str,
+    pub start: usize,
+    pub target: Option<usize>,
+    pub scroll: UniformListScrollHandle,
     pub path: String,
     pub lines: Vec<String>,
     pub message: Option<String>,
@@ -31,18 +34,17 @@ pub struct Project {
     pub watch: Option<ReviewWatch>,
     pub pending: Arc<AtomicBool>,
     pub mark_generation: u64,
+    pub save_error: Option<String>,
     pub error: Option<String>,
     pub since: bool,
     pub selected: Option<String>,
     pub hunk: Option<usize>,
     pub scroll: UniformListScrollHandle,
     pub layout: ReviewLayout,
-    pub terminal: Option<TerminalSession>,
-    pub terminal_error: Option<String>,
-    pub terminal_open: bool,
-    pub starting: bool,
-    pub dirty: Arc<AtomicBool>,
-    pub screen: Vec<String>,
+    pub dock: crate::dock::Dock,
+    pub feedback: crate::feedback::Feedback,
+    pub task_open: bool,
+    pub task_edit: Option<crate::task_panel::TaskEdit>,
 }
 
 impl Project {
@@ -63,18 +65,17 @@ impl Project {
             watch: None,
             pending: Arc::default(),
             mark_generation: 0,
+            save_error: None,
             error: None,
             since: true,
             selected: None,
             hunk: None,
             scroll: UniformListScrollHandle::new(),
             layout: ReviewLayout::default(),
-            terminal: None,
-            terminal_error: None,
-            terminal_open: false,
-            starting: false,
-            dirty: Arc::default(),
-            screen: Vec::new(),
+            dock: Default::default(),
+            feedback: Default::default(),
+            task_open: false,
+            task_edit: None,
         }
     }
 

@@ -1,0 +1,212 @@
+//! An owned viewport snapshot. Column offsets are cells, never UTF-8 byte offsets.
+use alacritty_terminal::{
+    event::EventListener,
+    grid::Dimensions,
+    term::{cell::Flags, color::Colors, point_to_viewport, Term},
+    vte::ansi::{Color, CursorShape, NamedColor, Rgb},
+};
+
+#[derive(Debug, Default)]
+pub struct Screen {
+    pub rows: Vec<Vec<Run>>,
+    pub cursor: Option<(usize, usize)>,
+    pub background: u32,
+    /// Lines scrolled back from the live screen. Zero follows new output.
+    pub display_offset: usize,
+}
+
+#[derive(Debug)]
+pub struct Run {
+    pub column: usize,
+    pub width: usize,
+    pub text: String,
+    pub foreground: u32,
+    pub background: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+impl Screen {
+    /// Copy visible text only. Preserve indentation but omit padding and empty trailing rows.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for row in &self.rows {
+            for run in row {
+                text.push_str(&run.text);
+            }
+            text.truncate(text.trim_end_matches(' ').len());
+            text.push('\n');
+        }
+        text.truncate(text.trim_end_matches('\n').len());
+        text
+    }
+
+    pub(super) fn capture<T: EventListener>(term: &Term<T>) -> Self {
+        let content = term.renderable_content();
+        let mut rows: Vec<Vec<Run>> = (0..term.screen_lines()).map(|_| Vec::new()).collect();
+        let cursor = point_to_viewport(content.display_offset, content.cursor.point)
+            .filter(|p| content.cursor.shape != CursorShape::Hidden && p.line < rows.len())
+            .map(|p| (p.column.0, p.line));
+        let mut join = false;
+        for indexed in content.display_iter {
+            let cell = indexed.cell;
+            let flags = cell.flags;
+            if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let Some(point) = point_to_viewport(content.display_offset, indexed.point) else {
+                continue;
+            };
+            let row = &mut rows[point.line];
+            let mut fg = resolve(cell.fg, content.colors);
+            let mut bg = resolve(cell.bg, content.colors);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            // Faint text marks suggestions and hints, such as a CLI's placeholder prompt.
+            if flags.contains(Flags::DIM) {
+                fg = blend(fg, bg, 0.55);
+            }
+            let bold = flags.contains(Flags::BOLD);
+            let italic = flags.contains(Flags::ITALIC);
+            let underline = flags.intersects(Flags::ALL_UNDERLINES);
+            let wide = flags.contains(Flags::WIDE_CHAR);
+            let combining = cell.zerowidth().unwrap_or_default();
+            // Restart shaping at an explicit column after non-single-cell glyphs.
+            let simple = !wide && combining.is_empty();
+            if !join
+                || !simple
+                || !row.last().is_some_and(|r| {
+                    r.foreground == fg
+                        && r.background == bg
+                        && r.bold == bold
+                        && r.italic == italic
+                        && r.underline == underline
+                        && r.column + r.width == point.column.0
+                })
+            {
+                row.push(Run {
+                    column: point.column.0,
+                    width: 0,
+                    text: String::new(),
+                    foreground: fg,
+                    background: bg,
+                    bold,
+                    italic,
+                    underline,
+                });
+            }
+            let run = row.last_mut().unwrap();
+            run.width += if wide { 2 } else { 1 };
+            if flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER) {
+                run.text.push(' ');
+            } else {
+                run.text.push(cell.c);
+                run.text.extend(combining);
+            }
+            join = simple;
+        }
+        Self {
+            rows,
+            cursor,
+            display_offset: content.display_offset,
+            background: resolve(Color::Named(NamedColor::Background), content.colors),
+        }
+    }
+}
+
+/// Mix `amount` of `fg` with the rest from `bg`, per channel.
+fn blend(fg: u32, bg: u32, amount: f32) -> u32 {
+    let [_, fr, fgg, fb] = fg.to_be_bytes();
+    let [_, br, bgg, bb] = bg.to_be_bytes();
+    let mix = |f: u8, b: u8| (f as f32 * amount + b as f32 * (1. - amount)).round() as u8;
+    u32::from_be_bytes([0, mix(fr, br), mix(fgg, bgg), mix(fb, bb)])
+}
+
+fn rgb(color: Rgb) -> u32 {
+    u32::from_be_bytes([0, color.r, color.g, color.b])
+}
+
+fn resolve(color: Color, colors: &Colors) -> u32 {
+    const ANSI: [u32; 16] = [
+        0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
+        0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
+    ];
+    let index = match color {
+        Color::Spec(c) => return rgb(c),
+        Color::Named(name) => name as usize,
+        Color::Indexed(n) => n as usize,
+    };
+    if let Some(c) = colors[index] {
+        return rgb(c);
+    }
+    match index {
+        0..=15 => ANSI[index],
+        16..=231 => {
+            let i = index - 16;
+            let levels = [0, 95, 135, 175, 215, 255];
+            u32::from_be_bytes([0, levels[i / 36], levels[i / 6 % 6], levels[i % 6]])
+        }
+        232..=255 => (8 + (index as u32 - 232) * 10) * 0x010101,
+        i if i == NamedColor::Background as usize => 0x1e1e1e,
+        _ => 0xcccccc,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GridSize;
+    use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+
+    fn parse(data: &str) -> Screen {
+        let mut term = Term::new(
+            Default::default(),
+            &GridSize { cols: 16, rows: 3 },
+            VoidListener,
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, data.as_bytes());
+        Screen::capture(&term)
+    }
+
+    #[test]
+    fn reads_colors_attributes_cursor_and_concealed_cells() {
+        let frame = parse("\x1b[1;4;38;2;1;2;3;48;5;196mAB\x1b[7mC\x1b[8mD");
+        assert_eq!(frame.text(), "ABC");
+        assert_eq!(frame.cursor, Some((4, 0)));
+        let run = &frame.rows[0][0];
+        assert_eq!(
+            (run.foreground, run.background, run.width),
+            (0x010203, 0xff0000, 2)
+        );
+        assert!(run.bold && run.underline);
+        assert_eq!(frame.rows[0][1].foreground, 0xff0000);
+        assert_eq!(frame.rows[0][1].background, 0x010203);
+    }
+
+    #[test]
+    fn faint_and_italic_text_look_different_from_typed_text() {
+        let frame = parse("A\x1b[2;3mB\x1b[22;23mC");
+        assert_eq!(frame.text(), "ABC");
+        let row = &frame.rows[0];
+        assert_eq!(row.len(), 3);
+        assert!(row[1].italic && !row[0].italic && !row[2].italic);
+        assert_eq!(row[0].foreground, row[2].foreground);
+        assert_eq!(
+            row[1].foreground,
+            blend(row[0].foreground, row[0].background, 0.55)
+        );
+        assert_ne!(row[1].foreground, row[0].foreground);
+    }
+
+    #[test]
+    fn wide_and_combining_text_keeps_columns_and_line_breaks() {
+        let frame = parse("  \u{754c}e\u{301}X\r\n\r\nz\x1b[?25l");
+        assert_eq!(frame.cursor, None);
+        assert_eq!(frame.text(), "  \u{754c}e\u{301}X\n\nz");
+        assert_eq!(frame.rows[0][1].width, 2);
+        assert_eq!(frame.rows[0][3].column, 5);
+    }
+}

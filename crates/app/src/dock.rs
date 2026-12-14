@@ -1,0 +1,529 @@
+//! Tab and focus management. InteractiveTerminal owns PTY IO on a worker.
+mod team_panel;
+use super::*;
+use crate::controls::{icon_button, separator};
+use crate::{terminal_panel::TerminalPanel, view::button};
+use gpui_kit::component::{tooltip::Tooltip, IconName};
+use gpui_kit::prelude::FluentBuilder;
+use std::sync::{Arc, OnceLock};
+use store_code_agents::{
+    launch::Program,
+    relay::{Relay, Snapshot},
+};
+use team_panel::{Team, TeamRun};
+
+struct Tab {
+    program: Program,
+    name: String,
+    panel: Entity<TerminalPanel>,
+    exited: bool,
+}
+
+#[derive(Default)]
+pub struct Dock {
+    pub open: bool,
+    pub full: bool,
+    tabs: Vec<Tab>,
+    tab_scroll: ScrollHandle,
+    active: usize,
+    feed: bool,
+    team: Team,
+    serial: usize,
+    starting: bool,
+    confirm: bool,
+    error: Option<String>,
+    relay: Arc<OnceLock<Result<Relay, String>>>,
+    snapshot: Snapshot,
+    seen: u64,
+}
+
+impl Dock {
+    pub fn update(&mut self, cx: &App) -> bool {
+        let Some(Ok(relay)) = self.relay.get() else {
+            return false;
+        };
+        let mut notify = false;
+        for tab in &mut self.tabs {
+            if !tab.exited && tab.panel.read(cx).exited() {
+                tab.exited = true;
+                relay.unregister(&tab.name);
+                notify = true;
+            }
+        }
+        if let Some(next) = relay.snapshot_if_changed(&self.snapshot) {
+            self.snapshot = next;
+            notify = true;
+        }
+        notify
+    }
+
+    fn unread(&self) -> usize {
+        self.snapshot
+            .messages
+            .iter()
+            .filter(|m| m.id > self.seen)
+            .count()
+    }
+
+    pub fn summary(&self) -> String {
+        let count = self.tabs.iter().filter(|t| !t.exited).count();
+        match (count, self.unread()) {
+            (0, 0) => String::new(),
+            (n, 0) => format!("{n} running"),
+            (n, m) => format!("{n} running · {m} new"),
+        }
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(tab) = self
+            .tabs
+            .get(self.active)
+            .filter(|_| !self.feed && !self.team.visible && self.open)
+        {
+            self.tab_scroll.scroll_to_item(self.active);
+            window.focus(&tab.panel.read(cx).focus.clone(), cx);
+        }
+    }
+}
+
+impl Workspace {
+    pub fn recipients(&self) -> Vec<String> {
+        self.current()
+            .dock
+            .tabs
+            .iter()
+            .filter(|t| !t.exited)
+            .map(|t| t.name.clone())
+            .collect()
+    }
+    pub fn send_batch(&mut self, recipient: String, body: String, cx: &mut Context<Self>) {
+        let index = self.active;
+        let relay = self.current().dock.relay.clone();
+        let job = cx.background_spawn(async move {
+            match relay.get() {
+                Some(Ok(relay)) => relay
+                    .send_review(recipient, body)
+                    .map_err(|e| e.to_string()),
+                _ => Err("Start a project terminal first.".into()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects[index].feedback.sent(result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn launch(&mut self, program: Program, window: &mut Window, cx: &mut Context<Self>) {
+        self.projects[self.active].dock.team.visible = false;
+        self.launch_group(vec![program], None, window, cx);
+    }
+
+    fn launch_group(
+        &mut self,
+        programs: Vec<Program>,
+        goal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.active;
+        let p = &mut self.projects[index];
+        let dock = &mut p.dock;
+        if dock.starting {
+            return;
+        }
+        dock.starting = true;
+        dock.open = true;
+        dock.feed = false;
+        dock.confirm = false;
+        dock.error = None;
+        let serial = dock.serial;
+        let relay = dock.relay.clone();
+        let base = p.changes.base.clone();
+        let assignment = goal.clone();
+        let launchers = programs.clone();
+        let job = cx.background_spawn(async move {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let server = relay.get_or_init(|| Relay::for_workspace().map_err(|e| e.to_string()));
+            let server = server.as_ref().map_err(Clone::clone)?;
+            store_code_agents::launch::prepare(
+                server,
+                &exe,
+                &base,
+                serial,
+                &launchers,
+                assignment.as_deref(),
+            )
+            .map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let p = &mut this.projects[index];
+                let dock = &mut p.dock;
+                dock.starting = false;
+                match result {
+                    Err(message) => dock.error = Some(message),
+                    Ok(sessions) => {
+                        let first = dock.tabs.len();
+                        dock.serial += sessions.len();
+                        if let Some(goal) = goal {
+                            dock.team.goal = Some(Team::editor(window, cx, String::new()));
+                            dock.team.running = Some(TeamRun {
+                                owned: true,
+                                goal,
+                                members: sessions.iter().map(|s| s.name.clone()).collect(),
+                            });
+                        }
+                        for (session, program) in sessions.into_iter().zip(&programs) {
+                            let panel = cx.new(|cx| {
+                                TerminalPanel::new(
+                                    p.path.clone(),
+                                    session.command,
+                                    session.env,
+                                    this.focus.clone(),
+                                    cx,
+                                )
+                            });
+                            dock.tabs.push(Tab {
+                                program: *program,
+                                name: session.name,
+                                panel,
+                                exited: false,
+                            });
+                        }
+                        dock.active = first;
+                        if index == this.active {
+                            dock.focus(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn new_shell(&mut self, _: &NewShell, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch(Program::Shell, window, cx);
+    }
+    pub fn toggle_terminal(
+        &mut self,
+        _: &ToggleTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = &mut self.projects[self.active].dock;
+        if !dock.open && dock.tabs.is_empty() && !dock.team.visible && !dock.feed {
+            self.launch(Program::Shell, window, cx);
+        } else {
+            dock.open = !dock.open;
+            if !dock.open {
+                dock.full = false;
+            }
+            dock.confirm = false;
+            if dock.open {
+                dock.focus(window, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = &mut self.projects[self.active].dock;
+        let Some(tab) = dock.tabs.get(dock.active) else {
+            return;
+        };
+        if !tab.exited && !dock.confirm {
+            dock.confirm = true;
+            cx.notify();
+            return;
+        }
+        if let Some(Ok(relay)) = dock.relay.get() {
+            relay.unregister(&tab.name);
+        }
+        dock.tabs.remove(dock.active);
+        dock.active = dock.active.min(dock.tabs.len().saturating_sub(1));
+        dock.confirm = false;
+        if dock.tabs.is_empty() {
+            dock.full = false;
+            dock.feed = false;
+            dock.open = false;
+            window.focus(&self.focus, cx);
+        } else {
+            dock.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn terminal_view(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let d = &self.current().dock;
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(px(38.))
+            .flex_none()
+            .bg(rgb(theme::SIDEBAR))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER));
+        for (label, program, description) in [
+            ("Shell", Program::Shell, "New shell (Ctrl+Shift+`)"),
+            ("Codex", Program::Codex, "Start Codex"),
+            ("Claude", Program::Claude, "Start Claude"),
+        ] {
+            let shell = program == Program::Shell;
+            let control = icon_button(
+                label,
+                if shell {
+                    IconName::SquareTerminal
+                } else {
+                    IconName::Plus
+                },
+                description,
+            )
+            .when(!compact || !shell, |b| {
+                b.w_auto().px_2().gap_1().text_sm().child(label)
+            });
+            bar = bar.child(
+                control.on_click(cx.listener(move |this, _, w, cx| this.launch(program, w, cx))),
+            );
+        }
+        bar = bar.child(
+            icon_button("team", IconName::Bot, "Team control")
+                .w_auto()
+                .px_2()
+                .gap_1()
+                .text_sm()
+                .child("Team")
+                .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
+        );
+        if d.open && !d.tabs.is_empty() {
+            let mut tabs = div()
+                .id(("term-tabs", self.active))
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .overflow_x_scroll()
+                .track_scroll(&d.tab_scroll)
+                .gap_1();
+            for (i, tab) in d.tabs.iter().enumerate() {
+                let active = d.active == i && !d.feed && !d.team.visible;
+                let title = tab.panel.read(cx).title().to_owned();
+                let name = if tab.exited {
+                    format!("{} · exited", tab.name)
+                } else {
+                    tab.name.clone()
+                };
+                let tab_label = div()
+                    .id(("terminal-tab", i))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .cursor_pointer()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .child(name)
+                    .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let dock = &mut this.projects[this.active].dock;
+                        dock.active = i;
+                        dock.feed = false;
+                        dock.team.visible = false;
+                        dock.team.stopping = false;
+                        dock.confirm = false;
+                        dock.focus(window, cx);
+                        cx.notify();
+                    }));
+                tabs = tabs.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .when(active, |b| b.bg(rgb(theme::SELECTION)))
+                        .when(!active, |b| b.hover(|d| d.bg(rgb(theme::HOVER))))
+                        .child(tab_label)
+                        .when(active && !d.confirm, |b| {
+                            b.child(
+                                icon_button(("close-session", i), IconName::Close, "Close session")
+                                    .size(px(24.))
+                                    .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
+                            )
+                        }),
+                );
+            }
+            bar = bar.child(separator()).child(tabs);
+        } else {
+            bar = bar.child(div().flex_1());
+        }
+        if d.confirm && d.open && !d.feed && !d.team.visible {
+            bar = bar
+                .child(
+                    button("End session?", false)
+                        .text_color(rgb(0xff958a))
+                        .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
+                )
+                .child(
+                    icon_button("cancel-close", IconName::Close, "Keep session").on_click(
+                        cx.listener(|this, _, w, cx| {
+                            let dock = &mut this.projects[this.active].dock;
+                            dock.confirm = false;
+                            dock.focus(w, cx);
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
+        let unread = d.unread();
+        bar = bar.child(
+            icon_button("messages", IconName::Inbox, "Project messages")
+                .when(d.feed && d.open, |b| b.bg(rgb(theme::SELECTION)))
+                .when(unread > 0, |b| {
+                    b.w_auto()
+                        .px_2()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(rgb(0x9ecaff))
+                        .child(unread.to_string())
+                })
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let d = &mut this.projects[this.active].dock;
+                    d.team.visible = false;
+                    d.feed = !d.feed || !d.open;
+                    d.open = d.feed || !d.tabs.is_empty();
+                    d.confirm = false;
+                    if d.feed {
+                        d.seen = d.snapshot.messages.last().map_or(0, |m| m.id);
+                        w.focus(&this.focus, cx);
+                    } else {
+                        d.focus(w, cx);
+                    }
+                    cx.notify();
+                })),
+        );
+        if d.open {
+            bar = bar.child(
+                icon_button(
+                    "expand-dock",
+                    if d.full {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    },
+                    if d.full {
+                        "Restore panel"
+                    } else {
+                        "Maximize panel"
+                    },
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let d = &mut this.projects[this.active].dock;
+                    d.full = !d.full;
+                    d.focus(w, cx);
+                    cx.notify();
+                })),
+            );
+        }
+        bar = bar.child(
+            icon_button(
+                "toggle-dock",
+                if d.open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::PanelBottomOpen
+                },
+                if d.open {
+                    "Hide panel (Ctrl+J)"
+                } else {
+                    "Show terminal (Ctrl+J)"
+                },
+            )
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx))),
+        );
+        if !d.open {
+            return bar.into_any_element();
+        }
+        let mut dock = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .bg(rgb(theme::PANEL))
+            .when(!d.full, |dock| {
+                dock.child(crate::view::resize_handle(
+                    crate::view::Drag::Dock,
+                    self.drag,
+                    cx,
+                ))
+            })
+            .child(bar)
+            .when(d.full, |d| d.flex_1())
+            .when(!d.full, |d| {
+                d.h(px(self.dock_height)).max_h(relative(0.85)).flex_none()
+            });
+        if let Some(error) = &d.error {
+            dock = dock.child(div().px_3().child(error.clone()));
+        }
+        if d.starting {
+            dock = dock.child("Starting session...");
+        }
+        if d.team.visible {
+            return dock.child(self.team_view(cx)).into_any_element();
+        }
+        if d.feed {
+            let mut log = div()
+                .id(("messages", self.active))
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .px_3()
+                .text_sm();
+            if d.snapshot.messages.is_empty() {
+                log = log.child(
+                    div()
+                        .py_3()
+                        .child("No messages yet. Ask an agent to list peers and send a message."),
+                );
+            }
+            for message in d.snapshot.messages.iter().rev() {
+                let reply = message
+                    .reply_to
+                    .map_or(String::new(), |id| format!(" · reply to #{id}"));
+                log = log.child(
+                    div()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(theme::BORDER))
+                        .child(div().text_xs().text_color(rgb(0x95caff)).child(format!(
+                            "#{}   {}  →  {}{}",
+                            message.id, message.from, message.to, reply
+                        )))
+                        .child(div().child(message.body.clone())),
+                );
+            }
+            dock = dock.child(log);
+        } else if let Some(tab) = d.tabs.get(d.active) {
+            dock = dock.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px_2()
+                    .overflow_hidden()
+                    .child(tab.panel.clone()),
+            );
+        }
+        dock.into_any_element()
+    }
+}

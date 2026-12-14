@@ -19,3 +19,6 @@ anyhow.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,4 +1,5 @@
 //! Review a sequence of complete snapshots from one project at one pinned base.
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
 /// Missing text denotes an absent file unless the snapshot reports an issue.
@@ -18,12 +19,18 @@ pub enum ReviewStatus {
     Unavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Mark {
     base: Option<Arc<str>>,
     version: Option<Arc<str>>,
+    #[serde(skip)]
     reverted: bool,
 }
+
+/// Persist only the versions the reviewer saw. Recompute status from a fresh scan.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReviewMarks(HashMap<String, Mark>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReviewSession {
@@ -34,6 +41,17 @@ pub struct ReviewSession {
 }
 
 impl ReviewSession {
+    pub fn marks(&self) -> ReviewMarks {
+        ReviewMarks(self.marks.clone())
+    }
+
+    pub fn from_marks(marks: ReviewMarks) -> Self {
+        Self {
+            marks: marks.0,
+            ..Self::default()
+        }
+    }
+
     /// Supply all changes relative to the original base, including unreadable
     /// files with an issue. Keep the old snapshot if the scan itself failed.
     pub fn replace(&mut self, mut files: Vec<ReviewFile>) {
@@ -131,6 +149,26 @@ mod tests {
             after: after.map(str::to_owned),
             issue: None,
         }
+    }
+
+    #[test]
+    fn restored_marks_require_a_fresh_scan_and_distinguish_empty_from_deleted() {
+        let mut review = ReviewSession::default();
+        review.replace(vec![
+            file("one", Some("base"), None),
+            file("two", None, Some("")),
+        ]);
+        review.toggle("one");
+        review.toggle("two");
+        let mut restored = ReviewSession::from_marks(review.marks());
+        assert!(restored.files().is_empty());
+        assert_eq!(restored.status("one"), ReviewStatus::Unavailable);
+        restored.replace(vec![file("one", Some("base"), Some(""))]);
+        assert_eq!(restored.status("one"), ReviewStatus::Changed);
+        assert_eq!(restored.reviewed_version("one"), Some(None));
+        assert_eq!(restored.reviewed_version("two"), Some(Some("")));
+        restored.toggle("two");
+        assert_eq!(restored.reviewed_version("two"), None);
     }
 
     #[test]

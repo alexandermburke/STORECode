@@ -4,6 +4,7 @@ use crate::{
     diff::{unified, DiffLine},
     guidance::Guide,
     plan::{build_steps, Step},
+    review_store::{self, ReviewStore},
     Repo,
 };
 use anyhow::Result;
@@ -16,6 +17,11 @@ use store_code_core::review::{ReviewFile, ReviewSession, ReviewStatus};
 
 #[derive(Default, Clone)]
 pub struct Changeset {
+    pub evidence: crate::evidence::Evidence,
+    pub evidence_error: Option<String>,
+    store: Option<ReviewStore>,
+    generation: u64,
+    pub storage_error: Option<String>,
     guide: Guide,
     pub guide_error: Option<String>,
     pub base: String,
@@ -85,7 +91,11 @@ impl FileDiff {
                 .to_owned()
             })
         });
-        let blocks = build_steps(&file.path, &lines, &hunk_rows, notes);
+        let tests = (
+            before.and_then(|t| crate::test_context::test_start(&file.path, t)),
+            after.and_then(|t| crate::test_context::test_start(&file.path, t)),
+        );
+        let blocks = build_steps(&file.path, &lines, &hunk_rows, notes, tests);
         Self {
             blocks,
             kind: match (before, after) {
@@ -106,16 +116,83 @@ impl FileDiff {
 }
 
 impl Changeset {
+    /// Initialize encrypted history once on the background executor. Missing or
+    /// unreadable storage never prevents a local review or overwrites prior data.
+    pub fn refresh_persistent(&mut self, path: &Path, revision: &str, task: &str) -> Result<bool> {
+        self.refresh_at(path, revision, task, review_store::directory())
+    }
+
+    pub(crate) fn refresh_at(
+        &mut self,
+        path: &Path,
+        revision: &str,
+        task: &str,
+        dir: Result<PathBuf>,
+    ) -> Result<bool> {
+        let repo = Repo::discover(path)?;
+        let branch = repo.current_branch()?;
+        if !self.base.is_empty() {
+            anyhow::ensure!(
+                self.root == repo.root() && self.branch == branch,
+                "Checkout or branch changed. Reopen the project to start a separate review"
+            );
+            return self.scan(&repo, branch);
+        }
+        let requested = repo.resolve_base(revision)?;
+        let mut initial = Self::default();
+        match dir
+            .and_then(|dir| ReviewStore::open(&dir, &repo, task, &branch, revision, &requested))
+        {
+            Ok((store, base, marks)) => {
+                initial.store = Some(store);
+                initial.base = base;
+                initial.session = ReviewSession::from_marks(marks);
+            }
+            Err(error) => {
+                initial.base = requested;
+                initial.storage_error = Some(format!("Using session-only marks. {error}"));
+            }
+        }
+        initial.scan(&repo, branch)?;
+        *self = initial;
+        Ok(true)
+    }
+
+    /// Run on a worker with a clone of the exact state displayed after a mark.
+    pub fn save_review(&self) -> Result<()> {
+        if let Some(store) = &self.store {
+            store.save(self.generation, &self.base, self.session.marks())?;
+        }
+        Ok(())
+    }
+
+    pub fn review_generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Only publish a successful full scan. Keep the last marks on error.
     pub fn refresh(&mut self, path: &Path, revision: &str) -> Result<bool> {
         let repo = Repo::discover(path)?;
         if self.base.is_empty() {
             self.base = repo.resolve_base(revision)?;
         }
-        let branch = repo.current_branch()?;
+        self.scan(&repo, repo.current_branch()?)
+    }
+
+    fn scan(&mut self, repo: &Repo, branch: String) -> Result<bool> {
         let files = repo.review_files(&self.base)?;
         let mut paths = repo.tracked_paths()?;
-        let (guide, error) = match Guide::load(&repo, &self.base) {
+        let (evidence, evidence_error) = match crate::evidence::load(repo, &self.base, &files) {
+            Ok(data) => (data, None),
+            Err(e) => (
+                Default::default(),
+                Some(format!("Evidence unavailable. {e:#}")),
+            ),
+        };
+        let evidence_changed = self.evidence != evidence || self.evidence_error != evidence_error;
+        self.evidence = evidence;
+        self.evidence_error = evidence_error;
+        let (guide, error) = match Guide::load(repo, &self.base) {
             Ok(guide) => (guide, None),
             Err(err) => (Guide::default(), Some(err.to_string())),
         };
@@ -135,7 +212,7 @@ impl Changeset {
         }
         self.branch = branch;
         self.root = repo.root().to_owned();
-        Ok(changed || inventory_changed)
+        Ok(changed || inventory_changed || evidence_changed)
     }
 
     fn replace(&mut self, files: Vec<ReviewFile>) {
@@ -162,6 +239,17 @@ impl Changeset {
         self.session.status(path)
     }
 
+    pub fn before(&self, path: &str, since: bool) -> Option<&str> {
+        if since && self.status(path) == ReviewStatus::Changed {
+            return self.session.reviewed_version(path).flatten();
+        }
+        self.files()
+            .iter()
+            .find(|f| f.path == path)?
+            .before
+            .as_deref()
+    }
+
     pub fn has_change(&self, path: &str) -> bool {
         self.diffs.contains_key(path)
     }
@@ -176,7 +264,11 @@ impl Changeset {
     }
 
     pub fn toggle(&mut self, path: &str) {
+        if self.status(path) == ReviewStatus::Unavailable {
+            return;
+        }
         self.session.toggle(path);
+        self.generation += 1;
         if self.status(path) == ReviewStatus::Unavailable
             && !self.files().iter().any(|f| f.path == path)
         {
