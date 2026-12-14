@@ -3,7 +3,8 @@ use crate::theme;
 use gpui_kit::*;
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 use store_code_terminal::{
-    Frame, GridSize, InteractiveTerminal, Screen, Select, SpawnOptions, TerminalKey,
+    Frame, GridSize, InteractiveTerminal, MouseAction, MouseButton as TermButton, Screen, Select,
+    SpawnOptions, TerminalKey,
 };
 
 pub struct TerminalPanel {
@@ -22,6 +23,8 @@ pub struct TerminalPanel {
     drag: Option<((usize, usize), bool)>,
     /// Last time the user typed or pasted here.
     last_input: Option<std::time::Instant>,
+    /// Cell of a left button press forwarded to the program.
+    forwarded: Option<(usize, usize)>,
 }
 
 impl TerminalPanel {
@@ -102,6 +105,7 @@ impl TerminalPanel {
             wheel_rest: 0.,
             drag: None,
             last_input: None,
+            forwarded: None,
         }
     }
 
@@ -234,10 +238,28 @@ impl TerminalPanel {
         (column, row, x - column as f32 >= 0.5)
     }
 
+    /// Programs that ask for the mouse get clicks, as in Windows Terminal.
+    /// Holding Shift always selects text instead.
+    fn wants_mouse(&self, shift: bool) -> bool {
+        !shift && !self.exited() && self.frame.as_ref().is_some_and(|f| f.screen.mouse)
+    }
+
+    fn forward(&self, button: TermButton, action: MouseAction, column: usize, row: usize) {
+        if let Some(session) = &self.session {
+            let _ = session.mouse(button, action, column, row);
+        }
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
         let (column, row, right_half) = self.pointer_cell(event.position);
+        if self.wants_mouse(event.modifiers.shift) {
+            self.select(Select::Clear);
+            self.forward(TermButton::Left, MouseAction::Press, column, row);
+            self.forwarded = Some((column, row));
+            return;
+        }
         if event.modifiers.shift && self.selection().is_some() {
             self.select(Select::Extend {
                 column,
@@ -257,6 +279,18 @@ impl TerminalPanel {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(last) = self.forwarded {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.forwarded = None;
+                return;
+            }
+            let (column, row, _) = self.pointer_cell(event.position);
+            if (column, row) != last {
+                self.forward(TermButton::Left, MouseAction::Drag, column, row);
+                self.forwarded = Some((column, row));
+            }
+            return;
+        }
         let Some((last, _)) = self.drag else {
             return;
         };
@@ -275,7 +309,12 @@ impl TerminalPanel {
         });
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if self.forwarded.take().is_some() {
+            let (column, row, _) = self.pointer_cell(event.position);
+            self.forward(TermButton::Left, MouseAction::Release, column, row);
+            return;
+        }
         // A plain click clears the selection instead of selecting one cell.
         if let Some((_, false)) = self.drag.take() {
             self.select(Select::Clear);
@@ -283,9 +322,15 @@ impl TerminalPanel {
     }
 
     /// Right-click copies a selection, or pastes when there is none.
-    fn right_click(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        if self.wants_mouse(event.modifiers.shift) && self.selection().is_none() {
+            let (column, row, _) = self.pointer_cell(event.position);
+            self.forward(TermButton::Right, MouseAction::Press, column, row);
+            self.forward(TermButton::Right, MouseAction::Release, column, row);
+            return;
+        }
         if self.copy_selection(cx) || self.exited() {
             return;
         }

@@ -124,6 +124,62 @@ pub(super) fn wheel(
     None
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    /// Movement with the button held.
+    Drag,
+}
+
+/// Encode a click for a program that enabled mouse reporting. `None` when the
+/// program did not ask for this event, so the terminal keeps it.
+pub(super) fn mouse(
+    mode: TermMode,
+    button: MouseButton,
+    action: MouseAction,
+    column: usize,
+    row: usize,
+) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+    if action == MouseAction::Drag
+        && !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+    {
+        return None;
+    }
+    let mut code: u8 = match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    if action == MouseAction::Drag {
+        code += 32;
+    }
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if action == MouseAction::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return Some(format!("\x1b[<{code};{};{}{end}", column + 1, row + 1).into_bytes());
+    }
+    if action == MouseAction::Release {
+        code = 3;
+    }
+    let cell = |n: usize| u8::try_from(32 + n + 1).ok().filter(|b| *b < 255);
+    let (x, y) = (cell(column)?, cell(row)?);
+    Some(vec![0x1b, b'[', b'M', 32 + code, x, y])
+}
+
 pub(super) fn paste(text: &str, mode: TermMode) -> anyhow::Result<Vec<u8>> {
     // Clipboard contents cannot inject control keys or end bracketed paste.
     let clean: String = text
@@ -202,6 +258,41 @@ mod tests {
             b"\x1bOA\x1bOA"
         );
         assert_eq!(wheel(TermMode::ALT_SCREEN, 1, 0, 0, false), None);
+    }
+
+    #[test]
+    fn clicks_reach_only_programs_that_ask_for_them() {
+        use MouseAction::*;
+        let plain = TermMode::empty();
+        assert_eq!(mouse(plain, MouseButton::Left, Press, 0, 0), None);
+        let sgr = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+        assert_eq!(
+            mouse(sgr, MouseButton::Left, Press, 9, 2).unwrap(),
+            b"\x1b[<0;10;3M"
+        );
+        assert_eq!(
+            mouse(sgr, MouseButton::Left, Release, 9, 2).unwrap(),
+            b"\x1b[<0;10;3m"
+        );
+        assert_eq!(
+            mouse(sgr, MouseButton::Right, Press, 0, 0).unwrap(),
+            b"\x1b[<2;1;1M"
+        );
+        assert_eq!(mouse(sgr, MouseButton::Left, Drag, 1, 1), None);
+        assert_eq!(
+            mouse(sgr | TermMode::MOUSE_DRAG, MouseButton::Left, Drag, 1, 1).unwrap(),
+            b"\x1b[<32;2;2M"
+        );
+        let x10 = TermMode::MOUSE_REPORT_CLICK;
+        assert_eq!(
+            mouse(x10, MouseButton::Left, Press, 0, 0).unwrap(),
+            [0x1b, b'[', b'M', 32, 33, 33]
+        );
+        assert_eq!(
+            mouse(x10, MouseButton::Left, Release, 0, 0).unwrap(),
+            [0x1b, b'[', b'M', 35, 33, 33]
+        );
+        assert_eq!(mouse(x10, MouseButton::Left, Press, 300, 0), None);
     }
 
     #[test]

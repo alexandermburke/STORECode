@@ -10,7 +10,7 @@ mod input;
 mod interactive;
 mod screen;
 
-pub use input::TerminalKey;
+pub use input::{MouseAction, MouseButton, TerminalKey};
 pub use interactive::{Frame, InteractiveTerminal, Select};
 pub use screen::{Run, Screen};
 

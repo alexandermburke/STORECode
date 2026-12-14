@@ -1,6 +1,6 @@
 //! Ordered input and resize requests. Only the worker owns and drops the PTY.
 use super::{
-    input::{paste, wheel},
+    input::{mouse, paste, wheel, MouseAction, MouseButton},
     GridSize, Listener, Screen, SpawnOptions, TerminalEvent, TerminalKey, TerminalSession,
 };
 use alacritty_terminal::{
@@ -33,6 +33,12 @@ enum Request {
         shift: bool,
     },
     Select(Select),
+    Mouse {
+        button: MouseButton,
+        action: MouseAction,
+        column: usize,
+        row: usize,
+    },
 }
 
 /// Mouse selection in viewport cells. The grid keeps it stable while scrolling.
@@ -181,6 +187,18 @@ impl InteractiveTerminal {
                                 .and_then(|bytes| session.write(&bytes))
                         }
                         Request::Resize(size) => session.resize(size),
+                        Request::Mouse {
+                            button,
+                            action,
+                            column,
+                            row,
+                        } => {
+                            let mode = session.with_term(|term| *term.mode());
+                            match mouse(mode, button, action, column, row) {
+                                Some(bytes) => session.write(&bytes),
+                                None => Ok(()),
+                            }
+                        }
                         Request::Select(select) => {
                             apply_selection(&mut *session.term.lock(), select);
                             Ok(())
@@ -241,6 +259,22 @@ impl InteractiveTerminal {
             column,
             row,
             shift,
+        })
+    }
+
+    /// Forward a click to a program that enabled mouse reporting. Ignored otherwise.
+    pub fn mouse(
+        &self,
+        button: MouseButton,
+        action: MouseAction,
+        column: usize,
+        row: usize,
+    ) -> Result<()> {
+        self.send(Request::Mouse {
+            button,
+            action,
+            column,
+            row,
         })
     }
 

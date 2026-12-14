@@ -50,6 +50,11 @@ pub fn prepare(
         env.push(("STORE_CODE_AGENT_ID".into(), name.clone()));
         env.push(("STORE_CODE_EXE".into(), exe.to_string_lossy().into_owned()));
         env.push(("STORE_CODE_BASE".into(), base.to_owned()));
+        if programs[i] == Program::Claude {
+            // Classic renderer: output stays in normal terminal history and
+            // Claude's fullscreen diff panel never takes over the tab.
+            env.push(("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into()));
+        }
         let command = programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()));
         prepared.push(Prepared { name, command, env });
     }
@@ -112,6 +117,24 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_tabs_use_the_classic_renderer() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let exe = Path::new("store-code.exe");
+        let tabs = prepare(&relay, exe, "HEAD", 0, &[Program::Claude], None)?;
+        assert!(tabs[0]
+            .env
+            .contains(&("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into())));
+        for program in [Program::Codex, Program::Shell] {
+            let tabs = prepare(&relay, exe, "HEAD", 10, &[program], None)?;
+            assert!(tabs[0]
+                .env
+                .iter()
+                .all(|(k, _)| !k.starts_with("CLAUDE_CODE")));
+        }
+        Ok(())
+    }
 
     #[test]
     fn no_partial_roster_or_shell_assignment() -> Result<()> {

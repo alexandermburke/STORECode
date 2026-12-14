@@ -15,6 +15,8 @@ pub struct Screen {
     pub display_offset: usize,
     /// Text of the mouse selection, ready to copy.
     pub selection: Option<String>,
+    /// The program asked for mouse clicks, like a full-screen TUI with buttons.
+    pub mouse: bool,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,9 @@ impl Screen {
             rows,
             cursor,
             display_offset: content.display_offset,
+            mouse: content
+                .mode
+                .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE),
             selection: term
                 .selection_to_string()
                 .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
@@ -211,6 +216,13 @@ mod tests {
             blend(row[0].foreground, row[0].background, 0.55)
         );
         assert_ne!(row[1].foreground, row[0].foreground);
+    }
+
+    #[test]
+    fn reports_when_the_program_wants_mouse_clicks() {
+        assert!(!parse("plain").mouse);
+        assert!(parse("\x1b[?1000h\x1b[?1006h").mouse);
+        assert!(!parse("\x1b[?1000h\x1b[?1000l").mouse);
     }
 
     #[test]
