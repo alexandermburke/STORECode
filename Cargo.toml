@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+store_code_core = { path = "crates/core" }
+store_code_git = { path = "crates/git" }
+store_code_terminal = { path = "crates/terminal" }
+store_code_agents = { path = "crates/agents" }
+
+gpui-kit = "1"
+portable-pty = "0.9.0"
+alacritty_terminal = "0.26.0"
+imara-diff = "0.2.0"
+parking_lot = "0.12"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[profile.dev]
+# Keep debug builds snappy for GPU UI work.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
