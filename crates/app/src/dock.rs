@@ -18,7 +18,15 @@ struct Tab {
     name: String,
     panel: Entity<TerminalPanel>,
     exited: bool,
+    /// Newest message ID this agent was told about in its terminal.
+    notified: u64,
+    /// When unread mail was first seen. Agents waiting on the inbox get a
+    /// moment to pick it up before the terminal is interrupted.
+    unread_since: Option<std::time::Instant>,
 }
+
+/// How long unread mail may sit before the agent's terminal gets a notice.
+const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Dock {
@@ -46,7 +54,7 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub fn update(&mut self, cx: &App) -> bool {
+    pub fn update(&mut self, cx: &mut App) -> bool {
         let Some(Ok(relay)) = self.relay.get() else {
             return false;
         };
@@ -62,7 +70,39 @@ impl Dock {
             self.snapshot = next;
             notify = true;
         }
+        self.notify_agents(cx);
         notify
+    }
+
+    /// Type a short notice into agent terminals that have unread inbox mail.
+    /// Shells never get one. The notice names IDs and senders, not the text.
+    fn notify_agents(&mut self, cx: &mut App) {
+        use store_code_agents::notify;
+        let now = std::time::Instant::now();
+        for tab in &mut self.tabs {
+            if tab.exited || tab.program == Program::Shell {
+                continue;
+            }
+            // Without a read mark the session is not connected to the relay.
+            let Some(&read) = self.snapshot.read.get(&tab.name) else {
+                tab.unread_since = None;
+                continue;
+            };
+            let pending = notify::unread(&tab.name, &self.snapshot.messages, read, tab.notified);
+            let (Some(last), Some(text)) = (pending.last(), notify::notice(&pending, read)) else {
+                tab.unread_since = None;
+                continue;
+            };
+            let since = *tab.unread_since.get_or_insert(now);
+            if now.duration_since(since) < NOTICE_GRACE {
+                continue;
+            }
+            let last = last.id;
+            if tab.panel.update(cx, |panel, cx| panel.notify(text, cx)) {
+                tab.notified = last;
+                tab.unread_since = None;
+            }
+        }
     }
 
     fn unread(&self) -> usize {
@@ -206,6 +246,8 @@ impl Workspace {
                                 name: session.name,
                                 panel,
                                 exited: false,
+                                notified: 0,
+                                unread_since: None,
                             });
                         }
                         dock.active = first;

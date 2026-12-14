@@ -193,9 +193,9 @@ impl Workspace {
     fn send_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let d = &mut self.projects[index].dock;
-        let Some(group) = &d.team.running else {
+        if d.team.running.is_none() {
             return;
-        };
+        }
         let Some(input) = &d.team.goal else {
             return;
         };
@@ -206,11 +206,16 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        let target = d
-            .team
-            .recipient
-            .clone()
-            .unwrap_or_else(|| group.members[0].clone());
+        // No chosen recipient means every open agent tab, never shells.
+        let targets = match d.team.recipient.clone() {
+            Some(one) => vec![one],
+            None => d
+                .tabs
+                .iter()
+                .filter(|t| !t.exited && t.program != Program::Shell)
+                .map(|t| t.name.clone())
+                .collect(),
+        };
         let relay = d.relay.clone();
         d.team.sending = true;
         d.team.notice = None;
@@ -218,7 +223,10 @@ impl Workspace {
         cx.notify();
         let job = cx.background_spawn(async move {
             match relay.get() {
-                Some(Ok(relay)) => relay.send_review(target, body).map_err(|e| e.to_string()),
+                Some(Ok(relay)) => relay
+                    .send_review_each(&targets, &body)
+                    .map(|()| targets.len())
+                    .map_err(|e| e.to_string()),
                 _ => Err("Relay unavailable".into()),
             }
         });
@@ -228,9 +236,15 @@ impl Workspace {
                 let team = &mut this.projects[index].dock.team;
                 team.sending = false;
                 team.notice = Some(match result {
-                    Ok(()) => {
+                    Ok(count) => {
                         team.goal = Some(Team::editor(w, cx, String::new()));
-                        "Delivered to inbox. The agent must read it.".into()
+                        if count == 1 {
+                            "Delivered. The agent is notified in its terminal.".into()
+                        } else {
+                            format!(
+                                "Delivered to {count} agents. Each is notified in its terminal."
+                            )
+                        }
                     }
                     Err(e) => e,
                 });
@@ -253,7 +267,12 @@ impl Workspace {
             .py_2()
             .text_sm();
         if let Some(group) = &t.running {
-            let recipient = t.recipient.as_ref().unwrap_or(&group.members[0]);
+            let recipient = t.recipient.clone();
+            let open_agents = d
+                .tabs
+                .iter()
+                .filter(|t| !t.exited && t.program != Program::Shell)
+                .count();
             let mut title = div()
                 .flex()
                 .items_center()
@@ -320,7 +339,9 @@ impl Workspace {
                                 .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .when(name == recipient, |b| b.bg(rgb(theme::SELECTION)))
+                                .when(recipient.as_ref() == Some(name), |b| {
+                                    b.bg(rgb(theme::SELECTION))
+                                })
                                 .child(name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.projects[this.active].dock.team.recipient =
@@ -369,8 +390,23 @@ impl Workspace {
                                 .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
                         )
                         .child(
-                            button("Send to", false)
-                                .child(format!(" {recipient}"))
+                            button("All agents", recipient.is_none())
+                                .child(format!(" ({open_agents})"))
+                                .tooltip(|w, cx| {
+                                    Tooltip::new("Send to every open Codex and Claude tab. Shells are skipped.")
+                                        .build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.projects[this.active].dock.team.recipient = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button("Send", false)
+                                .child(match &recipient {
+                                    Some(one) => format!(" to {one}"),
+                                    None => " to all".to_owned(),
+                                })
                                 .on_click(cx.listener(|this, _, w, cx| this.send_direction(w, cx))),
                         ),
                 );

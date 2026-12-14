@@ -20,6 +20,8 @@ pub struct TerminalPanel {
     wheel_rest: f32,
     /// Cell where the current mouse drag started, and whether it moved.
     drag: Option<((usize, usize), bool)>,
+    /// Last time the user typed or pasted here.
+    last_input: Option<std::time::Instant>,
 }
 
 impl TerminalPanel {
@@ -99,6 +101,7 @@ impl TerminalPanel {
             grid_bounds: Rc::default(),
             wheel_rest: 0.,
             drag: None,
+            last_input: None,
         }
     }
 
@@ -117,6 +120,7 @@ impl TerminalPanel {
 
     pub fn paste(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
+            self.last_input = Some(std::time::Instant::now());
             self.error = session.paste(text).err().map(|e| e.to_string());
             cx.notify();
         }
@@ -160,6 +164,46 @@ impl TerminalPanel {
             },
             cx,
         );
+    }
+
+    /// Type one line into the program and submit it. Waits while the user is
+    /// typing here so a notice never mixes into their prompt. True when sent.
+    pub fn notify(&mut self, line: String, cx: &mut Context<Self>) -> bool {
+        const QUIET: Duration = Duration::from_secs(4);
+        if self.exited()
+            || self.last_input.is_some_and(|at| at.elapsed() < QUIET)
+            || line.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let Some(session) = &self.session else {
+            return false;
+        };
+        if session
+            .key(TerminalKey {
+                text: Some(line),
+                ..Default::default()
+            })
+            .is_err()
+        {
+            return false;
+        }
+        // Submit separately so the CLI does not treat Enter as part of a paste.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |panel, _| {
+                if let Some(session) = &panel.session {
+                    let _ = session.key(TerminalKey {
+                        key: "enter".into(),
+                        ..Default::default()
+                    });
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     fn selection(&self) -> Option<&str> {
@@ -279,6 +323,7 @@ impl TerminalPanel {
     }
 
     fn send_key(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+        self.last_input = Some(std::time::Instant::now());
         if let Some(session) = &self.session {
             let old_error = self.error.take();
             self.error = session.key(key).err().map(|e| e.to_string());

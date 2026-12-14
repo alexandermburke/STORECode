@@ -168,6 +168,9 @@ pub struct Snapshot {
     pub statuses: BTreeMap<String, Status>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub status_revision: u64,
+    /// Highest message ID each connected peer has read. Reviewer snapshots only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, u64>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -195,6 +198,8 @@ type Response = Result<Snapshot, String>;
 struct Peer {
     token: String,
     joined_after: u64,
+    /// Highest message ID this peer has read through its inbox.
+    read: u64,
 }
 
 #[derive(Default)]
@@ -218,14 +223,19 @@ impl State {
             .find(|(_, peer)| peer.token == request.token)
             .context("Invalid or expired relay token")?;
         let visible = |m: &Message| m.id > peer.joined_after && (m.to == *id || m.to == "all");
+        let mut read_upto = None;
         let messages = match request.command {
             Command::List => Vec::new(),
-            Command::Inbox { after } => self
-                .messages
-                .iter()
-                .filter(|m| m.id > after && visible(m))
-                .cloned()
-                .collect(),
+            Command::Inbox { after } => {
+                let found: Vec<_> = self
+                    .messages
+                    .iter()
+                    .filter(|m| m.id > after && visible(m))
+                    .cloned()
+                    .collect();
+                read_upto = Some(found.last().map_or(after, |m| m.id).max(after));
+                found
+            }
             Command::Send { to, body, reply_to } => {
                 ensure!(
                     to == "all" || self.peers.contains_key(&to),
@@ -278,11 +288,24 @@ impl State {
                 Vec::new()
             }
         };
+        if let Some(upto) = read_upto {
+            let key = id.clone();
+            if let Some(peer) = self.peers.get_mut(&key) {
+                peer.read = peer.read.max(upto.min(self.last_id));
+            }
+        }
         Ok(Snapshot {
             peers: self.peers(),
             messages,
             ..Default::default()
         })
+    }
+
+    fn read_marks(&self) -> BTreeMap<String, u64> {
+        self.peers
+            .iter()
+            .map(|(id, peer)| (id.clone(), peer.read))
+            .collect()
     }
 
     fn reviewer_snapshot(&self) -> Snapshot {
@@ -291,6 +314,7 @@ impl State {
             messages: self.messages.iter().cloned().collect(),
             statuses: self.statuses.clone(),
             status_revision: self.status_revision,
+            read: self.read_marks(),
         }
     }
 }
@@ -346,6 +370,7 @@ impl Relay {
         let peer = Peer {
             token: token.clone(),
             joined_after: state.last_id,
+            read: state.last_id,
         };
         state.peers.insert(id.to_owned(), peer);
         Ok(vec![
@@ -386,6 +411,34 @@ impl Relay {
         Ok(())
     }
 
+    /// Send one reviewer message to each listed peer. Checks every recipient
+    /// before delivering the first copy.
+    pub fn send_review_each(&self, to: &[String], body: &str) -> Result<()> {
+        ensure!(!to.is_empty(), "No open agents to message.");
+        let token = self.reviewer.clone().context("Missing reviewer")?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?;
+        for name in to {
+            ensure!(
+                state.peers.contains_key(name),
+                "Session {name} is no longer connected."
+            );
+        }
+        for name in to {
+            state.handle(Request {
+                token: token.clone(),
+                command: Command::Send {
+                    to: name.clone(),
+                    body: body.to_owned(),
+                    reply_to: None,
+                },
+            })?;
+        }
+        Ok(())
+    }
+
     /// Assign existing sessions through their inboxes. No terminal input is
     /// injected. Check the entire group before delivering the first assignment.
     pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<()> {
@@ -423,6 +476,7 @@ impl Relay {
         if state.last_id == previous.messages.last().map_or(0, |m| m.id)
             && state.status_revision == previous.status_revision
             && state.peers.keys().eq(previous.peers.iter())
+            && state.read_marks() == previous.read
         {
             return None;
         }
@@ -683,6 +737,35 @@ mod tests {
             assert!(a(Command::Report { status: bad }).is_err());
         }
         assert_eq!(relay.try_snapshot().unwrap().status_revision, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn read_marks_follow_inbox_reads_and_reviewer_sends_each() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let a = client(&relay, "a")?;
+        let b = client(&relay, "b")?;
+        let _shell = client(&relay, "shell-3")?;
+        assert!(relay
+            .send_review_each(&["a".into(), "gone".into()], "hi")
+            .is_err());
+        assert!(relay.try_snapshot().unwrap().messages.is_empty());
+        relay.send_review_each(&["a".into(), "b".into()], "Plan the parser")?;
+        let before = relay.try_snapshot().unwrap();
+        assert_eq!(before.messages.len(), 2);
+        assert_eq!((before.read["a"], before.read["b"]), (0, 0));
+        assert!(before.messages.iter().all(|m| m.to != "shell-3"));
+        let inbox = a(Command::Inbox { after: 0 })?;
+        assert_eq!(inbox.messages.len(), 1);
+        let after = relay
+            .snapshot_if_changed(&before)
+            .expect("a read is a change");
+        assert_eq!(after.read["a"], inbox.messages[0].id);
+        assert_eq!(after.read["b"], 0);
+        // Asking past the newest message cannot mark future messages read.
+        b(Command::Inbox { after: 999 })?;
+        assert_eq!(relay.try_snapshot().unwrap().read["b"], 2);
+        assert!(a(Command::List)?.read.is_empty());
         Ok(())
     }
 

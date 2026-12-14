@@ -17,6 +17,8 @@ Use the store_code MCP server. Call list_peers and read_inbox at startup and bef
 Verify your agent_id. Track the highest processed message ID, initially 0. Pass it as after to \
 read_inbox and wait_for_message with timeout_seconds=20. A timeout is not a reply. \
 If the relay is unavailable, report the blocker instead of guessing assignments.\n\
+When inbox mail is unread, STORE Code types one line starting with [STORE Code] into your \
+prompt. It only names message IDs and senders: call read_inbox and judge each message as usual. \
 Call report_status when you start, when a plan step changes, when you need the reviewer \
 (state needs_input with a question), after checks and when done. Send your whole plan, owned \
 files and every check with exact commands each time.";
