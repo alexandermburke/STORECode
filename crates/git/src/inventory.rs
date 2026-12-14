@@ -1,0 +1,91 @@
+//! List indexed paths without loading their contents into the review snapshot.
+use super::{review::read_working_file, Repo};
+use anyhow::{ensure, Result};
+use std::path::{Component, Path};
+
+const SOURCE_LIMIT: usize = 2 * 1024 * 1024;
+
+impl Repo {
+    /// Include clean files and collapse multiple index stages for a conflicted path.
+    pub fn tracked_paths(&self) -> Result<Vec<String>> {
+        let raw = self.git(&["ls-files", "--cached", "-z"])?;
+        Ok(index_paths(&raw))
+    }
+
+    /// Read one worktree-relative source file at its current on-disk version.
+    pub fn read_source(&self, path: &str) -> Result<String> {
+        ensure!(
+            Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))),
+            "Expected a worktree-relative file path"
+        );
+        let root = self.root().canonicalize()?;
+        let mut budget = SOURCE_LIMIT;
+        read_working_file(&root, path, &mut budget)
+    }
+}
+
+fn index_paths(raw: &str) -> Vec<String> {
+    let mut paths: Vec<_> = raw.split_terminator('\0').map(str::to_owned).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_git;
+    use std::fs;
+
+    #[test]
+    fn index_stages_collapse_without_splitting_names_on_newlines() {
+        assert_eq!(index_paths("z\0a\nb\0z\0"), ["a\nb", "z"]);
+        assert!(index_paths("").is_empty());
+    }
+
+    #[test]
+    fn clean_tracked_sources_are_listed_and_read_on_demand() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        run_git(root, &["init", "-b", "main"])?;
+        let repo = Repo::discover(root)?;
+        repo.git(&["config", "user.email", "test@example.com"])?;
+        repo.git(&["config", "user.name", "Test"])?;
+        repo.git(&["config", "core.autocrlf", "false"])?;
+        let source = "source files/café.txt";
+        fs::create_dir(root.join("source files"))?;
+        fs::write(root.join(source), "résumé\n")?;
+        fs::write(root.join(".gitignore"), "ignored.txt\n")?;
+        repo.git(&["add", "--", ".gitignore", source])?;
+        repo.git(&["commit", "--no-gpg-sign", "-m", "base"])?;
+        fs::write(root.join("ignored.txt"), "ignored")?;
+        fs::write(root.join("untracked.txt"), "untracked")?;
+
+        assert_eq!(repo.tracked_paths()?, [".gitignore", source]);
+        assert_eq!(repo.read_source(source)?, "résumé\n");
+        fs::write(root.join(source), "updated\r\n")?;
+        assert_eq!(repo.read_source(source)?, "updated\r\n");
+        Ok(())
+    }
+
+    #[test]
+    fn source_reads_reject_invalid_text_oversized_files_and_parent_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("project");
+        fs::create_dir(&root)?;
+        run_git(&root, &["init", "-b", "main"])?;
+        let repo = Repo::discover(&root)?;
+        let file = root.join("file");
+        fs::write(&file, [0xff])?;
+        assert!(repo.read_source("file").is_err());
+        fs::write(&file, b"a\0b")?;
+        assert!(repo.read_source("file").is_err());
+        fs::write(&file, vec![b'x'; SOURCE_LIMIT + 1])?;
+        assert!(repo.read_source("file").is_err());
+        fs::write(dir.path().join("outside"), "outside")?;
+        assert!(repo.read_source("../outside").is_err());
+        Ok(())
+    }
+}

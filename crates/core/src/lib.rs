@@ -3,6 +3,8 @@
 //! Everything the app shows (tasks, agents, review state) is modeled here so
 //! the UI layer stays a thin shell and can be swapped if needed.
 
+pub mod review;
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

@@ -4,7 +4,19 @@
 //! go through the git CLI so behavior always matches real git. Fast reads can
 //! move to gitoxide (`gix`) later where profiling shows a need.
 
+pub mod changeset;
 pub mod diff;
+pub mod focus;
+mod guidance;
+mod inventory;
+pub mod line_anchor;
+pub mod plan;
+mod priority;
+mod review;
+mod steps;
+pub mod watch;
+
+pub use review::ReviewFile;
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -29,7 +41,7 @@ impl Repo {
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
         let out = run_git(path.as_ref(), &["rev-parse", "--show-toplevel"])?;
         Ok(Self {
-            root: PathBuf::from(out.trim()),
+            root: PathBuf::from(out.trim_end_matches(['\r', '\n'])),
         })
     }
 
@@ -70,30 +82,19 @@ impl Repo {
         Ok(parse_worktree_list(&out))
     }
 
-    /// Files changed in the working tree (tracked and untracked) vs `base`.
-    pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {
-        let mut files: Vec<String> = self
-            .git(&["diff", "--name-only", base])?
-            .lines()
-            .map(str::to_string)
-            .collect();
-        let untracked = self.git(&["ls-files", "--others", "--exclude-standard"])?;
-        files.extend(untracked.lines().map(str::to_string));
-        files.sort();
-        files.dedup();
-        Ok(files)
-    }
-
     /// File contents at a revision, or `None` if it does not exist there.
     pub fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>> {
-        match self.git(&["show", &format!("{rev}:{path}")]) {
-            Ok(s) => Ok(Some(s)),
-            Err(_) => Ok(None),
+        let sha = self.resolve_base(rev)?;
+        let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", &sha, "--", path])?;
+        if entry.is_empty() {
+            return Ok(None);
         }
+        self.git(&["cat-file", "blob", &format!("{sha}:{path}")])
+            .map(Some)
     }
 }
 
-fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
+fn git_command(cwd: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(cwd);
     #[cfg(windows)]
@@ -102,7 +103,11 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
+    cmd
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
+    let output = git_command(cwd, args)
         .output()
         .with_context(|| format!("failed to run git {}", args.join(" ")))?;
     if !output.status.success() {
@@ -112,7 +117,7 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<String> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    String::from_utf8(output.stdout).context("Git output is not valid UTF-8")
 }
 
 fn parse_worktree_list(out: &str) -> Vec<Worktree> {

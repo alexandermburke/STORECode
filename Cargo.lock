@@ -6436,6 +6436,7 @@ name = "store_code"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "store_code_core",
  "store_code_git",
@@ -6463,6 +6464,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "imara-diff",
+ "notify",
+ "serde",
+ "serde_json",
+ "sha2",
+ "store_code_core",
  "tempfile",
 ]
 

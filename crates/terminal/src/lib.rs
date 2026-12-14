@@ -5,7 +5,7 @@
 //!
 //! The UI never touches the PTY directly. It holds a [`TerminalSession`],
 //! writes keystrokes with [`TerminalSession::write`], and reads the screen
-//! grid with [`TerminalSession::with_term`] when it repaints.
+//! text with [`TerminalSession::try_screen_text`] when it repaints.
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -215,16 +215,14 @@ impl TerminalSession {
     /// Plain text of the visible screen, one string per row. Handy for tests
     /// and for "copy terminal output to agent" features.
     pub fn screen_text(&self) -> Vec<String> {
-        self.with_term(|t| {
-            let grid = t.grid();
-            (0..grid.screen_lines())
-                .map(|row| {
-                    let line = &grid[Line(row as i32)];
-                    let s: String = (0..grid.columns()).map(|c| line[Column(c)].c).collect();
-                    s.trim_end().to_string()
-                })
-                .collect()
-        })
+        self.with_term(render_screen_text)
+    }
+
+    /// Read the visible screen without waiting. If the grid is busy, keep
+    /// the previous frame and retry on the next repaint.
+    pub fn try_screen_text(&self) -> Option<Vec<String>> {
+        let term = self.term.try_lock()?;
+        Some(render_screen_text(&term))
     }
 
     pub fn is_running(&mut self) -> bool {
@@ -241,6 +239,17 @@ impl TerminalSession {
     }
 }
 
+fn render_screen_text(term: &Term<Listener>) -> Vec<String> {
+    let grid = term.grid();
+    (0..grid.screen_lines())
+        .map(|row| {
+            let line = &grid[Line(row as i32)];
+            let s: String = (0..grid.columns()).map(|c| line[Column(c)].c).collect();
+            s.trim_end().to_string()
+        })
+        .collect()
+}
+
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -252,28 +261,52 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn runs_command_and_reads_screen() -> Result<()> {
+    fn spawn_echo() -> Result<TerminalSession> {
         let cwd = std::env::current_dir()?;
         let command = if cfg!(windows) {
             vec!["cmd.exe".into(), "/c".into(), "echo hello-from-pty".into()]
         } else {
             vec!["sh".into(), "-c".into(), "echo hello-from-pty".into()]
         };
-        let session = TerminalSession::spawn(
+        TerminalSession::spawn(
             SpawnOptions {
                 command,
                 cwd: &cwd,
                 size: GridSize { cols: 80, rows: 24 },
             },
             |_| {},
-        )?;
+        )
+    }
 
+    #[test]
+    fn try_screen_text_skips_busy_grid() -> Result<()> {
+        let session = spawn_echo()?;
+        let term = session.term.clone();
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (release, done) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = term.lock();
+            ready.send(()).unwrap();
+            // Bound the wait so a blocking read fails the test without hanging it.
+            done.recv_timeout(Duration::from_secs(5))
+        });
+
+        locked.recv()?;
+        assert_eq!(session.try_screen_text(), None);
+        release.send(())?;
+        holder.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn runs_command_and_reads_screen() -> Result<()> {
+        let session = spawn_echo()?;
         let start = Instant::now();
         loop {
             if session
-                .screen_text()
-                .iter()
+                .try_screen_text()
+                .into_iter()
+                .flatten()
                 .any(|l| l.contains("hello-from-pty"))
             {
                 return Ok(());

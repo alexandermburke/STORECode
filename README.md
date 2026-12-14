@@ -1,27 +1,54 @@
 # STORE Code
 
-A fast, VS Code-style desktop app for reviewing code written by AI agents (Claude Code,
-Codex), with real integrated terminals. Built in Rust on GPUI (Zed's UI framework).
-Internal STORE Management tool.
+STORE Code is STORE Management's Windows desktop app for reviewing local Git
+changes as agents save them. It runs on Rust and GPUI. No agent login is required.
 
-## Run it
+## Open projects
+
+On Windows 11, install Git, stable Rust (`winget install Rustlang.Rustup`) and
+Visual Studio 2022 Build Tools with the C++ workload and Windows 11 SDK.
+Run from the STORE Code repository.
 
 ```powershell
-cargo run -- C:\path\to\some\repo
+cargo run
+cargo run -- C:\work\api "C:\work\web app"
+cargo run -- --base HEAD~1 C:\work\api
 ```
 
-With no path it opens the current folder. F5 refreshes the changed-file list.
+With no paths, the app opens the current folder. Each project pins its starting
+commit at launch. The default is `HEAD`. Use `--base <revision>` to choose a
+revision for all command-line paths. Later commits leave that base in place.
 
-## Requirements (Windows 11)
+Click **+ Add project** or press `Ctrl+O` to open the native folder picker.
+Choose one or more existing Git checkouts with at least one commit. New projects
+start at `HEAD`. Selecting an open checkout switches to it.
 
-- Rust stable (`winget install Rustlang.Rustup`)
-- Visual Studio 2022 Build Tools with the C++ workload and Windows 11 SDK
-- Git
+## Review changes
 
-## Layout
+Saved edits refresh automatically across open projects. The review includes
+pre-existing edits, staged and unstaged changes, and nonignored untracked files.
 
-See `docs/ARCHITECTURE.md`. Work plan in `docs/ROADMAP.md`. Agent rules in `CLAUDE.md` / `AGENTS.md`.
+- **Focus** opens a shortlist of decisions, with replacements side by side.
+  Agents can [nominate lines](docs/AGENT_REVIEW.md) with a question. Local
+  rules also flag sensitive edits. Use **Show all steps** to see the rest.
+  Markdown stays out of Focus unless an agent nominates a specific line.
+  **Agent picks** and **Local checks** have separate counts and navigation.
+  [Structured session import](docs/STRUCTURED_REVIEW.md) is optional.
+  **Continuous** shows a unified diff across files. Use `F7` for the next
+  change and `Shift+F7` for the previous one.
+- **Since review** hides reviewed versions and compares later edits with the
+  version you marked. **All changes** compares against the pinned commit.
+- **Review queue** lists priorities in Focus and files in Continuous. **All files** also lists
+  reviewed files and unchanged tracked files. Select an unchanged file to
+  preview its current text.
+- File labels describe changes from the base. A **Modified** file stays
+  **Modified** when you click **Mark file reviewed**. The symbol tracks review
+  status separately (• pending, ✓ reviewed, ↻ changed again, ! unavailable).
+  A reviewed edit that gets reverted stays visible as **Back to base** until
+  you mark it reviewed again.
 
-## Status
+Review marks belong to each project and last only for this session. They never
+edit, stage or commit files. `Ctrl+B` toggles the sidebar. `Ctrl+J` toggles the
+project's read-only terminal panel.
 
-Phase 0 shell: layout, changed-files list, unified diff vs HEAD, read-only terminal.
+[Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Agent instructions](AGENTS.md)

@@ -10,8 +10,12 @@ name = "store-code"
 path = "src/main.rs"
 
 [dependencies]
+store_code_agents.workspace = true
 store_code_core.workspace = true
 store_code_git.workspace = true
 store_code_terminal.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true

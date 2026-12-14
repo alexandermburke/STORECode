@@ -34,7 +34,15 @@ pub enum DiffLine {
 
 /// Compute hunks between two texts.
 pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
-    let input = InternedInput::new(before, after);
+    // Keep original text in the review snapshots. Compare canonical line
+    // endings so a Windows checkout does not turn edits into whole-file diffs.
+    let normalize = |text: &str| text.contains("\r\n").then(|| text.replace("\r\n", "\n"));
+    let old = normalize(before);
+    let new = normalize(after);
+    let input = InternedInput::new(
+        old.as_deref().unwrap_or(before),
+        new.as_deref().unwrap_or(after),
+    );
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     diff.hunks()
@@ -51,49 +59,56 @@ pub fn unified(before: &str, after: &str, context: u32) -> Vec<DiffLine> {
     let new: Vec<&str> = after.lines().collect();
     let mut out = Vec::new();
 
-    for h in hunks(before, after) {
-        let ctx_start = h.before.start.saturating_sub(context);
-        let lead = h.before.start - ctx_start;
-        let new_ctx_start = h.after.start.saturating_sub(lead);
-        let trail_end = (h.before.end + context).min(old.len() as u32);
-        let trail = trail_end - h.before.end;
-
+    let changes = hunks(before, after);
+    // Context windows that touch or overlap form one display hunk. Otherwise
+    // adjacent edits can appear a second time as supposedly unchanged text.
+    for group in changes.chunk_by(|a, b| b.before.start - a.before.end <= context.saturating_mul(2))
+    {
+        let first = &group[0];
+        let last = &group[group.len() - 1];
+        let lead = context.min(first.before.start);
+        let trail = context.min(old.len() as u32 - last.before.end);
+        let mut old_cursor = first.before.start - lead;
+        let mut new_cursor = first.after.start - lead;
+        let old_count = last.before.end + trail - old_cursor;
+        let new_count = last.after.end + trail - new_cursor;
         out.push(DiffLine::Header(format!(
             "@@ -{},{} +{},{} @@",
-            ctx_start + 1,
-            (trail_end - ctx_start),
-            new_ctx_start + 1,
-            (h.after.end + trail) - new_ctx_start
+            old_cursor + u32::from(old_count > 0),
+            old_count,
+            new_cursor + u32::from(new_count > 0),
+            new_count
         )));
-        for i in 0..lead {
-            out.push(DiffLine::Context {
-                old: ctx_start + i,
-                new: new_ctx_start + i,
-                text: old[(ctx_start + i) as usize].to_string(),
-            });
-        }
-        for i in h.before.clone() {
-            out.push(DiffLine::Removed {
-                old: i,
-                text: old[i as usize].to_string(),
-            });
-        }
-        for i in h.after.clone() {
-            out.push(DiffLine::Added {
-                new: i,
-                text: new[i as usize].to_string(),
-            });
-        }
-        for i in 0..trail {
-            let o = h.before.end + i;
-            let n = h.after.end + i;
-            if (n as usize) < new.len() {
+
+        for h in group {
+            for i in old_cursor..h.before.start {
                 out.push(DiffLine::Context {
-                    old: o,
-                    new: n,
-                    text: old[o as usize].to_string(),
+                    old: i,
+                    new: new_cursor + (i - old_cursor),
+                    text: old[i as usize].to_owned(),
                 });
             }
+            for i in h.before.clone() {
+                out.push(DiffLine::Removed {
+                    old: i,
+                    text: old[i as usize].to_owned(),
+                });
+            }
+            for i in h.after.clone() {
+                out.push(DiffLine::Added {
+                    new: i,
+                    text: new[i as usize].to_owned(),
+                });
+            }
+            old_cursor = h.before.end;
+            new_cursor = h.after.end;
+        }
+        for i in 0..trail {
+            out.push(DiffLine::Context {
+                old: old_cursor + i,
+                new: new_cursor + i,
+                text: old[(old_cursor + i) as usize].to_owned(),
+            });
         }
     }
     out
@@ -132,6 +147,40 @@ mod tests {
             new: 1,
             text: "b".into()
         }));
+    }
+
+    #[test]
+    fn nearby_edits_show_shared_context_once_and_follow_line_numbers() {
+        let lines = unified("a\nb\nc\nd\ne\n", "a\nB\nB2\nc\nD\ne\n", 3);
+        assert_eq!(lines[0], DiffLine::Header("@@ -1,5 +1,6 @@".into()));
+        let context: Vec<_> = lines
+            .iter()
+            .filter_map(|line| match line {
+                DiffLine::Context { old, new, text } => Some((*old, *new, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(context, vec![(0, 0, "a"), (2, 3, "c"), (4, 5, "e")]);
+        assert_eq!(lines.len(), 9);
+    }
+
+    #[test]
+    fn distant_edits_keep_separate_context_and_zero_length_ranges() {
+        let lines = unified("a\nb\nc\nd\n", "start\na\nb\nc\n", 0);
+        assert_eq!(lines[0], DiffLine::Header("@@ -0,0 +1,1 @@".into()));
+        assert_eq!(lines[2], DiffLine::Header("@@ -4,1 +4,0 @@".into()));
+    }
+
+    #[test]
+    fn windows_checkout_keeps_unchanged_lines() {
+        assert_eq!(
+            hunks("a\nb\nc\n", "a\r\nB\r\nc\r\n"),
+            vec![Hunk {
+                before: 1..2,
+                after: 1..2
+            }]
+        );
+        assert!(unified("a\nb\n", "a\r\nb\r\n", 3).is_empty());
     }
 
     #[test]

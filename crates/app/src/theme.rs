@@ -2,9 +2,9 @@
 
 pub const EDITOR: u32 = 0x1e1e1e;
 pub const SIDEBAR: u32 = 0x252526;
-pub const ACTIVITY_BAR: u32 = 0x333333;
 pub const PANEL: u32 = 0x1e1e1e;
-pub const TAB_ACTIVE: u32 = 0x1e1e1e;
+pub const TAB_ACTIVE: u32 = 0x303034;
+pub const ROW_HEIGHT: f32 = 24.;
 pub const STATUS_BAR: u32 = 0x007acc;
 pub const BORDER: u32 = 0x3c3c3c;
 pub const SELECTION: u32 = 0x37373d;

@@ -13,8 +13,12 @@ store_code_core = { path = "crates/core" }
 store_code_git = { path = "crates/git" }
 store_code_terminal = { path = "crates/terminal" }
 store_code_agents = { path = "crates/agents" }
+getrandom = "0.3"
 
 gpui-kit = "1"
+embed-resource = "3"
+notify = "9"
+sha2 = "0.11"
 portable-pty = "0.9.0"
 alacritty_terminal = "0.26.0"
 imara-diff = "0.2.0"

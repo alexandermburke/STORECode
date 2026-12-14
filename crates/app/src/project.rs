@@ -1,0 +1,508 @@
+//! Per-project view state. File identities survive changes to sort order.
+use gpui_kit::{px, ListAlignment, ListOffset, ListState, UniformListScrollHandle};
+use std::{
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc},
+};
+use store_code_core::review::ReviewStatus;
+use store_code_git::plan::{shortlist, Pick};
+use store_code_git::{changeset::Changeset, watch::ReviewWatch};
+use store_code_terminal::TerminalSession;
+
+pub struct SourcePreview {
+    pub path: String,
+    pub lines: Vec<String>,
+    pub message: Option<String>,
+}
+
+pub struct Project {
+    pub all_files: bool,
+    pub source: Option<SourcePreview>,
+    pub focused: bool,
+    pub block: usize,
+    pub expanded: bool,
+    pub local_checks: bool,
+    pub focus_scroll: ListState,
+    pub file_scroll: UniformListScrollHandle,
+    pub path: PathBuf,
+    pub revision: Option<String>,
+    pub changes: Changeset,
+    pub scanning: bool,
+    pub watch: Option<ReviewWatch>,
+    pub pending: Arc<AtomicBool>,
+    pub mark_generation: u64,
+    pub error: Option<String>,
+    pub since: bool,
+    pub selected: Option<String>,
+    pub hunk: Option<usize>,
+    pub scroll: UniformListScrollHandle,
+    pub layout: ReviewLayout,
+    pub terminal: Option<TerminalSession>,
+    pub terminal_error: Option<String>,
+    pub terminal_open: bool,
+    pub starting: bool,
+    pub dirty: Arc<AtomicBool>,
+    pub screen: Vec<String>,
+}
+
+impl Project {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            all_files: false,
+            source: None,
+            focused: true,
+            block: 0,
+            expanded: false,
+            local_checks: false,
+            focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
+            file_scroll: UniformListScrollHandle::new(),
+            path,
+            revision: None,
+            changes: Changeset::default(),
+            scanning: false,
+            watch: None,
+            pending: Arc::default(),
+            mark_generation: 0,
+            error: None,
+            since: true,
+            selected: None,
+            hunk: None,
+            scroll: UniformListScrollHandle::new(),
+            layout: ReviewLayout::default(),
+            terminal: None,
+            terminal_error: None,
+            terminal_open: false,
+            starting: false,
+            dirty: Arc::default(),
+            screen: Vec::new(),
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.changes.base.is_empty() && self.error.is_none()
+    }
+
+    pub fn publish(&mut self, changes: Changeset) {
+        self.mark_generation += 1;
+        let previous = self.selected.clone();
+        let current_block = self.active_block();
+        let position = self.focus_scroll.logical_scroll_top();
+        let focus_top = position.item_ix;
+        let focus_anchor = self.selected_section().and_then(|section| {
+            if !self.focused || !changes.has_change(&section.path) {
+                return None;
+            }
+            let old = self.changes.diff(&section.path, self.since);
+            let new = changes.diff(&section.path, self.since);
+            let step = old.blocks.get(current_block)?;
+            let line = step.rows.get(
+                focus_top
+                    + if self.expanded {
+                        0
+                    } else {
+                        step.spotlight.start
+                    },
+            )?;
+            let index = step.header + line.before.or(line.after)?;
+            let dest = store_code_git::line_anchor::match_line(&old.lines, &new.lines, index)?;
+            new.blocks.iter().enumerate().find_map(|(i, step)| {
+                let target = Some(dest.checked_sub(step.header)?);
+                let range = if self.expanded {
+                    0..step.rows.len()
+                } else {
+                    step.spotlight.clone()
+                };
+                step.rows[range]
+                    .iter()
+                    .position(|r| r.before == target || r.after == target)
+                    .map(|row| (i, row))
+            })
+        });
+        let old = std::mem::take(&mut self.layout);
+        let top = (-self.scroll.0.borrow().base_handle.offset().y
+            / gpui_kit::px(crate::theme::ROW_HEIGHT)) as usize;
+        self.path = changes.root.clone();
+        if let Some(preview) = &self.source {
+            if changes.has_change(&preview.path) {
+                self.selected = Some(preview.path.clone());
+                self.source = None;
+            } else if changes.unchanged.binary_search(&preview.path).is_err() {
+                self.source = None;
+            }
+        }
+        self.changes = changes;
+        self.layout = ReviewLayout::new(&self.changes, self.since);
+        let restore = |row| {
+            crate::anchor::restore_row(
+                &old.positions(),
+                &self.layout.positions(),
+                row,
+                self.layout.rows,
+            )
+        };
+        let destination = restore(top);
+        if destination != top {
+            self.scroll
+                .scroll_to_item_strict(destination, gpui_kit::ScrollStrategy::Top);
+        }
+        self.hunk = self
+            .hunk
+            .map(restore)
+            .filter(|row| self.layout.headers.binary_search(row).is_ok());
+        if !self
+            .layout
+            .sections
+            .iter()
+            .any(|s| Some(&s.path) == self.selected.as_ref())
+        {
+            self.selected =
+                (self.layout.rows > 0).then(|| self.layout.locate(destination).0.path.clone());
+        }
+        let target_block = focus_anchor.map_or(current_block, |(block, _)| block);
+        if self.focused
+            && !self.expanded
+            && !self.picks().iter().any(|pick| {
+                Some(&pick.path) == self.selected.as_ref()
+                    && self.selected == previous
+                    && pick.block == target_block
+            })
+        {
+            self.open_first_pick();
+        } else if self.focused {
+            if self.selected == previous {
+                if let Some((block, row)) = focus_anchor {
+                    self.set_block(block);
+                    self.focus_scroll.scroll_to(ListOffset {
+                        item_ix: row,
+                        ..position
+                    });
+                } else {
+                    self.set_block(current_block);
+                    if focus_top < self.focus_scroll.item_count() {
+                        self.focus_scroll.scroll_to(position);
+                    }
+                }
+            } else {
+                self.set_block(0);
+            }
+        }
+    }
+
+    pub fn active_block(&self) -> usize {
+        self.block
+    }
+
+    pub fn picks(&self) -> &[Pick] {
+        if self.expanded {
+            &self.layout.every
+        } else {
+            self.layout.group(self.local_checks)
+        }
+    }
+
+    pub fn pick_position(&self) -> Option<usize> {
+        self.picks()
+            .iter()
+            .position(|s| Some(&s.path) == self.selected.as_ref() && s.block == self.block)
+    }
+
+    pub fn open_pick(&mut self, index: usize) {
+        let Some(pick) = self.picks().get(index).cloned() else {
+            return;
+        };
+        self.source = None;
+        self.selected = Some(pick.path);
+        self.set_block(pick.block);
+        if let Some(i) = self.file_index() {
+            self.file_scroll
+                .scroll_to_item(i, gpui_kit::ScrollStrategy::Nearest);
+        }
+    }
+
+    pub fn open_first_pick(&mut self) {
+        if self.picks().is_empty() {
+            self.selected = None;
+            self.hunk = None;
+            self.block = 0;
+        } else {
+            self.open_pick(0);
+        }
+    }
+
+    pub fn step_next(&mut self, back: bool) {
+        let count = self.picks().len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.pick_position() {
+            None => 0,
+            Some(i) if back => (i + count - 1) % count,
+            Some(i) => (i + 1) % count,
+        };
+        self.open_pick(next);
+    }
+
+    pub fn selected_section(&self) -> Option<&Section> {
+        let path = self.selected.as_deref()?;
+        self.layout.sections.iter().find(|s| s.path == path)
+    }
+
+    pub fn file_index(&self) -> Option<usize> {
+        let path = self.selected.as_ref()?;
+        if self.all_files {
+            self.changes.files().iter().position(|f| &f.path == path)
+        } else if self.focused {
+            self.pick_position()
+        } else {
+            self.layout.sections.iter().position(|s| &s.path == path)
+        }
+    }
+
+    pub fn set_block(&mut self, block: usize) {
+        self.block = self.selected_section().map_or(0, |s| {
+            block.min(
+                self.changes
+                    .diff(&s.path, self.since)
+                    .blocks
+                    .len()
+                    .saturating_sub(1),
+            )
+        });
+        self.hunk = self.selected_section().map(|section| {
+            section.start
+                + 1
+                + self
+                    .changes
+                    .diff(&section.path, self.since)
+                    .blocks
+                    .get(self.block)
+                    .map_or(0, |s| s.header)
+        });
+        self.reset_focus();
+    }
+
+    pub fn reset_focus(&self) {
+        let count = self
+            .selected_section()
+            .and_then(|s| {
+                self.changes
+                    .diff(&s.path, self.since)
+                    .blocks
+                    .get(self.active_block())
+            })
+            .map_or(0, |s| {
+                if self.expanded {
+                    s.rows.len()
+                } else {
+                    s.spotlight.len()
+                }
+            });
+        self.focus_scroll.reset(count);
+    }
+
+    pub fn open_change(&mut self, path: &str) {
+        self.source = None;
+        if self.since && self.changes.status(path) == ReviewStatus::Reviewed {
+            self.since = false;
+            self.layout = ReviewLayout::new(&self.changes, false);
+        }
+        self.selected = Some(path.to_string());
+        if self.focused {
+            self.expanded = true;
+        }
+        self.set_block(0);
+        if let Some(section) = self.selected_section() {
+            self.scroll
+                .scroll_to_item_strict(section.start, gpui_kit::ScrollStrategy::Top);
+        }
+    }
+
+    pub fn mark(&mut self, path: &str) {
+        if self.error.is_some() || self.changes.status(path) == ReviewStatus::Unavailable {
+            return;
+        }
+        let next = self
+            .layout
+            .sections
+            .iter()
+            .skip_while(|s| s.path != path)
+            .nth(1)
+            .map(|s| s.path.clone());
+        self.mark_generation += 1;
+        self.changes.toggle(path);
+        if !self.changes.has_change(path) {
+            self.pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.selected = if self.since {
+            next
+        } else {
+            Some(path.to_owned())
+        };
+        self.rebuild();
+    }
+
+    pub fn rebuild(&mut self) {
+        self.source = None;
+        self.hunk = None;
+        self.layout = ReviewLayout::new(&self.changes, self.since);
+        let target = self
+            .selected
+            .as_deref()
+            .and_then(|path| self.layout.sections.iter().find(|s| s.path == path))
+            .or_else(|| self.layout.sections.first());
+        self.selected = target.map(|s| s.path.clone());
+        if let Some(section) = target {
+            self.scroll
+                .scroll_to_item_strict(section.start, gpui_kit::ScrollStrategy::Top);
+        }
+        if self.focused {
+            self.open_first_pick();
+        }
+    }
+}
+
+pub struct Section {
+    pub path: String,
+    pub start: usize,
+}
+
+#[derive(Default)]
+pub struct ReviewLayout {
+    pub agent_count: usize,
+    pub picks: Vec<Pick>,
+    pub every: Vec<Pick>,
+    pub headers: Vec<usize>,
+    pub sections: Vec<Section>,
+    pub rows: usize,
+    pub reviewed: usize,
+    pub widest: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl ReviewLayout {
+    fn group(&self, local: bool) -> &[Pick] {
+        let (notes, checks) = self.picks.split_at(self.agent_count);
+        if notes.is_empty() || (local && !checks.is_empty()) {
+            checks
+        } else {
+            notes
+        }
+    }
+
+    fn positions(&self) -> Vec<(&str, usize)> {
+        self.sections
+            .iter()
+            .map(|s| (s.path.as_str(), s.start))
+            .collect()
+    }
+    fn new(changes: &Changeset, since: bool) -> Self {
+        let mut layout = Self {
+            picks: shortlist(changes, since),
+            ..Default::default()
+        };
+        layout.agent_count = layout.picks.partition_point(|p| {
+            changes
+                .diff(&p.path, since)
+                .blocks
+                .get(p.block)
+                .is_some_and(|step| !step.notes.is_empty())
+        });
+        let mut width = 0;
+        for file in changes.files() {
+            if changes.status(&file.path) == ReviewStatus::Reviewed {
+                layout.reviewed += 1;
+                if since {
+                    continue;
+                }
+            }
+            let diff = changes.diff(&file.path, since);
+            layout
+                .every
+                .extend((0..diff.blocks.len().max(1)).map(|block| Pick {
+                    path: file.path.clone(),
+                    block,
+                }));
+            let start = layout.rows;
+            if diff.hunk_rows.is_empty() {
+                layout.headers.push(start + 1);
+            } else {
+                layout
+                    .headers
+                    .extend(diff.hunk_rows.iter().map(|r| start + 1 + r));
+            }
+            layout.sections.push(Section {
+                path: file.path.clone(),
+                start,
+            });
+            if diff.widest.1 > width {
+                layout.widest = start + 1 + diff.widest.0;
+                width = diff.widest.1;
+            }
+            layout.rows += 1 + diff.lines.len().max(1);
+            layout.added += diff.added;
+            layout.removed += diff.removed;
+        }
+        layout
+    }
+
+    pub fn locate(&self, row: usize) -> (&Section, usize) {
+        let i = self
+            .sections
+            .partition_point(|section| section.start <= row);
+        let section = &self.sections[i - 1];
+        (section, row - section.start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_choices_and_independent_checks_are_separate_and_fall_back() {
+        let mut layout = ReviewLayout {
+            agent_count: 1,
+            picks: vec![
+                Pick {
+                    path: "src.rs".into(),
+                    block: 0,
+                },
+                Pick {
+                    path: "billing.rs".into(),
+                    block: 1,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(layout.group(false), &layout.picks[0..1]);
+        assert_eq!(layout.group(true), &layout.picks[1..]);
+        layout.agent_count = 0;
+        assert_eq!(layout.group(false), layout.picks);
+        layout.agent_count = 2;
+        assert_eq!(layout.group(true), layout.picks);
+    }
+
+    #[test]
+    fn virtual_rows_map_to_the_correct_file_and_header() {
+        let layout = ReviewLayout {
+            sections: vec![
+                Section {
+                    path: "a".into(),
+                    start: 0,
+                },
+                Section {
+                    path: "b".into(),
+                    start: 4,
+                },
+            ],
+            rows: 6,
+            ..Default::default()
+        };
+        assert_eq!(layout.locate(3).0.path, "a");
+        assert_eq!(layout.locate(4).0.path, "b");
+        assert_eq!(layout.locate(4).1, 0);
+        assert_eq!(layout.locate(5).1, 1);
+    }
+}

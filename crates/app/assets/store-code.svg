@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 128 128">
+  <title>STORE Code lotus</title>
+  <path fill="#ff9b56" d="M64 7 C59 20 46 33 46 51
+    C46 69 61 79 64 93 C67 79 82 69 82 51 C82 33 69 20 64 7Z"/>
+  <g id="petals">
+    <path fill="#f45c66" d="M16 32 C23 38 36 36 43 50
+      C41 70 57 78 60 94 C39 66 25 71 22 57 C20 47 23 44 16 32Z"/>
+    <path fill="#c44178" d="M3 67 C26 55 46 85 55 93
+      Q60 98 62 103 C54 96 47 100 34 96 C10 89 15 73 3 67Z"/>
+    <path fill="#891675" d="M4 89 C23 88 27 104 46 101
+      Q56 99 62.5 109 C51 121 34 120 22 113 C12 107 11 96 4 89Z"/>
+  </g>
+  <use xlink:href="#petals" transform="translate(128 0) scale(-1 1)"/>
+</svg>
