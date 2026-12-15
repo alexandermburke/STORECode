@@ -1,0 +1,4 @@
+# Store and check out text with LF on every machine.
+* text=auto eol=lf
+*.ico binary
+*.png binary
