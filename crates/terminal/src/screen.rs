@@ -30,9 +30,44 @@ pub struct Run {
     pub italic: bool,
     pub underline: bool,
     pub selected: bool,
+    /// Drawn dim, as CLIs draw placeholders and suggestions.
+    pub faint: bool,
 }
 
 impl Screen {
+    /// True when an agent CLI shows its input box with nothing typed in it.
+    /// Codex and Claude Code draw a rule, a prompt mark, the draft and a second
+    /// rule. False for a draft, an open dialog, or a view scrolled off the box.
+    pub fn empty_prompt(&self) -> bool {
+        let is_rule = |row: &Vec<Run>| row.first().is_some_and(|r| r.text.starts_with("───"));
+        let cells = |row: &Vec<Run>| -> Vec<(char, bool)> {
+            row.iter()
+                .flat_map(|r| r.text.chars().map(|c| (c, r.faint)))
+                .collect()
+        };
+        let Some(top) = (1..self.rows.len()).rev().find(|&i| {
+            is_rule(&self.rows[i - 1])
+                && matches!(cells(&self.rows[i]).first(), Some(('›' | '❯', _)))
+        }) else {
+            return false;
+        };
+        let Some(height) = self.rows[top..].iter().position(is_rule) else {
+            return false;
+        };
+        let text: Vec<_> = self.rows[top..top + height]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, row)| cells(row).into_iter().skip(usize::from(i == 0)))
+            .filter(|(c, _)| !c.is_whitespace())
+            .collect();
+        // A drawn block cursor can cover the first placeholder letter.
+        match text.as_slice() {
+            [] => true,
+            [(_, faint)] => *faint,
+            [_, rest @ ..] => rest.iter().all(|(_, faint)| *faint),
+        }
+    }
+
     /// Copy visible text only. Preserve indentation but omit padding and empty trailing rows.
     pub fn text(&self) -> String {
         let mut text = String::new();
@@ -73,6 +108,7 @@ impl Screen {
             if flags.contains(Flags::DIM) {
                 fg = blend(fg, bg, 0.55);
             }
+            let faint = flags.contains(Flags::DIM);
             let bold = flags.contains(Flags::BOLD);
             let italic = flags.contains(Flags::ITALIC);
             let selected = content
@@ -92,6 +128,7 @@ impl Screen {
                         && r.italic == italic
                         && r.selected == selected
                         && r.underline == underline
+                        && r.faint == faint
                         && r.column + r.width == point.column.0
                 })
             {
@@ -105,6 +142,7 @@ impl Screen {
                     italic,
                     underline,
                     selected,
+                    faint,
                 });
             }
             let run = row.last_mut().unwrap();
@@ -216,6 +254,38 @@ mod tests {
             blend(row[0].foreground, row[0].background, 0.55)
         );
         assert_ne!(row[1].foreground, row[0].foreground);
+    }
+
+    #[test]
+    fn only_an_input_box_without_a_draft_is_an_empty_prompt() {
+        let parse = |data: &str| {
+            let mut term = Term::new(
+                Default::default(),
+                &GridSize { cols: 16, rows: 8 },
+                VoidListener,
+            );
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut term, data.as_bytes());
+            Screen::capture(&term)
+        };
+        let boxed = |inner: &str| {
+            parse(&format!(
+                "› old message\r\n────────\r\n{inner}\r\n────────\r\n  status"
+            ))
+            .empty_prompt()
+        };
+        // Codex's placeholder, Claude's blank prompt and a suggestion under a cursor.
+        assert!(boxed("› \x1b[2mAsk Codex\x1b[0m"));
+        assert!(boxed("❯\u{a0}"));
+        assert!(boxed("❯ \x1b[7mR\x1b[0;2mun tests\x1b[0m"));
+        // Drafts of any length, including one continued on a second line.
+        assert!(!boxed("› dont worry"));
+        assert!(!boxed("❯ y"));
+        assert!(!boxed("› \r\n  second line"));
+        // Dialogs, shells and a box cut off by scrolling.
+        assert!(!parse("Run this?\r\n❯ 1. Yes\r\n  2. No").empty_prompt());
+        assert!(!parse("PS C:\\>").empty_prompt());
+        assert!(!parse("────────\r\n› ").empty_prompt());
     }
 
     #[test]

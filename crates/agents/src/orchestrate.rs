@@ -55,15 +55,25 @@ pub struct Row {
     pub group: Group,
     /// One line from the newest message this agent sent or received.
     pub activity: Option<String>,
+    /// What the agent waits on: its question, or its newest unread message.
+    pub waiting: Option<String>,
     /// Messages to the reviewer not yet opened in Orchestrate.
     pub unread: usize,
-    pub sent: usize,
-    pub received: usize,
     /// The agent's latest report, if any.
     pub status: Option<Status>,
 }
 
 impl Row {
+    /// The one line that matters most now: what the agent waits on, else what
+    /// it says it is doing, else its newest message.
+    pub fn headline(&self) -> String {
+        self.waiting
+            .clone()
+            .or_else(|| self.status.as_ref().map(|s| one_line(&s.activity, 160)))
+            .or_else(|| self.activity.clone())
+            .unwrap_or_else(|| "No activity yet".into())
+    }
+
     /// Finished plan steps and the total, when a plan was reported.
     pub fn progress(&self) -> Option<(usize, usize)> {
         let plan = &self.status.as_ref()?.plan;
@@ -81,6 +91,24 @@ impl Row {
                 .count()
         })
     }
+}
+
+/// "3 agents · 1 needs you · 2 working", leaving out empty groups.
+pub fn summary(rows: &[Row]) -> String {
+    let mut parts = vec![match rows.len() {
+        1 => "1 agent".to_owned(),
+        n => format!("{n} agents"),
+    }];
+    for group in Group::ALL {
+        let count = rows.iter().filter(|r| r.group == group).count();
+        if count > 0 {
+            parts.push(match (group, count) {
+                (Group::NeedsYou, 2..) => format!("{count} need you"),
+                _ => format!("{count} {}", group.label().to_lowercase()),
+            });
+        }
+    }
+    parts.join(" · ")
 }
 
 /// Rule-based reasons to look closer at a report. `changed` says whether Git
@@ -165,15 +193,21 @@ pub fn rows(
         .iter()
         .map(|agent| {
             let read = seen.get(agent.name).copied().unwrap_or(0);
-            let unread = messages
+            let unread: Vec<_> = messages
                 .iter()
                 .filter(|m| m.from == agent.name && m.to == REVIEWER && m.id > read)
-                .count();
+                .collect();
             let status = statuses.get(agent.name).cloned();
             let state = status.as_ref().map(|s| s.state);
             let asking = agent.running
                 && matches!(state, Some(AgentState::NeedsInput | AgentState::Blocked));
-            let group = if unread > 0 || asking {
+            let waiting = status
+                .as_ref()
+                .filter(|_| asking)
+                .and_then(|s| s.question.as_deref())
+                .or(unread.last().map(|m| m.body.as_str()))
+                .map(|text| one_line(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160));
+            let group = if !unread.is_empty() || asking {
                 Group::NeedsYou
             } else if state == Some(AgentState::Done) {
                 Group::ReadyForReview
@@ -187,18 +221,14 @@ pub fn rows(
                 .rev()
                 .find(|m| involves(m, agent.name))
                 .map(|m| {
+                    let who = |id: &str| if id == REVIEWER { "you" } else { id }.to_owned();
                     let direction = if m.from == agent.name {
-                        format!("To {}", m.to)
+                        format!("To {}", who(&m.to))
                     } else {
-                        format!("From {}", m.from)
+                        format!("From {}", who(&m.from))
                     };
                     format!("{direction}: {}", one_line(&m.body, 80))
                 });
-            // A report describes the agent's own work, so it wins over messages.
-            let activity = status
-                .as_ref()
-                .map(|s| format!("Reported: {}", one_line(&s.activity, 80)))
-                .or(activity);
             Row {
                 name: agent.name.to_owned(),
                 provider: agent.provider.to_owned(),
@@ -206,18 +236,58 @@ pub fn rows(
                 running: agent.running,
                 group,
                 activity,
-                unread,
-                sent: messages.iter().filter(|m| m.from == agent.name).count(),
-                received: messages
-                    .iter()
-                    .filter(|m| m.from != agent.name && involves(m, agent.name))
-                    .count(),
+                waiting,
+                unread: unread.len(),
                 status,
             }
         })
         .collect();
     rows.sort_by_key(|r| r.group);
     rows
+}
+
+/// Files no agent claims and files more than one agent claims, from reported
+/// ownership. Empty until at least one agent reports files.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Ownership {
+    /// Changed in Git, but no agent listed it.
+    pub unclaimed: Vec<String>,
+    /// Listed by two or more agents, with who listed it.
+    pub shared: Vec<(String, Vec<String>)>,
+}
+
+pub fn ownership(statuses: &BTreeMap<String, Status>, changed: &[String]) -> Ownership {
+    let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (agent, status) in statuses {
+        for file in &status.files {
+            let file = file.trim_start_matches("./").replace('\\', "/");
+            let list = owners.entry(file).or_default();
+            if !list.contains(agent) {
+                list.push(agent.clone());
+            }
+        }
+    }
+    if owners.is_empty() {
+        return Ownership::default();
+    }
+    Ownership {
+        unclaimed: changed
+            .iter()
+            .filter(|f| !owners.contains_key(f.as_str()))
+            .cloned()
+            .collect(),
+        shared: owners.into_iter().filter(|(_, a)| a.len() > 1).collect(),
+    }
+}
+
+/// "just now", "4m ago", "2h ago" for activity times.
+pub fn ago(elapsed: std::time::Duration) -> String {
+    let s = elapsed.as_secs();
+    match s {
+        0..=44 => "just now".into(),
+        45..=3599 => format!("{}m ago", (s + 30) / 60),
+        _ => format!("{}h ago", s / 3600),
+    }
 }
 
 /// The agent's assignment: the first message it received from the reviewer
@@ -321,8 +391,13 @@ mod tests {
             Some("From codex-1: Status check")
         );
         assert_eq!(rows[1].activity.as_deref(), Some("To all: Status check"));
-        assert_eq!((rows[1].sent, rows[1].received), (2, 1));
-        assert_eq!(rows[2].received, 1);
+        // An unread message to the reviewer outranks newer traffic.
+        assert_eq!(rows[0].headline(), "Can I change the public API?");
+        assert_eq!(rows[1].headline(), "To all: Status check");
+        assert_eq!(
+            summary(&rows),
+            "3 agents · 1 needs you · 1 working · 1 exited"
+        );
 
         seen.insert(
             "claude-3".into(),
@@ -331,6 +406,7 @@ mod tests {
         let rows = super::rows(&agents, Some("codex-1"), &messages, &seen, &BTreeMap::new());
         assert_eq!(rows[0].group, Group::Working);
         assert_eq!(rows[0].unread, 0);
+        assert_eq!(rows[1].headline(), "From codex-1: Status check");
     }
 
     fn status(state: AgentState) -> Status {
@@ -388,7 +464,9 @@ mod tests {
             detail: None,
         });
         reports.insert("a".to_string(), done);
-        reports.insert("b".to_string(), status(AgentState::Blocked));
+        let mut blocked = status(AgentState::Blocked);
+        blocked.question = Some("Which port?\nDetails".into());
+        reports.insert("b".to_string(), blocked);
         // An exited agent cannot answer, so its old question is not "Needs you".
         reports.insert("c".to_string(), status(AgentState::NeedsInput));
         let rows = rows(&agents, None, &[], &HashMap::new(), &reports);
@@ -404,8 +482,41 @@ mod tests {
         );
         assert_eq!(rows[1].progress(), Some((2, 2)));
         assert_eq!(rows[1].failing_checks(), 1);
-        assert_eq!(rows[1].activity.as_deref(), Some("Reported: Parser tests"));
+        assert_eq!(rows[0].headline(), "Which port? Details");
+        assert_eq!(rows[1].headline(), "Parser tests");
+        assert_eq!(rows[3].headline(), "No activity yet");
         assert_eq!(rows[3].progress(), None);
+    }
+
+    #[test]
+    fn ownership_finds_unclaimed_and_shared_files() {
+        let mut statuses = BTreeMap::new();
+        assert_eq!(ownership(&statuses, &["a.rs".into()]), Ownership::default());
+        let mut a = status(AgentState::Working);
+        a.files = vec!["src/a.rs".into(), "./src/shared.rs".into()];
+        let mut b = status(AgentState::Working);
+        b.files = vec!["src\\shared.rs".into(), "src/b.rs".into()];
+        statuses.insert("a".to_string(), a);
+        statuses.insert("b".to_string(), b);
+        let found = ownership(
+            &statuses,
+            &[
+                "src/a.rs".into(),
+                "src/shared.rs".into(),
+                "README.md".into(),
+            ],
+        );
+        assert_eq!(found.unclaimed, ["README.md"]);
+        assert_eq!(
+            found.shared,
+            [(
+                "src/shared.rs".to_string(),
+                vec!["a".to_string(), "b".to_string()]
+            )]
+        );
+        assert_eq!(ago(std::time::Duration::from_secs(10)), "just now");
+        assert_eq!(ago(std::time::Duration::from_secs(250)), "4m ago");
+        assert_eq!(ago(std::time::Duration::from_secs(7300)), "2h ago");
     }
 
     #[test]

@@ -6,7 +6,10 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 pub(super) struct Team {
     pub visible: bool,
     pub running: Option<TeamRun>,
+    /// The goal draft, or the next message once a team runs.
     pub goal: Option<Entity<TextareaState>>,
+    /// The shared goal the draft started from. An untouched draft follows it.
+    seeded: String,
     lead_claude: bool,
     codex: usize,
     claude: usize,
@@ -72,8 +75,8 @@ impl Workspace {
     }
 
     pub(super) fn toggle_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let p = &mut self.projects[self.active];
-        let d = &mut p.dock;
+        let goal = self.goal().to_owned();
+        let d = &mut self.projects[self.active].dock;
         let show = !d.team.visible || !d.open;
         d.team.visible = show;
         d.open = show || !d.tabs.is_empty();
@@ -83,7 +86,14 @@ impl Workspace {
         if show {
             if d.team.goal.is_none() {
                 d.team.claude = 1;
-                d.team.goal = Some(Team::editor(window, cx, p.changes.evidence.goal.clone()));
+            }
+            let untouched = match &d.team.goal {
+                Some(input) => *input.read(cx).value() == *d.team.seeded,
+                None => true,
+            };
+            if d.team.running.is_none() && untouched {
+                d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+                d.team.seeded = goal;
             }
             window.focus(&self.focus, cx);
         } else {
@@ -105,21 +115,33 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
-        // The team goal doubles as the review goal, so it is typed once.
-        if p.changes.evidence.goal.trim().is_empty() {
+        // Review notes and Team share one goal, so starting a team updates it.
+        if p.changes.evidence.goal != text {
+            let index = self.active;
             let root = p.path.clone();
             let base = p.changes.base.clone();
             let goal = text.clone();
-            let walkthrough = p.changes.evidence.walkthrough.clone();
-            let pending = p.pending.clone();
-            cx.background_spawn(async move {
-                match store_code_git::evidence::save_text(&root, &base, &goal, &walkthrough) {
-                    Ok(()) => pending.store(true, std::sync::atomic::Ordering::Release),
-                    Err(error) => eprintln!("Could not save the team goal for review: {error:#}"),
-                }
+            let job = cx.background_spawn(async move {
+                store_code_git::evidence::save_goal(&root, &base, &goal)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = job.await;
+                let _ = this.update(cx, |this, cx| {
+                    let p = &mut this.projects[index];
+                    if let Err(error) = result {
+                        p.dock.error = Some(format!(
+                            "Could not save the goal to review notes. {error:#}"
+                        ));
+                        cx.notify();
+                    }
+                    // Reload either way, so the shown goal matches the saved one.
+                    p.pending.store(true, std::sync::atomic::Ordering::Release);
+                });
             })
             .detach();
+            self.projects[index].changes.evidence.goal = text.clone();
         }
+        let d = &self.current().dock;
         if let Some(lead) = &d.team.existing_lead {
             let index = self.active;
             let mut members = self.open_agents();
@@ -173,6 +195,7 @@ impl Workspace {
     }
 
     fn stop_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let goal = self.goal().to_owned();
         let d = &mut self.projects[self.active].dock;
         if d.team.sending {
             return;
@@ -203,7 +226,8 @@ impl Workspace {
         d.team.stopping = false;
         d.team.recipient = None;
         d.team.notice = None;
-        d.team.goal = Some(Team::editor(window, cx, group.goal));
+        d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+        d.team.seeded = goal;
         d.error = None;
         cx.notify();
     }
@@ -296,7 +320,7 @@ impl Workspace {
                 .items_center()
                 .gap_2()
                 .pb_2()
-                .child(div().flex_1().min_w_0().child(group.goal.clone()));
+                .child(div().flex_1().min_w_0().child(self.goal().to_owned()));
             if t.stopping {
                 title = title.child(
                     icon_button("keep-team", IconName::Close, "Keep team running").on_click(
@@ -541,7 +565,7 @@ impl Workspace {
                 }
             }
             body = body
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Team goal"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Goal"))
                 .child(choices);
             if let Some(input) = &t.goal {
                 body = body.child(Textarea::new(input).h(px(74.)).disabled(d.starting));
@@ -558,7 +582,7 @@ impl Workspace {
                     else if use_existing {"All listed agents receive the goal. Other agents work for the selected lead. Idle agents must check their inbox."}
                     else if t.codex+t.claude==0 {"Choose 1 to 4 workers."}
                     else if p.error.is_some() {"Open a working Git project to start a team."}
-                    else {"All selected agents receive this goal and share the checkout. The lead assigns work and reviews replies. Provider usage applies."}))
+                    else {"All selected agents receive this goal and share the checkout. It also appears in Review notes. The lead assigns work and reviews replies. Provider usage applies."}))
                 .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(theme::PRIMARY))
                     .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
         }

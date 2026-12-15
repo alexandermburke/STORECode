@@ -21,7 +21,6 @@ pub const TEXT_FAINT: u32 = 0x6b6b6b;
 
 /// The one accent: focus, links, selected markers and drag handles.
 pub const ACCENT: u32 = 0x339cff;
-pub const ACCENT_BG: u32 = 0x1a3350;
 /// Filled primary buttons.
 pub const PRIMARY: u32 = 0x2b74c9;
 

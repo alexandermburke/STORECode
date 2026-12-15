@@ -170,29 +170,26 @@ impl TerminalPanel {
         );
     }
 
-    /// Type one line into the program and submit it. Waits while the user is
-    /// typing here so a notice never mixes into their prompt. True when sent.
+    /// Paste one line into an agent's prompt and submit it. True when sent.
+    /// Waits for an empty prompt, so a notice never joins a draft and its Enter
+    /// never answers a dialog.
     pub fn notify(&mut self, line: String, cx: &mut Context<Self>) -> bool {
         const QUIET: Duration = Duration::from_secs(4);
         if self.exited()
             || self.last_input.is_some_and(|at| at.elapsed() < QUIET)
             || line.chars().any(char::is_control)
+            || !self.frame.as_ref().is_some_and(|f| f.screen.empty_prompt())
         {
             return false;
         }
         let Some(session) = &self.session else {
             return false;
         };
-        if session
-            .key(TerminalKey {
-                text: Some(line),
-                ..Default::default()
-            })
-            .is_err()
-        {
+        // Codex reads fast typed text as an unfinished paste and turns the next
+        // Enter into a newline. A bracketed paste has a clear end.
+        if session.paste(line).is_err() {
             return false;
         }
-        // Submit separately so the CLI does not treat Enter as part of a paste.
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -364,6 +361,20 @@ impl TerminalPanel {
             .map(|e| e.to_string());
         if self.error != old_error {
             cx.notify();
+        }
+    }
+
+    /// Tab accepts a CLI's suggestion; Shift+Tab cycles modes in Claude Code.
+    fn send_tab(&mut self, shift: bool, cx: &mut Context<Self>) {
+        if !self.exited() {
+            self.send_key(
+                TerminalKey {
+                    key: "tab".into(),
+                    shift,
+                    ..Default::default()
+                },
+                cx,
+            );
         }
     }
 
@@ -593,6 +604,12 @@ impl Render for TerminalPanel {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(
+                cx.listener(|panel, _: &crate::TerminalTab, _, cx| panel.send_tab(false, cx)),
+            )
+            .on_action(
+                cx.listener(|panel, _: &crate::TerminalBackTab, _, cx| panel.send_tab(true, cx)),
+            )
             .on_scroll(cx.listener(Self::scroll_wheel));
         if let Some(message) = message {
             body = body.child(

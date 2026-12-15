@@ -1,4 +1,4 @@
-//! Shared motion: hover and press fades, panel entrances and the opening splash.
+//! Shared motion: hover and press fades, panel entrances and the splash length.
 //! Durations stay short so review never waits on an animation. Spatial motion
 //! honors the Windows "Animation effects" setting through `App::reduce_motion`,
 //! which gpui-base reads at startup.
@@ -11,8 +11,8 @@ use std::time::Duration;
 pub const HOVER: Duration = Duration::from_millis(120);
 /// Panel switches, the sidebar slide and dock content.
 pub const PANEL: Duration = Duration::from_millis(200);
-/// The whole opening sequence: mark in, hold, then reveal the workspace.
-pub const INTRO: Duration = Duration::from_millis(1100);
+/// The whole opening sequence in `splash`: bloom, hold, then reveal the workspace.
+pub const INTRO: Duration = Duration::from_millis(2400);
 
 /// Cubic ease-out: fast start, gentle stop.
 pub fn ease_out(t: f32) -> f32 {
@@ -41,29 +41,6 @@ pub fn overlay_alpha(hovered: bool, pressed: bool, strength: f32) -> f32 {
             (true, false) => 1.,
             _ => 0.,
         }
-}
-
-/// One frame of the opening splash.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Splash {
-    /// Opacity of the cover over the workspace.
-    pub cover: f32,
-    /// Opacity of the wordmark.
-    pub mark: f32,
-    /// Downward offset of the wordmark in pixels as it settles.
-    pub rise: f32,
-    /// Workspace reveal progress under the fading cover.
-    pub reveal: f32,
-}
-
-pub fn splash(t: f32) -> Splash {
-    let mark = phase(t, 0.05, 0.4);
-    Splash {
-        cover: 1. - phase(t, 0.62, 1.),
-        mark,
-        rise: (1. - mark) * 10.,
-        reveal: phase(t, 0.55, 1.),
-    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -249,7 +226,7 @@ pub fn working(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App
 
 #[cfg(test)]
 mod tests {
-    use super::{ease_out, overlay_alpha, phase, pulse, splash, HOVER, INTRO, PANEL};
+    use super::{ease_out, overlay_alpha, phase, pulse, HOVER, INTRO, PANEL};
     use std::time::Duration;
 
     #[test]
@@ -268,18 +245,6 @@ mod tests {
         assert!(phase(0.75, 0.5, 1.) > 0.5);
         assert_eq!(phase(0.4, 0.5, 0.5), 0.);
         assert_eq!(phase(0.5, 0.5, 0.5), 1.);
-    }
-
-    #[test]
-    fn splash_covers_then_reveals_the_workspace() {
-        let start = splash(0.);
-        assert_eq!((start.cover, start.mark, start.reveal), (1., 0., 0.));
-        assert_eq!(start.rise, 10.);
-        let hold = splash(0.5);
-        assert_eq!(hold.cover, 1.);
-        assert_eq!(hold.mark, 1.);
-        let end = splash(1.);
-        assert_eq!((end.cover, end.reveal, end.rise), (0., 1., 0.));
     }
 
     #[test]
@@ -302,6 +267,6 @@ mod tests {
     #[test]
     fn durations_stay_short() {
         assert!(HOVER < PANEL && PANEL < INTRO);
-        assert!(INTRO <= Duration::from_millis(1200));
+        assert!(INTRO <= Duration::from_millis(2500));
     }
 }

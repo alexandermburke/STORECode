@@ -6,33 +6,99 @@ use store_code_agents::relay::{CheckOutcome, StepState};
 
 const MUTED: u32 = theme::TEXT_MUTED;
 
-fn chip(group: Group) -> Div {
-    let (fg, bg) = match group {
-        Group::NeedsYou => (theme::WARNING, theme::WARNING_BG),
-        Group::ReadyForReview => (theme::ACCENT, theme::ACCENT_BG),
-        Group::Working => (theme::SUCCESS, theme::SUCCESS_BG),
-        Group::Exited => (MUTED, theme::SURFACE),
-    };
-    div()
-        .flex_none()
-        .flex()
-        .gap_1()
-        .px_2()
-        .rounded(px(10.))
-        .text_xs()
-        .text_color(rgb(fg))
-        .bg(rgb(bg))
-        .child(group.label())
+fn group_color(group: Group) -> u32 {
+    match group {
+        Group::NeedsYou => theme::WARNING,
+        Group::ReadyForReview => theme::ACCENT,
+        Group::Working => theme::SUCCESS,
+        Group::Exited => theme::TEXT_FAINT,
+    }
 }
 
-fn section(title: &'static str) -> Div {
+fn dot(group: Group) -> Div {
     div()
-        .pt_4()
-        .pb_1()
-        .text_xs()
+        .flex_none()
+        .size(px(8.))
+        .rounded(px(4.))
+        .bg(rgb(group_color(group)))
+}
+
+fn muted(text: impl Into<SharedString>) -> Div {
+    div().text_xs().text_color(rgb(MUTED)).child(text.into())
+}
+
+/// A titled block. The note sits beside the title, such as "2 of 5 done".
+fn section(title: &'static str, note: Option<String>, body: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .when_some(note, |d, note| d.child(muted(note))),
+        )
+        .child(body)
+}
+
+fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .overflow_hidden()
+}
+
+fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(20.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
-        .child(title)
+        .child(text.into())
+}
+
+fn provider(row: &Row) -> &'static str {
+    if row.provider == "codex" {
+        "Codex"
+    } else {
+        "Claude"
+    }
+}
+
+/// At most one badge per agent: the most urgent fact wins.
+fn badge(row: &Row) -> Option<(String, u32)> {
+    if row.unread > 0 {
+        Some((format!("{} new", row.unread), theme::WARNING))
+    } else if row.failing_checks() > 0 {
+        Some((format!("{} failing", row.failing_checks()), theme::DANGER))
+    } else {
+        row.progress()
+            .map(|(done, total)| (format!("{done}/{total} steps"), MUTED))
+    }
+}
+
+/// Monospace paths, bounded so one busy agent cannot fill the page.
+fn path_list(items: &[String], max: usize) -> Div {
+    let mut list = div().flex().flex_col().gap_1().min_w_0();
+    for item in items.iter().take(max) {
+        list = list.child(
+            div()
+                .text_xs()
+                .font_family(theme::MONO_FONT)
+                .truncate()
+                .child(item.clone()),
+        );
+    }
+    if items.len() > max {
+        list = list.child(muted(format!("and {} more", items.len() - max)));
+    }
+    list
 }
 
 impl Workspace {
@@ -77,15 +143,68 @@ impl Workspace {
         cx.notify();
     }
 
-    fn select_agent(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+    fn select_agent(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.projects[self.active].dock;
         d.stop_confirm = false;
+        d.reply_notice = None;
         if let Some(name) = &name {
             if let Some(id) = plan::latest_to_reviewer(name, &d.snapshot.messages) {
                 d.agent_seen.insert(name.clone(), id);
             }
+            if d.agent.as_ref() != Some(name) {
+                let hint = format!("Reply to {name}. It is notified in its terminal.");
+                d.reply = Some(cx.new(|cx| {
+                    gpui_kit::component::input::TextareaState::new(window, cx).placeholder(hint)
+                }));
+            }
         }
         d.agent = name;
+        cx.notify();
+    }
+
+    /// Send the reply box to the selected agent's inbox.
+    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let d = &mut self.projects[index].dock;
+        let (Some(name), Some(input)) = (d.agent.clone(), d.reply.clone()) else {
+            return;
+        };
+        let body = input.read(cx).value().trim().to_owned();
+        if body.is_empty() || d.reply_sending {
+            return;
+        }
+        d.reply_sending = true;
+        d.reply_notice = None;
+        let relay = d.relay.clone();
+        let to = name.clone();
+        let job = cx.background_spawn(async move {
+            match relay.get() {
+                Some(Ok(relay)) => relay
+                    .send_review_each(std::slice::from_ref(&to), &body)
+                    .map_err(|e| e.to_string()),
+                _ => Err("Relay unavailable".to_owned()),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let d = &mut this.projects[index].dock;
+                d.reply_sending = false;
+                match result {
+                    Ok(()) => {
+                        d.reply_notice = Some(format!("Sent. {name} is notified in its terminal."));
+                        let hint = format!("Reply to {name}. It is notified in its terminal.");
+                        d.reply = Some(cx.new(|cx| {
+                            gpui_kit::component::input::TextareaState::new(window, cx)
+                                .placeholder(hint)
+                        }));
+                    }
+                    Err(e) => d.reply_notice = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -100,16 +219,6 @@ impl Workspace {
         d.team.visible = false;
         d.confirm = false;
         d.focus(window, cx);
-        cx.notify();
-    }
-
-    fn message_agent(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let d = &mut self.projects[self.active].dock;
-        if d.team.visible && d.open {
-            d.team.visible = false;
-        }
-        self.toggle_team(window, cx);
-        self.projects[self.active].dock.team.recipient = Some(name.to_owned());
         cx.notify();
     }
 
@@ -161,7 +270,7 @@ impl Workspace {
                         .text_color(rgb(MUTED))
                         .child(format!("{} agents", rows.len())),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.select_agent(None, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.select_agent(None, w, cx))),
         );
         if rows.is_empty() {
             list =
@@ -188,10 +297,6 @@ impl Workspace {
             for row in members {
                 let name = row.name.clone();
                 let selected = d.agent.as_deref() == Some(row.name.as_str());
-                let activity = row
-                    .activity
-                    .clone()
-                    .unwrap_or_else(|| "No messages yet".into());
                 list = list.child(
                     crate::motion::hover(ElementId::Name(format!("agent-{name}").into()))
                         .radius(px(6.))
@@ -209,59 +314,29 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(div().size(px(7.)).rounded(px(4.)).bg(rgb(
-                                    match row.group {
-                                        Group::NeedsYou => theme::WARNING,
-                                        Group::ReadyForReview => theme::ACCENT,
-                                        Group::Working => theme::SUCCESS,
-                                        Group::Exited => theme::TEXT_FAINT,
-                                    },
-                                )))
+                                .child(dot(row.group))
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(row.name.clone()),
                                 )
-                                .when(row.lead, |r| {
-                                    r.child(div().text_xs().text_color(rgb(MUTED)).child("Lead"))
-                                })
-                                .when_some(row.progress(), |r, (done, total)| {
-                                    r.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(MUTED))
-                                            .child(format!("{done}/{total}")),
-                                    )
-                                })
-                                .when(row.failing_checks() > 0, |r| {
-                                    r.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(theme::DANGER))
-                                            .child(format!("{} failing", row.failing_checks())),
-                                    )
-                                })
-                                .when(row.unread > 0, |r| {
-                                    r.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(theme::WARNING))
-                                            .child(format!("{} new", row.unread)),
-                                    )
+                                .when_some(badge(row), |r, (text, color)| {
+                                    r.child(div().text_xs().text_color(rgb(color)).child(text))
                                 }),
                         )
                         .child(
                             div()
-                                .pl(px(15.))
+                                .pl(px(16.))
                                 .text_xs()
                                 .text_color(rgb(MUTED))
                                 .truncate()
-                                .child(activity),
+                                .child(row.headline()),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_agent(Some(name.clone()), cx)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.select_agent(Some(name.clone()), w, cx)
                         })),
                 );
             }
@@ -286,247 +361,358 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_5()
-            .py_4()
+            .px_6()
+            .py_5()
             .text_sm()
-            .child(body)
+            .child(body.max_w(px(1080.)))
             .into_any_element()
     }
 
-    fn team_overview(&self, rows: &[Row], cx: &mut Context<Self>) -> AnyElement {
+    /// One list of agents, most urgent first, then only what looks wrong.
+    fn team_overview(&self, rows: &[Row], cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
-        let mut view = div().flex().flex_col().max_w(px(900.));
-        view = view.child(
+        let goal = d.team.running.as_ref().map(|_| self.goal().to_owned());
+        let mut view = div().flex().flex_col().gap_6().child(
             div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Team overview"),
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(title("Team overview"))
+                .when(!rows.is_empty(), |d| d.child(muted(plan::summary(rows))))
+                .when_some(goal, |d, goal| {
+                    d.child(div().pt_2().line_clamp(4).child(goal))
+                }),
         );
-        let goal = d.team.running.as_ref().map(|t| t.goal.clone());
-        view = view.child(section("GOAL")).child(match goal {
-            Some(goal) => div().child(goal),
-            None => div().text_color(rgb(MUTED)).child(
-                "No team running. Open Team in the panel below to give one goal to a lead and workers.",
-            ),
-        });
-        let mut counts = div().flex().gap_2().pt_2();
-        for group in Group::ALL {
-            let n = rows.iter().filter(|r| r.group == group).count();
-            counts = counts.child(chip(group).child(format!(" {n}")));
+        if rows.is_empty() {
+            return view.child(
+                card()
+                    .p_4()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("No agents yet"))
+                    .child(div().text_color(rgb(MUTED)).child(
+                        "Start Codex or Claude from the panel below, or open Team to give one goal to a lead and workers.",
+                    )),
+            );
         }
-        view = view.child(section("STATUS")).child(counts);
-        let mut grid = div().flex().flex_wrap().gap_2().pt_1();
-        for row in rows {
-            let name = row.name.clone();
-            grid =
-                grid.child(
-                    crate::motion::hover(ElementId::Name(format!("card-{name}").into()))
-                        .tint(0xffffff, 0.04)
-                        .w(px(280.))
-                        .p_3()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(rgb(theme::BORDER))
-                        .cursor_pointer()
+        let mut agents = card();
+        for (i, row) in rows.iter().enumerate() {
+            agents = agents.child(self.agent_line(row, i > 0, cx));
+        }
+        view = view.child(section("Agents", None, agents));
+
+        let changes = &self.current().changes;
+        let paths: Vec<String> = changes.files().iter().map(|f| f.path.clone()).collect();
+        let owned = plan::ownership(&d.snapshot.statuses, &paths);
+        if !owned.shared.is_empty() {
+            let items: Vec<String> = owned
+                .shared
+                .iter()
+                .map(|(file, who)| format!("{file}  ({})", who.join(", ")))
+                .collect();
+            view = view.child(section(
+                "Overlapping files",
+                Some("Claimed by more than one agent".into()),
+                path_list(&items, 8),
+            ));
+        }
+        if !owned.unclaimed.is_empty() {
+            view = view.child(section(
+                "Unclaimed changes",
+                Some("Changed, but no agent lists them".into()),
+                path_list(&owned.unclaimed, 5),
+            ));
+        }
+        let recent: Vec<_> = d.snapshot.messages.iter().rev().take(5).collect();
+        if !recent.is_empty() {
+            let mut feed = div().flex().flex_col().gap_1().min_w_0();
+            for m in recent {
+                feed = feed.child(
+                    div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .items_center()
+                        .gap_3()
+                        .child(route(m, 1).flex_none().w(px(170.)).truncate())
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(row.name.clone()),
-                                )
-                                .child(chip(row.group)),
-                        )
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                            "{} · {}{} · {} sent · {} received",
-                            row.provider,
-                            if row.lead { "Lead" } else { "Worker" },
-                            row.progress()
-                                .map_or(String::new(), |(d, t)| format!(" · {d} of {t} steps")),
-                            row.sent,
-                            row.received
-                        )))
-                        .child(
-                            div().text_xs().truncate().child(
-                                row.activity
-                                    .clone()
-                                    .unwrap_or_else(|| "No messages yet".into()),
-                            ),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_agent(Some(name.clone()), cx)
-                        })),
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(plan::one_line(&m.body, 200)),
+                        ),
                 );
-        }
-        if !rows.is_empty() {
-            view = view.child(section("AGENTS")).child(grid);
-        }
-        let recent: Vec<_> = d.snapshot.messages.iter().rev().take(8).collect();
-        if !recent.is_empty() {
-            let mut feed = div().flex().flex_col();
-            for m in recent {
-                feed = feed.child(message_row(m, 1));
             }
-            view = view.child(section("RECENT MESSAGES")).child(feed);
+            view = view.child(section("Latest messages", None, feed));
         }
-        view.into_any_element()
+        view
     }
 
-    fn agent_detail(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let d = &self.current().dock;
-        let messages = &d.snapshot.messages;
+    /// One agent in the overview: who it is, what matters now, how far along.
+    fn agent_line(&self, row: &Row, divided: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let name = row.name.clone();
-        let mut actions = div().flex().items_center().gap_2().pt_3();
-        let open = name.clone();
-        actions = actions.child(
-            button("Open terminal", false)
-                .border_1()
-                .border_color(rgb(theme::BORDER))
-                .on_click(
-                    cx.listener(move |this, _, w, cx| this.open_agent_terminal(&open, w, cx)),
-                ),
-        );
-        if row.running {
-            let to = name.clone();
-            actions = actions.child(
-                button("Message", false)
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .on_click(cx.listener(move |this, _, w, cx| this.message_agent(&to, w, cx))),
-            );
-            let stop = name.clone();
-            actions = actions.child(
-                button(
-                    if d.stop_confirm {
-                        "End session? Files stay"
-                    } else {
-                        "Stop"
-                    },
-                    false,
-                )
-                .border_1()
-                .border_color(rgb(theme::BORDER))
-                .text_color(rgb(theme::DANGER))
-                .on_click(cx.listener(move |this, _, w, cx| this.stop_agent(&stop, w, cx))),
-            );
-        }
+        let active = self.current().dock.last_active.get(&row.name);
+        let role = format!("{}{}", provider(row), if row.lead { " · Lead" } else { "" });
+        crate::motion::hover(ElementId::Name(format!("line-{name}").into()))
+            .tint(0xffffff, 0.04)
+            .radius(px(0.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .cursor_pointer()
+            .when(divided, |d| d.border_t_1().border_color(rgb(theme::BORDER)))
+            .child(dot(row.group))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(120.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(row.name.clone()),
+                    )
+                    .child(muted(role)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(2)
+                    .when(row.waiting.is_some(), |d| d.text_color(rgb(theme::WARNING)))
+                    .child(row.headline()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(120.))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(rgb(group_color(row.group)))
+                            .child(row.group.label()),
+                    )
+                    .child(match (badge(row), active) {
+                        (Some((text, color)), _) => div().text_color(rgb(color)).child(text),
+                        (None, Some(at)) => muted(plan::ago(at.elapsed())),
+                        (None, None) => div(),
+                    }),
+            )
+            .on_click(
+                cx.listener(move |this, _, w, cx| this.select_agent(Some(name.clone()), w, cx)),
+            )
+    }
+
+    /// Talk on the left, facts on the right. The columns stack when narrow.
+    fn agent_detail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let mut view = div()
             .flex()
             .flex_col()
-            .max_w(px(900.))
+            .gap_5()
+            .child(self.agent_header(row, cx));
+        if let Some(question) = row.status.as_ref().and_then(|s| s.question.clone()) {
+            view = view.child(
+                card()
+                    .p_4()
+                    .gap_1()
+                    .border_color(rgb(theme::WARNING_BORDER))
+                    .bg(rgb(theme::WARNING_BG))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::WARNING))
+                            .child("Question for you"),
+                    )
+                    .child(question),
+            );
+        }
+        let concerns = self.agent_concerns(row);
+        if !concerns.is_empty() {
+            let mut list = div().flex().flex_col().gap_1();
+            for concern in concerns {
+                list = list.child(div().text_color(rgb(theme::WARNING)).child(concern));
+            }
+            view = view.child(section("Worth checking", None, list));
+        }
+        view.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_8()
+                .child(
+                    self.conversation(row, cx)
+                        .flex_grow(3.)
+                        .flex_basis(px(420.)),
+                )
+                .child(self.report(row).flex_grow(2.).flex_basis(px(300.))),
+        )
+    }
+
+    fn agent_header(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        let d = &self.current().dock;
+        let open = row.name.clone();
+        let stop = row.name.clone();
+        let mut facts = vec![row.group.label().to_owned(), provider(row).to_owned()];
+        if row.lead {
+            facts.push("Lead".into());
+        }
+        if let Some(at) = d.last_active.get(&row.name) {
+            facts.push(format!("Active {}", plan::ago(at.elapsed())));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .child(dot(row.group))
+                    .child(title(row.name.clone()).flex_1().min_w_0().truncate())
                     .child(
-                        div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(row.name.clone()),
+                        button("Open terminal", false)
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.open_agent_terminal(&open, w, cx)
+                            })),
                     )
-                    .child(chip(row.group)),
+                    .when(row.running, |bar| {
+                        bar.child(
+                            button(
+                                if d.stop_confirm {
+                                    "End session? Files stay"
+                                } else {
+                                    "Stop"
+                                },
+                                false,
+                            )
+                            .border_1()
+                            .border_color(rgb(theme::BORDER))
+                            .text_color(rgb(theme::DANGER))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.stop_agent(&stop, w, cx)),
+                            ),
+                        )
+                    }),
             )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(format!(
-                "{} · {} · {}",
-                row.provider,
-                if row.lead { "Team lead" } else { "Worker" },
-                if row.running {
-                    "Process running"
-                } else {
-                    "Process exited"
-                }
-            )))
-            .child(actions);
-        view = view.child(section("ASSIGNMENT")).child(
-            match plan::assignment(&row.name, self.team_lead(), messages) {
-                Some(m) => div()
-                    .p_3()
-                    .rounded(px(8.))
-                    .bg(rgb(theme::PANEL))
+            .child(muted(facts.join(" · ")))
+            .when_some(row.status.as_ref(), |d, status| {
+                d.child(div().child(status.activity.clone()))
+            })
+    }
+
+    /// The reply box above the agent's messages, newest first.
+    fn conversation(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        const SHOWN: usize = 12;
+        let d = &self.current().dock;
+        let mut body = div().flex().flex_col().gap_3().min_w_0();
+        if let Some(input) = d.reply.as_ref().filter(|_| row.running) {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        gpui_kit::component::input::Textarea::new(input)
+                            .h(px(64.))
+                            .disabled(d.reply_sending),
+                    )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("From {}", m.from)),
-                    )
-                    .child(m.body.clone()),
-                None => div()
-                    .text_color(rgb(MUTED))
-                    .child("No assignment message. It may have been typed into the terminal."),
-            },
-        );
-        let feed = plan::activity(&row.name, messages, 30);
-        let mut activity = div().flex().flex_col();
-        if feed.is_empty() {
-            activity = activity.child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .child("No relay messages yet. Open the terminal to see raw output."),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                muted(d.reply_notice.clone().unwrap_or_default())
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(
+                                button("Send", true)
+                                    .bg(rgb(theme::PRIMARY))
+                                    .text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, w, cx| this.send_reply(w, cx))),
+                            ),
+                    ),
             );
+        }
+        let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN + 1);
+        let more = feed.len() > SHOWN;
+        feed.truncate(SHOWN);
+        if feed.is_empty() {
+            body = body.child(muted(
+                "No messages yet. Open the terminal to see what it is doing.",
+            ));
         }
         for (m, count) in feed {
-            activity = activity.child(message_row(m, count));
-        }
-        view = view.child(section("ACTIVITY")).child(activity);
-        view = self.reported(row, view);
-        view.into_any_element()
-    }
-}
-
-impl Workspace {
-    /// The agent's own report, cross-checked against Git and check rules.
-    fn reported(&self, row: &Row, mut view: Div) -> Div {
-        let Some(status) = &row.status else {
-            return view.child(section("PLAN AND CHECKS")).child(
-                div().text_color(rgb(MUTED)).child(
-                    "Not reported. Agents report plans and checks with the report_status tool.",
-                ),
+            // Messages to you keep their full text. Agent traffic is a summary.
+            let text = if m.to == REVIEWER {
+                m.body.clone()
+            } else {
+                plan::one_line(&m.body, 240)
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(route(m, count))
+                    .child(div().child(text)),
             );
+        }
+        if more {
+            body = body.child(muted(
+                "Older messages are under Project messages in the panel below.",
+            ));
+        }
+        section("Messages", None, body)
+    }
+
+    /// Rule-based warnings about the agent's report.
+    fn agent_concerns(&self, row: &Row) -> Vec<String> {
+        let Some(status) = &row.status else {
+            return Vec::new();
         };
         let changes = &self.current().changes;
-        let changed = |path: &str| {
-            let path = path.replace('\\', "/");
-            changes.files().iter().any(|f| f.path == path)
-        };
-        let concerns = plan::concerns(status, row.running, changed);
-        view = view.child(div().pt_4().text_xs().text_color(rgb(MUTED)).child(format!(
-            "Reported by {} · update #{}",
-            row.name, status.revision
-        )));
-        view = view.child(div().child(status.activity.clone()));
-        if let Some(question) = &status.question {
-            view = view.child(section("QUESTION FOR YOU")).child(
-                div()
-                    .p_3()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(theme::WARNING_BORDER))
-                    .bg(rgb(theme::WARNING_BG))
-                    .child(question.clone()),
-            );
-        }
-        if !concerns.is_empty() {
-            let mut list = div().flex().flex_col().gap_1();
-            for concern in concerns {
-                list = list.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .text_color(rgb(theme::WARNING))
-                        .child("!")
-                        .child(concern),
-                );
+        let mut concerns = plan::concerns(status, row.running, |path| self.in_git(path));
+        let paths: Vec<String> = changes.files().iter().map(|f| f.path.clone()).collect();
+        for (file, owners) in plan::ownership(&self.current().dock.snapshot.statuses, &paths).shared
+        {
+            if owners.contains(&row.name) {
+                let others: Vec<_> = owners.into_iter().filter(|o| *o != row.name).collect();
+                concerns.push(format!("Also claimed by {}: {file}", others.join(", ")));
             }
-            view = view.child(section("CHECK THESE")).child(list);
         }
+        concerns
+    }
+
+    fn in_git(&self, path: &str) -> bool {
+        let path = path.trim_start_matches("./").replace('\\', "/");
+        let changes = &self.current().changes;
+        changes.files().iter().any(|f| f.path == path)
+    }
+
+    /// What the agent says about its own work, and what it was asked to do.
+    fn report(&self, row: &Row) -> Div {
+        let mut view = div().flex().flex_col().gap_5().min_w_0();
+        let Some(status) = &row.status else {
+            return view
+                .child(section(
+                    "Plan and checks",
+                    None,
+                    muted("This agent has not reported a plan or checks yet."),
+                ))
+                .children(self.assigned(row));
+        };
         if !status.plan.is_empty() {
             let (done, total) = row.progress().unwrap_or_default();
             let mut list = div().flex().flex_col().gap_1();
@@ -540,28 +726,31 @@ impl Workspace {
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().w(px(14.)).text_color(rgb(color)).child(mark))
                         .child(
                             div()
+                                .flex_none()
+                                .w(px(14.))
+                                .text_color(rgb(color))
+                                .child(mark),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
                                 .when(item.state == StepState::Done, |d| d.text_color(rgb(MUTED)))
                                 .child(item.text.clone()),
                         ),
                 );
             }
-            view = view
-                .child(section("PLAN"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .pb_1()
-                        .child(format!("{done} of {total} done")),
-                )
-                .child(list);
+            view = view.child(section(
+                "Plan",
+                Some(format!("{done} of {total} done")),
+                list,
+            ));
         }
         let mut checks = div().flex().flex_col().gap_1();
         if status.checks.is_empty() {
-            checks = checks.child(div().text_color(rgb(MUTED)).child("No checks reported."));
+            checks = checks.child(muted("None reported."));
         }
         for check in &status.checks {
             let (label, color) = match check.outcome {
@@ -573,76 +762,71 @@ impl Workspace {
             checks = checks.child(
                 div()
                     .flex()
-                    .flex_col()
+                    .gap_2()
+                    .text_xs()
                     .child(
                         div()
-                            .flex()
-                            .gap_2()
-                            .child(div().w(px(56.)).text_color(rgb(color)).child(label))
+                            .flex_none()
+                            .w(px(52.))
+                            .text_color(rgb(color))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
                                     .font_family(theme::MONO_FONT)
-                                    .text_xs()
                                     .child(check.name.clone()),
-                            ),
-                    )
-                    .when_some(check.detail.clone(), |d, detail| {
-                        d.child(
-                            div()
-                                .pl(px(64.))
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(detail),
-                        )
-                    }),
+                            )
+                            .when_some(check.detail.clone(), |d, detail| d.child(muted(detail))),
+                    ),
             );
         }
-        view = view.child(section("CHECKS (REPORTED)")).child(checks);
+        view = view.child(section(
+            "Checks",
+            Some("Reported by the agent".into()),
+            checks,
+        ));
         if !status.files.is_empty() {
-            let mut files = div().flex().flex_col().gap_0p5();
-            for path in &status.files {
-                let in_git = changed(path.trim_start_matches("./"));
-                files = files.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(
-                            div()
-                                .w(px(96.))
-                                .text_color(rgb(if in_git { theme::SUCCESS } else { MUTED }))
-                                .child(if in_git { "Changed" } else { "No changes" }),
-                        )
-                        .child(div().font_family(theme::MONO_FONT).child(path.clone())),
-                );
-            }
-            view = view.child(section("FILES")).child(files);
+            let changed = status.files.iter().filter(|f| self.in_git(f)).count();
+            view = view.child(section(
+                "Files",
+                Some(format!(
+                    "{changed} of {} changed in Git",
+                    status.files.len()
+                )),
+                path_list(&status.files, 10),
+            ));
         }
-        view
+        view.children(self.assigned(row))
+    }
+
+    fn assigned(&self, row: &Row) -> Option<Div> {
+        let m = plan::assignment(
+            &row.name,
+            self.team_lead(),
+            &self.current().dock.snapshot.messages,
+        )?;
+        let from = if m.from == REVIEWER { "you" } else { &m.from };
+        Some(section(
+            "Assignment",
+            Some(format!("From {from}")),
+            div()
+                .text_color(rgb(MUTED))
+                .line_clamp(8)
+                .child(m.body.clone()),
+        ))
     }
 }
 
-fn message_row(m: &store_code_agents::relay::Message, count: usize) -> Div {
-    let to_you = m.to == REVIEWER;
-    let label = |s: &str| {
-        if s == REVIEWER {
-            "you".to_owned()
-        } else {
-            s.to_owned()
-        }
-    };
-    div()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(theme::BORDER))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .text_xs()
-                .text_color(rgb(if to_you { theme::WARNING } else { MUTED }))
-                .child(format!("#{}  {} → {}", m.id, label(&m.from), label(&m.to)))
-                .when(count > 1, |d| d.child(format!("×{count}"))),
-        )
-        .child(div().child(plan::one_line(&m.body, 400)))
+/// "codex-1 → you", highlighted when the message is for the reviewer.
+fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
+    let label = |s: &str| if s == REVIEWER { "you" } else { s }.to_owned();
+    let mut text = format!("{} → {}", label(&m.from), label(&m.to));
+    if count > 1 {
+        text.push_str(&format!(" ×{count}"));
+    }
+    muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::WARNING)))
 }

@@ -4,6 +4,7 @@
 //! the UI layer stays a thin shell and can be swapped if needed.
 
 pub mod review;
+pub mod tree;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

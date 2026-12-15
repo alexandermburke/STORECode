@@ -1,6 +1,7 @@
 use super::*;
 use crate::controls::{glyph, icon_button, separator};
 use crate::motion::{self, hover, Hover};
+use crate::splash;
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
@@ -50,8 +51,11 @@ pub(super) fn kind_color(kind: &str) -> u32 {
 }
 
 impl Workspace {
-    fn file_row(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn file_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = self.current();
+        if p.all_files {
+            return self.tree_row(i, cx);
+        }
         let count = p.changes.files().len();
         let clean = p.all_files && i >= count;
         let path = if clean {
@@ -179,6 +183,153 @@ impl Workspace {
                     this.show_source(path.clone(), cx);
                 }
             }))
+            .into_any_element()
+    }
+
+    /// One row of the Folder view: a collapsible folder or a file.
+    fn tree_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        use store_code_core::tree::Entry;
+        let p = self.current();
+        let Some(row) = p.tree.get(i) else {
+            return div().into_any_element();
+        };
+        let index = self.active;
+        let indent = px(4. + 14. * row.depth as f32);
+        let base = hover(("tree", i))
+            .radius(px(6.))
+            .rounded(px(6.))
+            .flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .pl(indent)
+            .pr_2()
+            .h(px(26.))
+            .cursor_pointer();
+        match &row.entry {
+            Entry::Folder {
+                path,
+                label,
+                open,
+                changed,
+                ignored,
+            } => {
+                let path = path.clone();
+                let ignored = *ignored;
+                base.child(
+                    div()
+                        .flex_none()
+                        .w(px(16.))
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(glyph(if *open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })),
+                )
+                .child(
+                    gpui_kit::component::Icon::new(crate::icons::folder_icon(*open))
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(rgb(if ignored {
+                            theme::TEXT_FAINT
+                        } else {
+                            theme::TEXT_MUTED
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .ml_1()
+                        .when(ignored, |d| d.text_color(rgb(theme::TEXT_FAINT)))
+                        .child(label.clone()),
+                )
+                .when(*changed > 0, |d| {
+                    d.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(theme::WARNING)))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.active == index {
+                        this.open_folder(index, path.clone(), ignored, cx);
+                    }
+                }))
+                .into_any_element()
+            }
+            Entry::File {
+                path,
+                name,
+                ignored,
+            } => {
+                let ignored = *ignored;
+                let (icon, icon_color) =
+                    crate::icons::file_icon(store_code_core::tree::file_kind(name));
+                let changed = p.changes.has_change(path);
+                let kind = if changed {
+                    p.changes.diff(path, false).kind
+                } else {
+                    "Unchanged"
+                };
+                let letter = match kind {
+                    "Added" => "A",
+                    "Modified" => "M",
+                    "Deleted" => "D",
+                    "Back to base" => "R",
+                    "Unavailable" => "!",
+                    _ => "",
+                };
+                let active =
+                    p.source.as_ref().map(|s| &s.path).or(p.selected.as_ref()) == Some(path);
+                let hint = format!("{path}   ·   {kind}");
+                let path = path.clone();
+                base.when(active, |d| d.bg(rgb(theme::SELECTION)))
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    // Files line up under their folder's name, past the chevron.
+                    .child(div().flex_none().w(px(16.)))
+                    .child(
+                        gpui_kit::component::Icon::new(icon)
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(rgb(icon_color))
+                            .when(ignored, |i| i.text_color(rgb(theme::TEXT_FAINT))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .ml_1()
+                            .text_color(rgb(if changed {
+                                kind_color(kind)
+                            } else if ignored {
+                                theme::TEXT_FAINT
+                            } else {
+                                theme::TEXT
+                            }))
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(kind_color(kind)))
+                            .child(letter),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.active != index {
+                            return;
+                        }
+                        let p = &mut this.projects[index];
+                        if p.changes.has_change(&path) {
+                            p.open_change(&path);
+                            cx.notify();
+                        } else {
+                            this.show_source(path.clone(), cx);
+                        }
+                    }))
+                    .into_any_element()
+            }
+        }
     }
 
     fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -303,15 +454,16 @@ impl Workspace {
                 );
             }
         }
+        let shown = current.changes.files().len() + current.changes.unchanged.len();
         let n = if current.all_files {
-            current.changes.files().len() + current.changes.unchanged.len()
+            current.tree.len()
         } else if current.focused {
             current.picks().len()
         } else {
             current.layout.sections.len()
         };
         let mut views = segment();
-        for (all, label) in [(false, "Review queue"), (true, "All files")] {
+        for (all, label) in [(false, "Review queue"), (true, "Folder")] {
             views = views.child(segment_button(label, all == current.all_files).on_click(
                 cx.listener(move |this, _, _, cx| {
                     let p = &mut this.projects[this.active];
@@ -320,6 +472,10 @@ impl Workspace {
                         p.source = None;
                     }
                     p.file_scroll = UniformListScrollHandle::new();
+                    if all {
+                        let index = this.active;
+                        this.load_ignored(index, cx);
+                    }
                     cx.notify();
                 }),
             ));
@@ -341,7 +497,7 @@ impl Workspace {
                     .px_2()
                     .text_xs()
                     .text_color(rgb(theme::TEXT_MUTED))
-                    .child(n.to_string()),
+                    .child(if current.all_files { shown } else { n }.to_string()),
             );
         div()
             .w(px(width))
@@ -449,10 +605,15 @@ impl Workspace {
                 )),
             );
         }
-        bar = bar.child(range);
+        // Review filters mean nothing on the Orchestrate page.
+        let orchestrate = p.dock.orchestrate;
+        if !orchestrate {
+            bar = bar.child(range);
+        }
         bar = bar.child(div().flex_1());
         let mut groups = segment();
-        let has_groups = p.focused
+        let has_groups = !orchestrate
+            && p.focused
             && !p.expanded
             && p.layout.agent_count > 0
             && p.layout.agent_count < p.layout.picks.len()
@@ -487,7 +648,6 @@ impl Workspace {
                 bar = bar.child(groups).child(separator());
             }
         }
-        let orchestrate = p.dock.orchestrate;
         let mut modes = segment();
         for (focused, label) in [(true, "Focus"), (false, "Continuous")] {
             modes = modes.child(
@@ -638,26 +798,41 @@ impl Workspace {
                 .child(note.clone())
                 .into_any_element();
         }
-        let (background, text) = match &diff.lines[offset - 1] {
-            DiffLine::Header(s) => (theme::DIFF_HEADER, format!("  {s}")),
-            DiffLine::Context { old, new, text } => (
-                theme::EDITOR,
-                format!("{:>5} {:>5}    {text}", old + 1, new + 1),
-            ),
-            DiffLine::Added { new, text } => {
-                (theme::DIFF_ADDED, format!("      {:>5}  + {text}", new + 1))
-            }
-            DiffLine::Removed { old, text } => (
-                theme::DIFF_REMOVED,
-                format!("{:>5}        - {text}", old + 1),
-            ),
+        let diff_line = &diff.lines[offset - 1];
+        let background = match diff_line {
+            DiffLine::Header(_) => theme::DIFF_HEADER,
+            DiffLine::Context { .. } => theme::EDITOR,
+            DiffLine::Added { .. } => theme::DIFF_ADDED,
+            DiffLine::Removed { .. } => theme::DIFF_REMOVED,
+        };
+        let (numbers, marker, code) = continuous_cells(diff_line);
+        let marker_color = match diff_line {
+            DiffLine::Added { .. } => theme::SUCCESS,
+            DiffLine::Removed { .. } => theme::DANGER,
+            _ => theme::TEXT_FAINT,
         };
         line.bg(rgb(background))
             .when(project.hunk == Some(row), |d| {
                 d.bg(rgb(theme::DIFF_CURRENT))
             })
             .font_family(theme::MONO_FONT)
-            .child(text)
+            // Line numbers and markers stay quiet so the code reads first.
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme::TEXT_FAINT))
+                    .child(numbers),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(marker_color))
+                    .child(marker),
+            )
+            .when(matches!(diff_line, DiffLine::Header(_)), |d| {
+                d.text_color(rgb(theme::TEXT_MUTED))
+            })
+            .child(code)
             .into_any_element()
     }
 
@@ -878,7 +1053,7 @@ impl Render for Workspace {
                                     .border_t_1()
                                     .border_color(rgb(theme::BORDER))
                             })
-                            .when(!full,|d|d.child(self.toolbar(compact,cx)).when(!orchestrating, |d| d.child(self.task_panel(cx)).child(self.feedback_view(cx)))
+                            .when(!full,|d|d.child(self.toolbar(compact,cx)).when(!orchestrating, |d| d.child(self.review_notes(cx)).child(self.feedback_view(cx)))
                             .when_some(p.save_error.as_ref().or(p.changes.storage_error.as_ref()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::WARNING))
                                 .child(error.clone())))
                             .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::WARNING))
@@ -892,12 +1067,31 @@ impl Render for Workspace {
                         if !intro {
                             return d;
                         }
-                        let s = motion::splash(t);
+                        let s = splash::frame(t);
                         d.opacity(0.2 + 0.8 * s.reveal).top(px((1. - s.reveal) * 8.))
                     }),
             )
             .child(footer)
-            .when(intro, |d| d.child(splash_overlay()))
+            .when(intro, |d| d.child(splash::overlay(cx)))
+    }
+}
+
+/// Continuous rows as gutter numbers, a change marker and the code, in
+/// fixed-width columns: old and new line numbers, then `+`, `-` or blank.
+fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
+    match line {
+        DiffLine::Header(s) => (String::new(), "", format!("  {s}")),
+        DiffLine::Context { old, new, text } => (
+            format!("{:>5} {:>5}  ", old + 1, new + 1),
+            " ",
+            format!(" {text}"),
+        ),
+        DiffLine::Added { new, text } => {
+            (format!("      {:>5}  ", new + 1), "+", format!(" {text}"))
+        }
+        DiffLine::Removed { old, text } => {
+            (format!("{:>5}        ", old + 1), "-", format!(" {text}"))
+        }
     }
 }
 
@@ -967,67 +1161,39 @@ pub(super) fn resize_handle(
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
 
-/// The STORE Code lotus, the same artwork as the window icon.
-fn logo() -> std::sync::Arc<Image> {
-    static LOGO: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
-    LOGO.get_or_init(|| {
-        std::sync::Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../assets/store-code.png").to_vec(),
-        ))
-    })
-    .clone()
-}
-
-/// The opening cover: the wordmark settles in, then the cover fades to reveal
-/// the workspace underneath. Skipped under reduced motion.
-fn splash_overlay() -> impl IntoElement {
-    let mark = div()
-        .relative()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(img(logo()).size(px(44.)).flex_none())
-                .child(
-                    div()
-                        .text_size(px(26.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("STORE Code"),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(theme::TEXT_MUTED))
-                .child("Review what your agents changed"),
-        )
-        .with_animation("intro-mark", Animation::new(motion::INTRO), |d, t| {
-            let s = motion::splash(t);
-            d.opacity(s.mark).top(px(s.rise))
-        });
-    div()
-        .absolute()
-        .inset_0()
-        .occlude()
-        .bg(rgb(theme::SIDEBAR))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(mark)
-        .with_animation("intro-cover", Animation::new(motion::INTRO), |d, t| {
-            d.opacity(motion::splash(t).cover)
-        })
-}
-
 #[cfg(test)]
 mod resize_tests {
-    use super::{resize_dock, resize_sidebar, DOCK_MIN, FOOTER, SIDEBAR_MIN};
+    use super::{
+        continuous_cells, resize_dock, resize_sidebar, DiffLine, DOCK_MIN, FOOTER, SIDEBAR_MIN,
+    };
+
+    #[test]
+    fn continuous_rows_keep_numbers_markers_and_code_aligned() {
+        let cells = |line| {
+            let (numbers, marker, code) = continuous_cells(&line);
+            format!("{numbers}{marker}{code}")
+        };
+        let context = cells(DiffLine::Context {
+            old: 103,
+            new: 104,
+            text: "x".into(),
+        });
+        let added = cells(DiffLine::Added {
+            new: 104,
+            text: "x".into(),
+        });
+        let removed = cells(DiffLine::Removed {
+            old: 103,
+            text: "x".into(),
+        });
+        // Same columns as the original single-string rows.
+        assert_eq!(context, "  104   105    x");
+        assert_eq!(added, "        105  + x");
+        assert_eq!(removed, "  104        - x");
+        assert_eq!(context.find('x'), added.find('x'));
+        assert_eq!(added.find('x'), removed.find('x'));
+        assert_eq!(continuous_cells(&DiffLine::Header("@@".into())).0, "");
+    }
 
     #[test]
     fn splits_follow_the_pointer_within_limits() {

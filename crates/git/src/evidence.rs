@@ -295,6 +295,13 @@ pub fn save_text(root: &Path, base: &str, goal: &str, walkthrough: &str) -> Resu
     })
 }
 
+/// Replace only the goal, so a concurrent walkthrough update survives.
+pub fn save_goal(root: &Path, base: &str, goal: &str) -> Result<()> {
+    ensure!(goal.len() <= 8192, "Use up to 8192 bytes for the goal");
+    let path = location(&Repo::discover(root)?, base)?;
+    update(&path, |record| record.goal = goal.to_owned())
+}
+
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
     let mut args = args.into_iter();
     let first = args.next();
@@ -335,6 +342,19 @@ mod tests {
         let base = repo.resolve_base("HEAD")?;
         fs::write(dir.path().join("changed.txt"), "alpha\r\n")?;
         Ok((dir, repo, base))
+    }
+
+    #[test]
+    fn saving_the_goal_keeps_the_walkthrough() -> Result<()> {
+        let (dir, repo, base) = setup()?;
+        save_text(dir.path(), &base, "old goal", "what changed")?;
+        save_goal(dir.path(), &base, "team goal\nwith details")?;
+        let saved = load(&repo, &base, &[])?;
+        assert_eq!(saved.goal, "team goal\nwith details");
+        assert_eq!(saved.walkthrough, "what changed");
+        assert!(save_goal(dir.path(), &base, &"x".repeat(8193)).is_err());
+        assert_eq!(load(&repo, &base, &[])?.goal, saved.goal);
+        Ok(())
     }
 
     fn args(words: &[&str]) -> Vec<String> {

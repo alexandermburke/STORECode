@@ -6,11 +6,13 @@ mod controls;
 mod dock;
 mod feedback;
 mod folders;
+mod icons;
 mod measure;
 mod motion;
 mod navigation;
 mod project;
-mod task_panel;
+mod review_notes;
+mod splash;
 mod terminal_panel;
 mod theme;
 mod view;
@@ -30,7 +32,9 @@ actions!(
         NewShell,
         ToggleSidebar,
         NextChange,
-        PreviousChange
+        PreviousChange,
+        TerminalTab,
+        TerminalBackTab
     ]
 );
 
@@ -349,7 +353,7 @@ fn main() -> anyhow::Result<()> {
     let (paths, revision) = options(args)?;
     let (paths, active) = startup_projects(paths)?;
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             component::Theme::change(component::ThemeMode::Dark, None, cx);
@@ -362,6 +366,10 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("ctrl-shift-`", NewShell, None),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
                 KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
+                // The UI kit binds Tab to focus traversal at the root. In a
+                // terminal, Tab and Shift+Tab belong to the program.
+                KeyBinding::new("tab", TerminalTab, Some("Terminal")),
+                KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
 

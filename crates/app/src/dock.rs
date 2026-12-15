@@ -51,6 +51,12 @@ pub struct Dock {
     /// Newest message to the reviewer opened per agent.
     agent_seen: std::collections::HashMap<String, u64>,
     stop_confirm: bool,
+    /// When each agent last sent a message, reported status or read its inbox.
+    last_active: std::collections::HashMap<String, std::time::Instant>,
+    /// Orchestrate's reply box for the selected agent.
+    reply: Option<Entity<gpui_kit::component::input::TextareaState>>,
+    reply_sending: bool,
+    reply_notice: Option<String>,
 }
 
 impl Dock {
@@ -67,6 +73,21 @@ impl Dock {
             }
         }
         if let Some(next) = relay.snapshot_if_changed(&self.snapshot) {
+            let now = std::time::Instant::now();
+            let last = self.snapshot.messages.last().map_or(0, |m| m.id);
+            for m in next.messages.iter().filter(|m| m.id > last) {
+                self.last_active.insert(m.from.clone(), now);
+            }
+            for (agent, status) in &next.statuses {
+                if status.revision > self.snapshot.status_revision {
+                    self.last_active.insert(agent.clone(), now);
+                }
+            }
+            for (agent, read) in &next.read {
+                if self.snapshot.read.get(agent).is_some_and(|old| old != read) {
+                    self.last_active.insert(agent.clone(), now);
+                }
+            }
             self.snapshot = next;
             notify = true;
         }
@@ -111,6 +132,11 @@ impl Dock {
             .iter()
             .filter(|m| m.id > self.seen)
             .count()
+    }
+
+    /// The goal the running team started with.
+    pub fn team_goal(&self) -> Option<&str> {
+        self.team.running.as_ref().map(|team| team.goal.as_str())
     }
 
     /// Sessions still running in this project.

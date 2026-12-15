@@ -1,6 +1,7 @@
 //! Per-project view state. File identities survive changes to sort order.
 use gpui_kit::{px, ListAlignment, ListOffset, ListState, UniformListScrollHandle};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
 };
@@ -43,10 +44,18 @@ pub struct Project {
     pub layout: ReviewLayout,
     pub dock: crate::dock::Dock,
     pub feedback: crate::feedback::Feedback,
-    pub task_open: bool,
-    pub task_edit: Option<crate::task_panel::TaskEdit>,
+    pub notes_open: bool,
+    pub notes_edit: Option<crate::review_notes::NotesEdit>,
     /// Removed from the sidebar. The slot stays so pending jobs keep their index.
     pub closed: bool,
+    /// Visible rows of the Folder view.
+    pub tree: Vec<store_code_core::tree::Row>,
+    /// Folders the user opened or closed, flipping their default.
+    pub toggled: HashSet<String>,
+    /// Git-ignored entries shown greyed out, folders with a trailing slash.
+    pub ignored: Vec<String>,
+    /// Ignored folders whose children are already listed.
+    pub loaded: HashSet<String>,
 }
 
 impl Project {
@@ -76,9 +85,13 @@ impl Project {
             layout: ReviewLayout::default(),
             dock: Default::default(),
             feedback: Default::default(),
-            task_open: false,
-            task_edit: None,
+            notes_open: false,
+            notes_edit: None,
             closed: false,
+            tree: Vec::new(),
+            toggled: HashSet::new(),
+            ignored: Vec::new(),
+            loaded: HashSet::new(),
         }
     }
 
@@ -135,6 +148,7 @@ impl Project {
             }
         }
         self.changes = changes;
+        self.rebuild_tree();
         self.layout = ReviewLayout::new(&self.changes, self.since);
         let restore = |row| {
             crate::anchor::restore_row(
@@ -254,7 +268,9 @@ impl Project {
     pub fn file_index(&self) -> Option<usize> {
         let path = self.selected.as_ref()?;
         if self.all_files {
-            self.changes.files().iter().position(|f| &f.path == path)
+            self.tree.iter().position(|row| {
+                matches!(&row.entry, store_code_core::tree::Entry::File { path: p, .. } if p == path)
+            })
         } else if self.focused {
             self.pick_position()
         } else {
@@ -344,6 +360,30 @@ impl Project {
             Some(path.to_owned())
         };
         self.rebuild();
+    }
+
+    /// Lay out the Folder view from changed and unchanged files.
+    pub fn rebuild_tree(&mut self) {
+        let changes = &self.changes;
+        let paths = changes
+            .files()
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(changes.unchanged.iter().map(String::as_str));
+        self.tree = store_code_core::tree::rows(
+            paths,
+            |path| changes.has_change(path),
+            &self.toggled,
+            &self.ignored,
+        );
+    }
+
+    /// Open or close a folder in the Folder view.
+    pub fn toggle_folder(&mut self, path: &str) {
+        if !self.toggled.remove(path) {
+            self.toggled.insert(path.to_owned());
+        }
+        self.rebuild_tree();
     }
 
     pub fn rebuild(&mut self) {

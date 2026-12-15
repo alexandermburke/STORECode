@@ -1,14 +1,16 @@
-//! A compact task summary above the diff. Drafts stay with their project.
+//! Review notes above the diff: the goal, the walkthrough and check results.
+//! The project has one goal. A running team owns it, so it is read-only then.
 use super::*;
 use crate::controls::{glyph, icon_button};
 use crate::view::button;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use store_code_git::evidence::{self, Check};
 
-pub struct TaskEdit {
-    goal: Entity<InputState>,
+pub struct NotesEdit {
+    /// `None` while a team owns the goal.
+    goal: Option<Entity<TextareaState>>,
     walkthrough: Entity<TextareaState>,
     original: (String, String),
     saving: bool,
@@ -41,25 +43,39 @@ fn badge(checks: &[Check], unavailable: bool) -> (String, u32) {
 }
 
 impl Workspace {
-    fn edit_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The project's one goal. Review records belong to a base commit, so a
+    /// running team keeps its goal in view after an agent commits.
+    pub fn goal(&self) -> &str {
+        let p = self.current();
+        let saved = p.changes.evidence.goal.trim();
+        if saved.is_empty() {
+            p.dock.team_goal().unwrap_or_default()
+        } else {
+            saved
+        }
+    }
+
+    fn edit_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = &mut self.projects[self.active];
-        if p.changes.base.is_empty() || p.task_edit.is_some() || p.changes.evidence_error.is_some()
+        if p.changes.base.is_empty() || p.notes_edit.is_some() || p.changes.evidence_error.is_some()
         {
             return;
         }
         let data = &p.changes.evidence;
-        let goal = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("What should this change accomplish?")
-                .default_value(data.goal.clone())
+        let goal = p.dock.team_goal().is_none().then(|| {
+            cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder("What should this change accomplish?")
+                    .default_value(data.goal.clone())
+            })
         });
         let walkthrough = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("What changed, why, and what still needs review?")
                 .default_value(data.walkthrough.clone())
         });
-        window.focus(&goal.focus_handle(cx), cx);
-        p.task_edit = Some(TaskEdit {
+        window.focus(&goal.as_ref().unwrap_or(&walkthrough).focus_handle(cx), cx);
+        p.notes_edit = Some(NotesEdit {
             goal,
             walkthrough,
             original: (data.goal.clone(), data.walkthrough.clone()),
@@ -69,10 +85,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn save_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
+        let current_goal = self.goal().to_owned();
         let p = &mut self.projects[index];
-        let Some(edit) = &mut p.task_edit else { return };
+        let Some(edit) = &mut p.notes_edit else {
+            return;
+        };
         if edit.saving {
             return;
         }
@@ -81,13 +100,16 @@ impl Workspace {
             || data.goal != edit.original.0
             || data.walkthrough != edit.original.1
         {
-            edit.error = Some("Task details changed elsewhere. Copy your draft, cancel and reopen to see the latest version.".into());
+            edit.error = Some("Review notes changed elsewhere. Copy your draft, cancel and reopen to see the latest version.".into());
             cx.notify();
             return;
         }
         let root = p.path.clone();
         let base = p.changes.base.clone();
-        let goal = edit.goal.read(cx).value().to_string();
+        let goal = edit
+            .goal
+            .as_ref()
+            .map_or(current_goal, |goal| goal.read(cx).value().to_string());
         let walkthrough = edit.walkthrough.read(cx).value().to_string();
         edit.saving = true;
         edit.error = None;
@@ -103,13 +125,13 @@ impl Workspace {
                 let project = &mut this.projects[index];
                 match result {
                     Ok(()) => {
-                        project.task_edit = None;
+                        project.notes_edit = None;
                         project.pending.store(true, Ordering::Release);
                     }
                     Err(error) => {
-                        if let Some(edit) = &mut project.task_edit {
+                        if let Some(edit) = &mut project.notes_edit {
                             edit.saving = false;
-                            edit.error = Some(format!("Could not save task. {error:#}"));
+                            edit.error = Some(format!("Could not save review notes. {error:#}"));
                         }
                     }
                 }
@@ -119,9 +141,10 @@ impl Workspace {
         .detach();
     }
 
-    pub fn task_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn review_notes(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.current();
         let data = &p.changes.evidence;
+        let goal = self.goal();
         let author = p
             .selected
             .as_ref()
@@ -129,13 +152,13 @@ impl Workspace {
             .and_then(|name| data.authors.get(name));
         // Nothing to show until a goal, walkthrough or check exists. Starting a
         // team or an agent's `review goal` command fills it in.
-        let empty = data.goal.trim().is_empty()
+        let empty = goal.is_empty()
             && data.walkthrough.trim().is_empty()
             && data.checks.is_empty()
             && p.changes.evidence_error.is_none()
             && author.is_none()
-            && !p.task_open
-            && p.task_edit.is_none();
+            && !p.notes_open
+            && p.notes_edit.is_none();
         if empty {
             return div().into_any_element();
         }
@@ -143,7 +166,7 @@ impl Workspace {
             &data.checks,
             p.error.is_some() || p.changes.evidence_error.is_some(),
         );
-        let header = crate::motion::hover("task-summary")
+        let header = crate::motion::hover("notes-summary")
             .radius(px(0.))
             .flex()
             .items_center()
@@ -151,23 +174,26 @@ impl Workspace {
             .px_3()
             .h(px(32.))
             .cursor_pointer()
-            .child(glyph(if p.task_open {
+            .child(glyph(if p.notes_open {
                 IconName::ChevronDown
             } else {
                 IconName::ChevronRight
             }))
             .child(
-                div().flex_1().min_w_0().truncate().child(
-                    if p.task_open {
-                        "Task details"
-                    } else {
-                        data.goal
-                            .lines()
-                            .find(|s| !s.trim().is_empty())
-                            .unwrap_or("Review goal")
-                    }
-                    .to_owned(),
-                ),
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Review notes"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .when(!p.notes_open, |d| {
+                        d.child(goal.lines().next().unwrap_or_default().to_owned())
+                    }),
             )
             .when_some(author, |d, text| {
                 d.child(
@@ -190,10 +216,11 @@ impl Workspace {
                     .child(status),
             )
             .on_click(cx.listener(|this, _, window, cx| {
+                let no_goal = this.goal().is_empty();
                 let p = &mut this.projects[this.active];
-                p.task_open = !p.task_open;
-                if p.task_open && p.changes.evidence.goal.is_empty() && p.task_edit.is_none() {
-                    this.edit_task(window, cx);
+                p.notes_open = !p.notes_open;
+                if p.notes_open && no_goal && p.notes_edit.is_none() {
+                    this.edit_notes(window, cx);
                 } else {
                     window.focus(&this.focus, cx);
                 }
@@ -206,11 +233,11 @@ impl Workspace {
             .border_color(rgb(theme::BORDER))
             .bg(rgb(theme::EDITOR))
             .child(header);
-        if !p.task_open {
+        if !p.notes_open {
             return panel.into_any_element();
         }
         let mut details = div()
-            .id(("task-details", self.active))
+            .id(("notes-details", self.active))
             .px_3()
             .pb_2()
             .max_h(px(232.))
@@ -219,13 +246,27 @@ impl Workspace {
             details = details.child(
                 div()
                     .text_color(rgb(theme::DANGER))
-                    .child(format!("Task details unavailable. {error}")),
+                    .child(format!("Review notes unavailable. {error}")),
             );
         }
-        if let Some(edit) = &p.task_edit {
+        if let Some(edit) = &p.notes_edit {
             details = details
                 .child(div().text_xs().py_1().child("Goal"))
-                .child(Input::new(&edit.goal).disabled(edit.saving))
+                .child(match &edit.goal {
+                    Some(input) => Textarea::new(input)
+                        .h(px(62.))
+                        .disabled(edit.saving)
+                        .into_any_element(),
+                    None => div()
+                        .child(goal.to_owned())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("Set by the running team. End or detach it to edit."),
+                        )
+                        .into_any_element(),
+                })
                 .child(div().text_xs().py_1().child("Walkthrough"))
                 .child(
                     Textarea::new(&edit.walkthrough)
@@ -243,13 +284,13 @@ impl Workspace {
                         .flex()
                         .gap_2()
                         .py_1()
-                        .child(button("Save task", true).on_click(
-                            cx.listener(|this, _, window, cx| this.save_task(window, cx)),
+                        .child(button("Save notes", true).on_click(
+                            cx.listener(|this, _, window, cx| this.save_notes(window, cx)),
                         ))
                         .child(
-                            icon_button("cancel-task", IconName::Close, "Cancel task changes")
+                            icon_button("cancel-notes", IconName::Close, "Cancel changes")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.projects[this.active].task_edit = None;
+                                    this.projects[this.active].notes_edit = None;
                                     window.focus(&this.focus, cx);
                                     cx.notify();
                                 })),
@@ -263,9 +304,13 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().child(data.goal.clone()))
-                        .child(button("Edit task", false).on_click(
-                            cx.listener(|this, _, window, cx| this.edit_task(window, cx)),
+                        .child(div().flex_1().child(if goal.is_empty() {
+                            "No goal yet.".to_owned()
+                        } else {
+                            goal.to_owned()
+                        }))
+                        .child(button("Edit notes", false).on_click(
+                            cx.listener(|this, _, window, cx| this.edit_notes(window, cx)),
                         )),
                 )
                 .child(
@@ -315,7 +360,7 @@ impl Workspace {
         }
         panel = panel.child(
             crate::motion::enter(
-                ElementId::Name(format!("task-details-{}", self.active).into()),
+                ElementId::Name(format!("notes-details-{}", self.active).into()),
                 details,
             )
             .fit(),

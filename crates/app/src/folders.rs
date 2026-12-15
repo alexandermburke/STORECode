@@ -218,6 +218,65 @@ impl Workspace {
         cx.notify();
     }
 
+    /// List Git-ignored entries for the Folder view, off the UI thread.
+    pub fn load_ignored(&mut self, index: usize, cx: &mut Context<Self>) {
+        let root = self.projects[index].path.clone();
+        let job = cx.background_spawn(async move { Repo::discover(root)?.ignored_entries() });
+        cx.spawn(async move |this, cx| {
+            let Ok(entries) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let p = &mut this.projects[index];
+                p.ignored = entries;
+                p.loaded.clear();
+                p.rebuild_tree();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open or close a Folder view folder. Opening an ignored folder lists
+    /// its children from disk the first time.
+    pub fn open_folder(
+        &mut self,
+        index: usize,
+        path: String,
+        ignored: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &mut self.projects[index];
+        p.toggle_folder(&path);
+        cx.notify();
+        if !ignored || p.loaded.contains(&path) {
+            return;
+        }
+        p.loaded.insert(path.clone());
+        let root = p.path.clone();
+        let folder = path.clone();
+        let job = cx.background_spawn(async move { Repo::discover(root)?.list_folder(&folder) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let p = &mut this.projects[index];
+                match result {
+                    Ok(children) => {
+                        p.ignored.extend(children);
+                        p.ignored.sort_unstable();
+                        p.ignored.dedup();
+                    }
+                    Err(_) => {
+                        p.loaded.remove(&path);
+                    }
+                }
+                p.rebuild_tree();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn show_source(&mut self, name: String, cx: &mut Context<Self>) {
         let index = self.active;
         let project = &mut self.projects[index];

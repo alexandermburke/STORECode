@@ -52,8 +52,8 @@ pre-existing edits, staged and unstaged changes, and nonignored untracked files.
   change and `Shift+F7` for the previous one.
 - **Since review** hides reviewed versions and compares later edits with the
   version you marked. **All changes** compares against the pinned commit.
-- **Review queue** lists priorities in Focus and files in Continuous. **All files** also lists
-  reviewed files and unchanged tracked files. Select an unchanged file to
+- **Review queue** lists priorities in Focus and files in Continuous. **Folder** shows
+  every tracked file in collapsible folders, like the VS Code explorer. Select an unchanged file to
   preview its current text.
 - File labels describe changes from the base. A **Modified** file stays
   **Modified** when you click **Mark file reviewed**. The symbol tracks review
@@ -61,7 +61,7 @@ pre-existing edits, staged and unstaged changes, and nonignored untracked files.
   A reviewed edit that gets reverted stays visible as **Back to base** until
   you mark it reviewed again.
 
-Use **Task** to edit the goal and walkthrough and inspect [check results and
+Use **Review notes** to edit the goal and walkthrough and inspect [check results and
 recorded edit events](docs/EVIDENCE.md). In Focus, choose **Context** or
 **Source** to read surrounding code. Use **+** on working-copy lines to
 collect feedback, then send the batch to a specific terminal.
