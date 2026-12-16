@@ -1,6 +1,6 @@
-//! A single authenticated TLS session, enabled only from the Mac menu.
+//! One phone, one live TLS socket at a time. Only the Mac menu can start pairing.
 //! Framing: a big-endian u32 length followed by that many bytes of JSON.
-use super::{Call, Request};
+use super::{Action, Call, Request};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection, StreamOwned};
@@ -28,7 +28,7 @@ struct Control {
 
 pub struct Host {
     control: Arc<Control>,
-    pub connected: Arc<AtomicBool>,
+    pub paired: Arc<AtomicBool>,
 }
 
 impl Drop for Host {
@@ -74,25 +74,25 @@ pub fn start(ip: Ipv4Addr, calls: async_channel::Sender<Call>) -> Result<(Host, 
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![cert.cert.der().clone()], key.into())?;
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Couldn't generate a pairing key"))?;
-    let token = URL_SAFE_NO_PAD.encode(random);
+    let token = secret()?;
+    let resume = secret()?;
     let code = format!(
         "store1 {ip} {} {fingerprint} {token}",
         listener.local_addr()?.port()
     );
     let control = Arc::new(Control::default());
-    let connected = Arc::new(AtomicBool::new(false));
+    let paired = Arc::new(AtomicBool::new(false));
     let host = Host {
         control: control.clone(),
-        connected: connected.clone(),
+        paired: paired.clone(),
     };
     std::thread::Builder::new()
         .name("iphone-link".into())
         .spawn(move || {
             let deadline = Instant::now() + PAIR_WINDOW;
             let config = Arc::new(config);
-            while !control.stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+            let mut credential = Credential::Pair { token, deadline };
+            while !control.stopped.load(Ordering::Acquire) && !credential.expired() {
                 let socket = match listener.accept() {
                     Ok((socket, _)) => socket,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -109,15 +109,19 @@ pub fn start(ip: Ipv4Addr, calls: async_channel::Sender<Call>) -> Result<(Host, 
                 };
                 *control.socket.lock().unwrap() = Some(clone);
                 let mut stream = StreamOwned::new(conn, socket);
-                if authenticate(&mut stream, &token).is_err() || Instant::now() >= deadline {
-                    control.socket.lock().unwrap().take();
-                    continue;
+                if let Ok(resumable) = authenticate(&mut stream, &credential, &resume) {
+                    paired.store(true, Ordering::Release);
+                    // Consume the copied code permanently. Only the credential delivered
+                    // over the pinned TLS stream can open another connection.
+                    if matches!(credential, Credential::Pair { .. }) {
+                        credential = Credential::Resume(resume.clone());
+                    }
+                    let result = serve(&mut stream, &control, &calls);
+                    if !resumable || result.is_ok() {
+                        break;
+                    }
                 }
-                // Only the first authenticated device gets a session.
-                drop(listener);
-                connected.store(true, Ordering::Release);
-                let _ = serve(&mut stream, &control, &calls);
-                break;
+                control.socket.lock().unwrap().take();
             }
         })?;
     Ok((host, code))
@@ -125,7 +129,35 @@ pub fn start(ip: Ipv4Addr, calls: async_channel::Sender<Call>) -> Result<(Host, 
 
 type Stream = StreamOwned<ServerConnection, TcpStream>;
 
-fn authenticate(stream: &mut Stream, token: &str) -> Result<()> {
+fn secret() -> Result<String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Couldn't generate a pairing key"))?;
+    Ok(URL_SAFE_NO_PAD.encode(random))
+}
+
+enum Credential {
+    Pair { token: String, deadline: Instant },
+    Resume(String),
+}
+
+impl Credential {
+    fn expired(&self) -> bool {
+        matches!(self,Self::Pair { deadline, .. } if Instant::now() >= *deadline)
+    }
+
+    fn accepts(&self, hello: &Value) -> bool {
+        let (field, secret) = match self {
+            Self::Pair { token, .. } => ("pair", token),
+            Self::Resume(token) => ("resume", token),
+        };
+        !self.expired()
+            && hello[field].as_str().is_some_and(|candidate| {
+                Sha256::digest(candidate.as_bytes()) == Sha256::digest(secret.as_bytes())
+            })
+    }
+}
+
+fn authenticate(stream: &mut Stream, credential: &Credential, resume: &str) -> Result<bool> {
     // Darwin passes O_NONBLOCK from the listener to accepted sockets.
     stream.sock.set_nonblocking(false)?;
     stream.sock.set_nodelay(true)?;
@@ -134,24 +166,35 @@ fn authenticate(stream: &mut Stream, token: &str) -> Result<()> {
         .sock
         .set_write_timeout(Some(Duration::from_secs(10)))?;
     let hello: Value = serde_json::from_slice(&read_frame(stream, 256)?)?;
-    ensure!(
-        hello["pair"].as_str() == Some(token),
-        "Invalid pairing code"
-    );
-    Ok(())
+    if !credential.accepts(&hello) {
+        write_frame(stream, &json!({"ok":false}))?;
+        anyhow::bail!("Invalid or expired pairing");
+    }
+    let initial = matches!(credential, Credential::Pair { .. });
+    let resumable = !initial || hello["canResume"] == true;
+    if initial && resumable {
+        write_frame(stream, &json!({"ok":true,"resume":resume}))?;
+    } else {
+        write_frame(stream, &json!({"ok":true}))?;
+    }
+    Ok(resumable)
 }
 
+// A clean return means explicit revocation. EOF, idle timeout, or a network
+// failure only end this socket. Foreground phones send snapshots every 1.5s.
 fn serve(
     stream: &mut Stream,
     control: &Control,
     calls: &async_channel::Sender<Call>,
 ) -> Result<()> {
-    stream
-        .sock
-        .set_read_timeout(Some(Duration::from_secs(120)))?;
-    write_frame(stream, &json!({"ok": true}))?;
+    // Bound the wait for a half-open socket when Wi-Fi disappears during sleep.
+    stream.sock.set_read_timeout(Some(Duration::from_secs(8)))?;
     while !control.stopped.load(Ordering::Acquire) {
         let request: Request = serde_json::from_slice(&read_frame(stream, REQUEST_LIMIT)?)?;
+        if matches!(request.action, Action::Unpair) {
+            let _ = write_frame(stream, &json!({"ok":true}));
+            return Ok(());
+        }
         let (reply, rx) = mpsc::sync_channel(1);
         calls
             .try_send(Call { request, reply })

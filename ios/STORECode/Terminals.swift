@@ -151,6 +151,7 @@ struct AgentsView: View {
         }
       }
     }
+    .lotusBackground()
     .navigationTitle("Agents")
     .confirmationDialog(
       "Start \(1+codex+claude) agent sessions on the Mac?", isPresented: $starting

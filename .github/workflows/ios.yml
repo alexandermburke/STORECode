@@ -18,7 +18,7 @@ jobs:
         run: |
           xcodebuild -project ios/STORECode.xcodeproj -scheme STORECode \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath target/ios CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath target/ios CODE_SIGN_IDENTITY=- build
       - name: Boot and launch on an iPhone simulator
         run: |
           device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')

@@ -40,6 +40,7 @@ enum Action {
         known: Option<u64>,
     },
     Select,
+    Unpair,
     Diff {
         path: String,
         since: bool,
@@ -93,7 +94,7 @@ impl Workspace {
 
     pub fn pair_phone(&mut self, _: &PairPhone, window: &mut Window, cx: &mut Context<Self>) {
         let confirm = window.prompt(PromptLevel::Warning, "Allow iPhone control?",
-            Some("The paired phone can read and edit open projects and run commands as you. Pair only on a trusted network. Copy the single-use code to your iPhone within 3 minutes. A new code disconnects the previous phone."),
+            Some("The paired phone can read and edit open projects and run commands as you. Pair only on a trusted network. Copy the single-use code to your iPhone within 3 minutes. This phone can reconnect until you stop control, quit STORE Code or pair a new phone."),
             &["Cancel", "Enable and copy code"],cx);
         cx.spawn_in(window, async move |this, cx| {
             if confirm.await != Ok(1) {
@@ -105,7 +106,7 @@ impl Workspace {
                 .await;
             let Ok(Some(session)) = this.update_in(cx, |this, window, cx| match result {
                 Ok((host, code)) => {
-                    let session = host.connected.clone();
+                    let session = host.paired.clone();
                     this.phone = Some(host);
                     cx.write_to_clipboard(ClipboardItem::new_string(code));
                     cx.notify();
@@ -130,7 +131,7 @@ impl Workspace {
                     if !this
                         .phone
                         .as_ref()
-                        .is_some_and(|h| Arc::ptr_eq(&h.connected, &session))
+                        .is_some_and(|h| Arc::ptr_eq(&h.paired, &session))
                     {
                         return false;
                     }
@@ -150,7 +151,7 @@ impl Workspace {
                 if this
                     .phone
                     .as_ref()
-                    .is_some_and(|h| Arc::ptr_eq(&h.connected, &session))
+                    .is_some_and(|h| Arc::ptr_eq(&h.paired, &session))
                 {
                     this.phone = None;
                     cx.notify();
@@ -293,7 +294,7 @@ impl Workspace {
                 current.dock.phone_input(&name, text, key, cx)?
             }
             Action::Close { name } => self.phone_close(&name, window, cx)?,
-            Action::Snapshot { .. } | Action::Select => unreachable!(),
+            Action::Snapshot { .. } | Action::Select | Action::Unpair => unreachable!(),
         }
         cx.notify();
         Ok(ready(Value::Null))
@@ -406,6 +407,7 @@ mod tests {
                     "5",
                     "STORECode/PhoneLink.swift",
                     "STORECode/Protocol.swift",
+                    "STORECode/Session.swift",
                     "Tests/LinkSmoke.swift",
                     "-o"
                 ])
@@ -430,11 +432,21 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let first = receive()?;
-        assert!(matches!(first.request.action, Action::Snapshot { .. }));
-        let empty = review(&Changeset::default());
-        first.reply.send(Ok(ready(json!({"projects":[{"id":1,"name":"Test","branch":"main","pending":0}],
-            "revision":1,"active":1,"base":"test","loading":false,"dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},"review":empty})))).ok().context("Client quit")?;
+        let respond = |revision: u64| -> Result<()> {
+            let call = receive()?;
+            ensure!(
+                matches!(call.request.action, Action::Snapshot { .. }),
+                "Unexpected command after reconnect"
+            );
+            let data = json!({
+                "projects":[{"id":1,"name":"Test","branch":"main","pending":0}],
+                "revision":revision,"active":1,"base":"test","loading":false,
+                "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
+                "review":review(&Changeset::default())
+            });
+            call.reply.send(Ok(ready(data))).ok().context("Client quit")
+        };
+        respond(1)?;
         let next = receive()?;
         assert_eq!(next.request.project, Some(1));
         assert!(matches!(next.request.action, Action::Diff{path,since:true} if path=="test.rs"));
@@ -444,6 +456,17 @@ mod tests {
             )))
             .ok()
             .context("Client quit")?;
+        for revision in 2..=4 {
+            respond(revision)?;
+        }
+        // Simulate losing Wi-Fi during a foreground poll without revoking access.
+        let lost = receive()?;
+        ensure!(
+            matches!(lost.request.action, Action::Snapshot { .. }),
+            "Unexpected write"
+        );
+        drop(lost);
+        respond(5)?;
         ensure!(client.wait()?.success(), "Swift client failed");
         for _ in 0..30 {
             if rx.is_closed() {

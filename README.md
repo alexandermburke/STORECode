@@ -129,11 +129,22 @@ Git, review storage, terminal processes and agent CLIs.
 
 **Treat the code like a password.** Its first successful use grants full
 terminal control with your Mac account's privileges. Keep it private. The
-link uses TLS 1.3 and pins a new Mac certificate with every code. The Mac
-listens on one private IPv4 network interface during pairing and closes the
-listener when a device connects. **Stop iPhone Control**, quitting the Mac app,
-or losing the connection ends access. Pair again to reconnect. The local
+phone verifies the Mac certificate from the code on every TLS 1.3 connection.
+The Mac replaces the single-use code with a separate reconnect key. Only
+that phone can reconnect, using its device-only Keychain entry. The local
 agent relay stays on loopback.
+
+After sleep, app switching or a temporary Wi-Fi interruption, the phone
+reconnects to the same running Mac app and refreshes the workspace. The Mac
+keeps listening on its private network address. Terminal commands, edits
+and agent messages are never sent again automatically. Check their result
+on the Mac if a connection drops while sending.
+
+**Stop iPhone Control** on the Mac, pairing another phone or quitting the Mac
+app revokes access. Choose **Forget Mac** on a disconnected phone to return
+to pairing. If the Mac's network address changes, start a new pairing.
+The splash runs once on launch. The ASCII lotus on the pairing, Projects
+and Agents screens stays still with Reduce Motion enabled.
 
 The phone follows the Mac's active project. Switch between open projects,
 review focused steps or full file diffs, send line comments, mark versions,
@@ -143,7 +154,7 @@ a disk version check. A stale file requires reload. Terminal views show the
 current grid with text and control keys. The Mac retains scrollback, complex
 terminal interactions, full syntax highlighting and project folder selection.
 
-The **iPhone simulator** GitHub workflow builds and launches an unsigned
+The **iPhone simulator** GitHub workflow builds and launches a locally signed
 simulator app and uploads it with a launch screenshot. Physical devices use
 the local signing steps above. The checked-in Xcode project can be regenerated
 with XcodeGen 2.46 using `xcodegen generate --spec ios/project.yml`.

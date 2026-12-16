@@ -4,6 +4,15 @@ import UniformTypeIdentifiers
 @main
 struct StoreCodeApp: App {
   @StateObject private var session = Session()
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @State private var intro = true
+  @State private var forget = false
+
+  private func reveal() {
+    withAnimation(reduced ? nil : .easeOut(duration: 0.28)) { intro = false }
+  }
+
   var body: some Scene {
     WindowGroup {
       Group {
@@ -12,6 +21,38 @@ struct StoreCodeApp: App {
         } else {
           Welcome()
         }
+      }
+      .disabled(session.reconnecting || intro)
+      .accessibilityHidden(intro)
+      .overlay {
+        if session.reconnecting {
+          ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 16) {
+              ProgressView()
+              Text("Reconnecting to Mac…").font(.headline)
+              Text("Keep STORE Code open on your Mac and both devices on the same Wi-Fi.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+              Button("Forget Mac", role: .destructive) { forget = true }
+            }.padding(24).frame(maxWidth: 320).background(
+              .regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+          }.confirmationDialog("Forget this Mac and return to pairing?", isPresented: $forget) {
+            Button("Forget Mac", role: .destructive) { session.disconnect() }
+          }
+        }
+      }
+      .overlay {
+        if intro {
+          LotusSplash().onTapGesture { reveal() }.transition(.opacity)
+            .task {
+              try? await Task.sleep(for: .milliseconds(reduced ? 450 : 1850))
+              if !Task.isCancelled { reveal() }
+            }
+        }
+      }
+      .onChange(of: phase, initial: true) { _, next in
+        if next == .active { session.setActive(true) }
+        if next == .background { session.setActive(false) }
       }
       .environmentObject(session)
       .preferredColorScheme(.dark)
@@ -40,12 +81,16 @@ struct Welcome: View {
       List {
         Section {
           VStack(spacing: 12) {
-            Image("Lotus").resizable().scaledToFit().frame(height: 76)
-            Text("STORE Code").font(.largeTitle.bold())
-            Text("Review changes and direct agents on your Mac.").foregroundStyle(.secondary)
+            LotusField()
+              .frame(maxWidth: 300).frame(height: 228)
+              .accessibilityHidden(true)
+            HStack(spacing: 7) {
+              Text("STORE").fontWeight(.semibold)
+              Text("Code").fontWeight(.light).foregroundStyle(.secondary)
+            }.font(.largeTitle)
           }
           .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-          .padding(.vertical, 24).listRowBackground(Color.clear)
+          .padding(.bottom, 8).listRowBackground(Color.clear)
         }
         Section {
           SecureField("Mac pairing code", text: $code).autocorrectionDisabled()
@@ -63,7 +108,7 @@ struct Welcome: View {
           Text("Pair on Wi-Fi")
         } footer: {
           Text(
-            "On your Mac, choose iPhone → Pair iPhone in STORE Code. Paste the single-use code here within three minutes. Both devices must be on the same private network."
+            "Choose iPhone → Pair iPhone on your Mac. Paste the code here within three minutes using Universal Clipboard. STORE Code reconnects automatically on the same Wi-Fi."
           )
         }
         Section("On this device") {
@@ -80,6 +125,8 @@ struct Welcome: View {
           }
         }
       }
+      .scrollContentBackground(.hidden)
+      .background(Color(white: 0.075))
       .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
         switch result {
         case .success(let url): file = url
@@ -130,11 +177,14 @@ struct WorkspaceView: View {
             Button("Disconnect", role: .destructive) { disconnect = true }
           }
         }
+        .lotusBackground()
         .navigationTitle("Projects")
         .confirmationDialog("Disconnect from the Mac?", isPresented: $disconnect) {
           Button("Disconnect", role: .destructive) { session.disconnect() }
         } message: {
-          Text("Running terminals stay open on the Mac. Reconnect with a new code.")
+          Text(
+            "Running terminals stay open. Disconnecting forgets this Mac and requires a new pairing code."
+          )
         }
       }.tabItem { Label("Projects", systemImage: "square.stack.3d.up") }.tag(0)
       NavigationStack { ReviewView(snapshot: snapshot) }

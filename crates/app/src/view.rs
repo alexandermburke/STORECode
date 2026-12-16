@@ -1182,8 +1182,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::stop_phone));
         #[cfg(target_os = "macos")]
         let footer = footer.when_some(self.phone.as_ref(), |d, phone| {
-            let status = if phone.connected.load(Ordering::Acquire) {
-                "iPhone connected"
+            let status = if phone.paired.load(Ordering::Acquire) {
+                "iPhone paired"
             } else {
                 "Pairing iPhone"
             };

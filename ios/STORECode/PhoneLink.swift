@@ -3,8 +3,8 @@ import Foundation
 import Network
 import Security
 
-/// Every connection pins a fresh certificate from the Mac. The token travels
-/// inside TLS, once, after the certificate check. Neither value goes to disk.
+/// Pin the certificate from the original Mac code on every TLS connection.
+/// Only the initial exchange sends the single-use code.
 @MainActor
 final class PhoneLink {
   private let connection: NWConnection
@@ -36,7 +36,20 @@ final class PhoneLink {
       host: NWEndpoint.Host(pair.host), port: NWEndpoint.Port(rawValue: pair.port)!, using: options)
   }
 
-  func connect(_ pair: Pairing) async throws {
+  private struct Hello: Encodable {
+    let pair: String?
+    let resume: String?
+    let canResume = true
+  }
+
+  private struct Welcome: Decodable {
+    let ok: Bool
+    let resume: String?
+  }
+
+  /// Only initial pairing can return a new credential.
+  @discardableResult
+  func connect(_ pair: Pairing, resuming: Bool = false) async throws -> Pairing? {
     let timeout = Task {
       try await Task.sleep(for: .seconds(15))
       finishConnecting(false)
@@ -54,10 +67,17 @@ final class PhoneLink {
       }
       connection.start(queue: queue)
     }
-    let data = try await exchange(JSONEncoder().encode(["pair": pair.token]))
-    guard try JSONDecoder().decode(Reply<Empty>.self, from: data).ok else {
-      throw LinkError("Pairing was declined.")
+    let hello = Hello(pair: resuming ? nil : pair.token, resume: resuming ? pair.token : nil)
+    let data = try await exchange(JSONEncoder().encode(hello))
+    let welcome = try JSONDecoder().decode(Welcome.self, from: data)
+    guard welcome.ok else {
+      throw LinkError("The code expired or was already used. Pair again on your Mac.")
     }
+    if resuming { return nil }
+    guard let token = welcome.resume, token.count == 43, token != pair.token else {
+      throw LinkError("Update STORE Code on your Mac to enable automatic reconnection.")
+    }
+    return Pairing(resuming: pair, token: token)
   }
 
   private func finishConnecting(_ ready: Bool) {
@@ -75,7 +95,11 @@ final class PhoneLink {
   }
 
   func close() {
+    guard !stopped else { return }
     stopped = true
+    readiness?.resume(throwing: CancellationError())
+    readiness = nil
+    connection.stateUpdateHandler = nil
     pending?.cancel()
     connection.cancel()
   }
@@ -122,7 +146,7 @@ final class PhoneLink {
     pending = work
     do { return try await work.value } catch {
       close()
-      throw LinkError("Connection lost. Check Wi-Fi and pair again from your Mac.")
+      throw LinkError("Connection interrupted. Check the Mac before repeating the last action.")
     }
   }
 

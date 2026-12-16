@@ -11,6 +11,13 @@ struct Pairing {
   let pin: String
   let token: String
 
+  init(resuming pair: Pairing, token: String) {
+    host = pair.host
+    port = pair.port
+    pin = pair.pin
+    self.token = token
+  }
+
   init(_ code: String, loopback: Bool = false) throws {
     let parts = code.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     let invalid = LinkError(
