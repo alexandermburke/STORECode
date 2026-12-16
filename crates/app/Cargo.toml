@@ -41,3 +41,5 @@ async-channel = "2"
 gethostname = "1"
 qrcode = { version = "0.14", default-features = false }
 png = "0.18"
+tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

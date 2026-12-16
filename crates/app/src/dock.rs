@@ -684,7 +684,7 @@ impl Workspace {
                 "screen":panel.phone_screen()})
         }).collect();
         let messages = &dock.snapshot.messages;
-        json!({"tabs":tabs,"goal":dock.team_goal(),"statuses":dock.snapshot.statuses,
+        json!({"imageInput":true,"tabs":tabs,"goal":dock.team_goal(),"statuses":dock.snapshot.statuses,
             "outlook":self.phone_outlook(),"team":self.phone_team_state(),
             "messages":&messages[messages.len().saturating_sub(80)..],"error":dock.error,"starting":dock.starting})
     }

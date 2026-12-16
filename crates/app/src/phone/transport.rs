@@ -178,6 +178,7 @@ fn start(
     std::thread::Builder::new()
         .name("iphone-link".into())
         .spawn(move || {
+            let mut attachments = Vec::new();
             let deadline = Instant::now() + PAIR_WINDOW;
             let config = Arc::new(config);
             let mut credential = if fresh {
@@ -215,7 +216,7 @@ fn start(
                     if matches!(credential, Credential::Pair { .. }) {
                         credential = Credential::Resume(identity.resume.clone());
                     }
-                    let result = serve(&mut stream, &control, &calls);
+                    let result = serve(&mut stream, &control, &calls, &mut attachments);
                     if let Ok(true) = result {
                         if let Some(store) = &store {
                             if let Err(e) = store.forget() {
@@ -317,15 +318,23 @@ fn serve(
     stream: &mut Stream,
     control: &Control,
     calls: &async_channel::Sender<Call>,
+    attachments: &mut Vec<tempfile::TempPath>,
 ) -> Result<bool> {
     // Bound the wait for a half-open socket when Wi-Fi disappears during sleep.
     stream.sock.set_read_timeout(Some(Duration::from_secs(8)))?;
     while !control.stopped.load(Ordering::Acquire) {
-        let request: Request = serde_json::from_slice(&read_frame(stream, REQUEST_LIMIT)?)?;
+        let mut request: Request = serde_json::from_slice(&read_frame(stream, REQUEST_LIMIT)?)?;
         if matches!(request.action, Action::Unpair) {
             let _ = write_frame(stream, &json!({"ok":true}));
             return Ok(true);
         }
+        let files = match super::attachments::prepare(&mut request, attachments.len()) {
+            Ok(files) => files,
+            Err(e) => {
+                write_frame(stream, &json!({"ok":false,"error":format!("{e:#}")}))?;
+                continue;
+            }
+        };
         let (reply, rx) = mpsc::sync_channel(1);
         calls
             .try_send(Call { request, reply })
@@ -333,7 +342,10 @@ fn serve(
         let work = rx.recv_timeout(Duration::from_secs(15))?;
         ensure!(!control.stopped.load(Ordering::Acquire), "Access revoked");
         let response = match work.and_then(|run| run()) {
-            Ok(data) => json!({"ok":true,"data":data}),
+            Ok(data) => {
+                attachments.extend(files);
+                json!({"ok":true,"data":data})
+            }
             Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
         };
         write_frame(stream, &response)?;

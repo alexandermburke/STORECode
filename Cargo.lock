@@ -6591,6 +6591,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gpui-kit",
  "if-addrs",
+ "image",
  "png",
  "qrcode",
  "raw-window-handle",

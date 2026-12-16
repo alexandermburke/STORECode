@@ -109,7 +109,9 @@ final class PhoneLink {
   }
 
   func request<T: Decodable>(_ command: Command, as: T.Type) async throws -> T? {
-    let response = try await exchange(JSONEncoder().encode(command))
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    let response = try await exchange(encoder.encode(command))
     let reply = try JSONDecoder().decode(Reply<T>.self, from: response)
     guard reply.ok else { throw LinkError(reply.error ?? "Request declined by the computer.") }
     return reply.data

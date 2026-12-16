@@ -1,5 +1,6 @@
 //! One paired phone controls the existing window. Keep all file I/O and JSON
 //! encoding on the transport thread. Only the UI thread may mutate GPUI entities.
+mod attachments;
 mod qr;
 mod transport;
 use super::*;
@@ -41,6 +42,8 @@ struct Call {
 
 #[derive(Deserialize)]
 pub struct Request {
+    #[serde(default)]
+    images: Vec<String>,
     project: Option<u64>,
     #[serde(flatten)]
     action: Action,
@@ -780,6 +783,33 @@ mod tests {
                 .context("Client quit")?;
             respond(&rx, 1, revision)?;
         }
+        let image = receive(&rx)?;
+        let Action::Terminal {
+            name,
+            text: Some(text),
+            key: None,
+        } = image.request.action
+        else {
+            bail!("Image paste must not press Enter");
+        };
+        ensure!(
+            image.request.project == Some(1) && name == "shell-1",
+            "Wrong image destination"
+        );
+        let path = text
+            .strip_prefix("inspect \"")
+            .and_then(|s| s.strip_suffix('"'))
+            .context("Missing image path")?;
+        ensure!(
+            image::open(path)?.width() == 8,
+            "Expected the uploaded image"
+        );
+        image
+            .reply
+            .send(Ok(ready(serde_json::Value::Null)))
+            .ok()
+            .context("Client quit")?;
+        respond(&rx, 1, 73)?;
         respond(&rx2, 2, 8)?;
         ensure!(client.wait()?.success(), "Swift client failed");
         for _ in 0..30 {

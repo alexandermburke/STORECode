@@ -129,6 +129,16 @@ enum LinkSmoke {
     let ended = await restored.send(
       Command(op: "team", project: 1, control: saving.id, intent: .confirm))
     precondition(ended && restored.state?.dock.team == nil)
+    let pixels = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+    guard
+      let jpeg = CIContext().jpegRepresentation(
+        of: pixels, colorSpace: CGColorSpaceCreateDeviceRGB())
+    else {
+      fatalError("Cannot encode test JPEG")
+    }
+    let pasted = await restored.send(
+      Command(op: "terminal", project: 1, name: "shell-1", text: "inspect", images: [jpeg]))
+    precondition(pasted && restored.state?.revision == 73)
     restored.forget(pair.id)
     precondition(store.item?.saved.count == 1 && restored.state == nil)
     restored.select(second.id)

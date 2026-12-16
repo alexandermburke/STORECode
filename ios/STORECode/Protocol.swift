@@ -84,6 +84,7 @@ struct Command: Encodable {
   var goal: String?
   var control: UInt64?
   var intent: TeamIntent?
+  var images: [Data]?
 }
 
 struct Reply<T: Decodable>: Decodable {
@@ -201,6 +202,7 @@ struct AgentOutlook: Decodable {
 }
 
 struct Dock: Decodable {
+  let imageInput: Bool?
   let outlook: AgentOutlook?
   let team: TeamControls?
   let tabs: [Terminal]

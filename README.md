@@ -160,6 +160,15 @@ relay is involved.
 - Pairings from earlier desktop versions used temporary certificates. Pair
   each updated desktop once to enable Resume across restarts.
 
+On iPhone, tap **+** beside terminal input, an agent reply or a team goal
+to attach up to three images from Photos, Files or the clipboard. The phone
+sends resized JPEGs over the paired connection. The desktop adds quoted
+temporary file paths to the prompt. The receiving tool needs access to
+those files and image support. Shells insert paths first. Press Enter to
+run the command. Use the keyboard button for special keys and the session
+menu for **Paste without Enter**. Desktop sharing retains up to 64 images
+across reconnects and releases the files when sharing stops.
+
 On iPhone, **Agents** shows the desktop’s progress, current work, goal and
 latest update. The progress bar appears when agents report plan steps.
 **End team** asks the team to save. Choose **Keep team** to resume work or

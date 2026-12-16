@@ -6,32 +6,51 @@ struct TerminalsView: View {
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
-      Section("New on \(snapshot.current?.name ?? "computer")") {
-        ForEach(["Shell", "Codex", "Claude"], id: \.self) { program in
-          Button {
-            Task {
-              await session.send(
-                Command(op: "launch", project: snapshot.active, programs: [program.lowercased()]))
-            }
-          } label: {
-            Label(program, systemImage: program == "Shell" ? "terminal" : "plus")
-          }
-        }
-      }.disabled(snapshot.dock.starting)
-      Section("Sessions") {
+      if snapshot.dock.tabs.isEmpty && !snapshot.dock.starting {
+        ContentUnavailableView(
+          "No open terminals", systemImage: "terminal",
+          description: Text("Tap + to start a shell, Codex or Claude on your computer.")
+        )
+        .listRowBackground(Color.clear)
+      }
+      Section(snapshot.current?.name ?? "Sessions") {
         if snapshot.dock.starting { ProgressView() }
         ForEach(snapshot.dock.tabs) { tab in
           NavigationLink {
             Console(project: snapshot.active, name: tab.name)
           } label: {
-            VStack(alignment: .leading) {
-              Text(tab.name).font(.headline)
-              Text(tab.exited ? "Exited" : tab.title).font(.caption).foregroundStyle(.secondary)
-            }
+            HStack(spacing: 12) {
+              Image(systemName: tab.program == "shell" ? "terminal" : "person.2")
+                .foregroundStyle(tab.exited ? Color.secondary : Color.accentColor)
+                .frame(width: 32, height: 32).background(
+                  .quaternary, in: RoundedRectangle(cornerRadius: 9))
+              VStack(alignment: .leading, spacing: 4) {
+                Text(tab.name).font(.headline)
+                Text(tab.exited ? "Exited" : tab.title).font(.caption)
+                  .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+              }
+            }.padding(.vertical, 4)
           }
         }
       }
-    }.navigationTitle("Terminal")
+    }
+    .navigationTitle("Terminal")
+    .toolbar {
+      Menu {
+        ForEach(["Shell", "Codex", "Claude"], id: \.self) { program in
+          Button(program, systemImage: program == "Shell" ? "terminal" : "person.2") {
+            let project = snapshot.active
+            Task {
+              await session.send(
+                Command(op: "launch", project: project, programs: [program.lowercased()]))
+            }
+          }
+        }
+      } label: {
+        Image(systemName: "plus")
+      }
+      .accessibilityLabel("New terminal").disabled(snapshot.dock.starting)
+    }
   }
 }
 
@@ -41,59 +60,96 @@ struct Console: View {
   @EnvironmentObject private var session: Session
   @Environment(\.dismiss) private var dismiss
   @State private var input = ""
+  @StateObject private var images = ImageDraft()
+  @State private var showKeys = false
   @State private var closing = false
   @State private var sending = false
   private var tab: Terminal? { session.state?.dock.tabs.first { $0.name == name } }
 
-  func send(_ key: String?, includeText: Bool = false) {
+  private var empty: Bool { input.isEmpty && images.items.isEmpty }
+  private var pasteOnly: Bool { tab?.program == "shell" && !images.items.isEmpty }
+
+  private func send(_ key: String?, includeText: Bool = false) {
+    guard !sending, !images.loading else { return }
     let text = input
+    let command = Command(
+      op: "terminal", project: project, name: name,
+      text: includeText ? text : nil, key: key, images: includeText ? images.payload : nil)
     sending = true
     Task {
-      let success = await session.send(
-        Command(
-          op: "terminal", project: project, name: name, text: includeText ? text : nil, key: key))
-      if success && includeText && input == text { input = "" }
+      let success = await session.send(command)
+      if success && includeText {
+        if input == text { input = "" }
+        images.clear()
+      }
       sending = false
     }
   }
 
   var body: some View {
-    VStack(spacing: 10) {
-      ScrollView([.horizontal, .vertical]) {
-        Text(verbatim: tab?.screen ?? "Terminal closed").textSelection(.enabled)
-          .font(.system(size: 12, design: .monospaced)).padding(10)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(Color(white: 0.09))
+    ScrollView([.horizontal, .vertical]) {
+      Text(verbatim: tab?.screen ?? "Terminal closed").textSelection(.enabled)
+        .font(.system(size: 13, design: .monospaced)).foregroundStyle(Color(white: 0.92)).padding(
+          12)
+    }
+    .defaultScrollAnchor(.topLeading)
+    .scrollDismissesKeyboard(.interactively)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .background(Color(white: 0.075))
+    .safeAreaInset(edge: .bottom, spacing: 0) {
       if tab?.exited == false {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack {
-            ForEach(
-              ["interrupt", "escape", "tab", "up", "down", "left", "right", "backspace"], id: \.self
-            ) { key in
-              Button(key == "interrupt" ? "Ctrl+C" : key.capitalized) { send(key) }
-            }
-          }.buttonStyle(.bordered).padding(.horizontal)
-        }.disabled(sending)
-        HStack {
-          TextField("Input for \(name)", text: $input, axis: .vertical)
-            .autocorrectionDisabled()
-            #if os(iOS)
-              .textInputAutocapitalization(.never)
-            #endif
-            .textFieldStyle(.roundedBorder).lineLimit(1...6)
-          Button("Paste") { send(nil, includeText: true) }.disabled(input.isEmpty)
-          Button {
-            send("enter", includeText: !input.isEmpty)
-          } label: {
-            Image(systemName: "return")
+        VStack(spacing: 6) {
+          if showKeys {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 6) {
+                ForEach(
+                  ["interrupt", "escape", "tab", "up", "down", "left", "right", "backspace"],
+                  id: \.self
+                ) { key in
+                  Button(key == "interrupt" ? "Ctrl+C" : key.capitalized) { send(key) }
+                    .buttonStyle(.bordered).font(.caption.monospaced())
+                }
+              }
+            }.disabled(sending)
           }
-          .buttonStyle(.borderedProminent).accessibilityLabel("Send and press Enter")
-        }.disabled(sending).padding(.horizontal).padding(.bottom, 8)
+          if pasteOnly {
+            Text("Tap to insert paths. Press Return separately to run.").font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          MessageInput(
+            text: $input, images: images, placeholder: "Input for \(name)",
+            supportsImages: session.state?.dock.imageInput == true,
+            sendLabel: pasteOnly ? "Insert image paths" : "Send and press Enter",
+            sending: sending, terminal: true,
+            icon: pasteOnly ? "doc.on.clipboard" : empty ? "return" : "arrow.up"
+          ) {
+            send(pasteOnly ? nil : "enter", includeText: !empty)
+          }
+        }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
       }
     }
-    .navigationTitle(name)
-    .toolbar { Button("Close", role: .destructive) { closing = true }.disabled(tab == nil) }
+    .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .toolbar {
+      Button {
+        showKeys.toggle()
+      } label: {
+        Image(systemName: showKeys ? "keyboard.chevron.compact.down" : "keyboard")
+      }.accessibilityLabel(showKeys ? "Hide terminal keys" : "Show terminal keys")
+      Menu {
+        Button("Paste without Enter", systemImage: "doc.on.clipboard") {
+          send(nil, includeText: true)
+        }
+        .disabled(empty || sending || images.loading)
+        Button("Interrupt (Ctrl+C)", systemImage: "stop.circle") { send("interrupt") }.disabled(
+          sending)
+        Divider()
+        Button("Close session", systemImage: "xmark.circle", role: .destructive) { closing = true }
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }
+      .accessibilityLabel("Session actions").disabled(tab == nil)
+    }
     .confirmationDialog("End this session on the computer?", isPresented: $closing) {
       Button("Close \(name)", role: .destructive) {
         Task {
@@ -111,6 +167,8 @@ struct AgentsView: View {
   @State private var codex = 1
   @State private var claude = 0
   @State private var goal = ""
+  @StateObject private var goalImages = ImageDraft()
+  @State private var launching = false
   @State private var starting = false
   var body: some View {
     List {
@@ -136,11 +194,20 @@ struct AgentsView: View {
           }
           Stepper("Codex workers · \(codex)", value: $codex, in: 0...(4 - claude))
           Stepper("Claude workers · \(claude)", value: $claude, in: 0...(4 - codex))
-          TextField("Team goal", text: $goal, axis: .vertical).lineLimit(2...6)
+          VStack {
+            ImagePreviews(draft: goalImages)
+            HStack(alignment: .top, spacing: 4) {
+              if snapshot.dock.imageInput == true {
+                ImagePickerButton(draft: goalImages).buttonStyle(.borderless)
+              }
+              TextField("Team goal", text: $goal, axis: .vertical).lineLimit(2...6).padding(
+                .vertical, 10)
+            }
+          }.disabled(launching)
           Button("Start team on computer") { starting = true }
             .disabled(
               goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || codex + claude == 0
-                || snapshot.dock.starting)
+                || snapshot.dock.starting || goalImages.loading || launching)
         }
       }
       Section("Orchestrate") {
@@ -171,9 +238,13 @@ struct AgentsView: View {
         let programs =
           [lead] + Array(repeating: "codex", count: codex)
           + Array(repeating: "claude", count: claude)
+        let command = Command(
+          op: "launch", project: snapshot.active, programs: programs, goal: goal,
+          images: goalImages.payload)
+        launching = true
         Task {
-          await session.send(
-            Command(op: "launch", project: snapshot.active, programs: programs, goal: goal))
+          if await session.send(command) { goalImages.clear() }
+          launching = false
         }
       }
     } message: {
@@ -187,6 +258,8 @@ struct AgentDetail: View {
   let name: String
   @EnvironmentObject private var session: Session
   @State private var bodyText = ""
+  @StateObject private var images = ImageDraft()
+  @State private var sending = false
   var body: some View {
     let dock = session.state?.dock
     List {
@@ -215,19 +288,6 @@ struct AgentDetail: View {
           }
         }
       }
-      Section("Message agent") {
-        TextField("Reply to \(name)", text: $bodyText, axis: .vertical)
-        Button("Send to inbox") {
-          let text = bodyText
-          Task {
-            if await session.send(Command(op: "message", project: project, name: name, body: text)),
-              bodyText == text
-            {
-              bodyText = ""
-            }
-          }
-        }.disabled(bodyText.isEmpty)
-      }
       Section("Recent messages") {
         ForEach(
           (dock?.messages ?? []).filter { $0.to == name || $0.from == name || $0.to == "all" }
@@ -239,7 +299,28 @@ struct AgentDetail: View {
           }
         }
       }
-    }.navigationTitle(name)
+    }
+    .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .scrollDismissesKeyboard(.interactively)
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      MessageInput(
+        text: $bodyText, images: images, placeholder: "Reply to \(name)",
+        supportsImages: dock?.imageInput == true, sendLabel: "Send to inbox", sending: sending
+      ) {
+        let text = bodyText
+        let command = Command(
+          op: "message", project: project, name: name, body: text, images: images.payload)
+        sending = true
+        Task {
+          if await session.send(command) {
+            if text == bodyText { bodyText = "" }
+            images.clear()
+          }
+          sending = false
+        }
+      }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
+    }
   }
 }
 

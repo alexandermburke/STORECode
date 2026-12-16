@@ -12,6 +12,7 @@
 		0B976931981E460A11DDEBA7 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A12E58565B11BA5E626CE1 /* Session.swift */; };
 		1574827A63A89A7F44F00B13 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBBCF651B72969714CC70804 /* Protocol.swift */; };
 		02BC112A3A2F9B13128C92C1 /* FolderTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BC112A3A2F9B13128C92D1 /* FolderTree.swift */; };
+		02BC112A3A2F9B13128C92C3 /* ImageInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BC112A3A2F9B13128C92D3 /* ImageInput.swift */; };
 		02BC112A3A2F9B13128C92C2 /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BC112A3A2F9B13128C92D2 /* FilesView.swift */; };
 		01BC112A3A2F9B13128C92CF /* PairScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BC112A3A2F9B13128C92DF /* PairScanner.swift */; };
 		2059B675F1478E48A02E9717 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13D3480613E2BE7150F75090 /* PhoneLink.swift */; };
@@ -26,6 +27,7 @@
 		5FEEA127569715B2B1DF36CD /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		32246C0969ECC3865A650DEC /* Lotus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lotus.swift; sourceTree = "<group>"; };
 		02BC112A3A2F9B13128C92D1 /* FolderTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderTree.swift; sourceTree = "<group>"; };
+		02BC112A3A2F9B13128C92D3 /* ImageInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageInput.swift; sourceTree = "<group>"; };
 		02BC112A3A2F9B13128C92D2 /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		01BC112A3A2F9B13128C92DF /* PairScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairScanner.swift; sourceTree = "<group>"; };
 		13D3480613E2BE7150F75090 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
@@ -45,6 +47,7 @@
 			children = (
 				777BE6480DEE2FCD4592503B /* Assets.xcassets */,
 				02BC112A3A2F9B13128C92D1 /* FolderTree.swift */,
+				02BC112A3A2F9B13128C92D3 /* ImageInput.swift */,
 				02BC112A3A2F9B13128C92D2 /* FilesView.swift */,
 				01BC112A3A2F9B13128C92DF /* PairScanner.swift */,
 				13D3480613E2BE7150F75090 /* PhoneLink.swift */,
@@ -148,6 +151,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				02BC112A3A2F9B13128C92C1 /* FolderTree.swift in Sources */,
+				02BC112A3A2F9B13128C92C3 /* ImageInput.swift in Sources */,
 				02BC112A3A2F9B13128C92C2 /* FilesView.swift in Sources */,
 				01BC112A3A2F9B13128C92CF /* PairScanner.swift in Sources */,
 				2059B675F1478E48A02E9717 /* PhoneLink.swift in Sources */,
@@ -224,7 +228,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -290,7 +294,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
