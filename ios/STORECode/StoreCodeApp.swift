@@ -283,7 +283,7 @@ struct WorkspaceView: View {
           )
         }
       }.tabItem { Label("Projects", systemImage: "square.stack.3d.up") }.tag(0)
-      NavigationStack { ReviewView(snapshot: snapshot) }
+      NavigationStack { ReviewView() }
         .id(snapshot.active).tabItem { Label("Review", systemImage: "arrow.left.arrow.right") }.tag(
           1)
       NavigationStack { FilesView(snapshot: snapshot) }

@@ -82,6 +82,7 @@ struct KeychainPairing: PairingStore {
 @MainActor
 final class Session: ObservableObject {
   @Published private(set) var state: Snapshot?
+  @Published private(set) var marking = false
   @Published private(set) var connecting = false
   @Published private(set) var reconnecting = false
   @Published var problem: String?
@@ -95,6 +96,8 @@ final class Session: ObservableObject {
   private var poll: Task<Void, Never>?
   private var active = false
   private var generation = 0
+  private var refreshSequence = 0
+  private var requireReview = false
 
   init(store: PairingStore = KeychainPairing()) { self.store = store }
 
@@ -240,14 +243,19 @@ final class Session: ObservableObject {
 
   private func refresh() async throws {
     guard let link else { throw CancellationError() }
-    let previous = state
-    let query = Command(op: "snapshot", project: previous?.active, known: previous?.revision)
+    refreshSequence &+= 1
+    let sequence = refreshSequence
+    let query = Command(
+      op: "snapshot", project: state?.active, known: requireReview ? nil : state?.revision)
     guard var next = try await link.request(query, as: Snapshot.self), self.link === link else {
       throw CancellationError()
     }
-    if next.active == previous?.active && next.revision == previous?.revision && next.review == nil
-    {
-      next.review = previous?.review
+    // A poll queued before a user action may still have the old queue.
+    guard sequence == refreshSequence else { return }
+    if next.active == state?.active && next.revision == state?.revision && next.review == nil {
+      next.review = state?.review
+    } else {
+      requireReview = false
     }
     state = next
   }
@@ -269,10 +277,34 @@ final class Session: ObservableObject {
       command.op == "select"
         ? state?.projects.contains(where: { $0.id == project }) == true : state?.active == project
     else { return false }
+    let isMark = command.op == "mark" || command.op == "markAll"
+    if isMark {
+      guard !marking, command.revision == state?.revision else { return false }
+      marking = true
+    }
+    defer { if isMark { marking = false } }
     do {
       _ = try await link.request(command, as: Empty.self)
       guard self.link === link else { return false }
-      try? await refresh()
+      if isMark {
+        refreshSequence &+= 1
+        if var confirmed = state, confirmed.active == project,
+          confirmed.revision == command.revision
+        {
+          confirmed.review?.acknowledge(command)
+          state = confirmed
+        }
+        // Ask for all steps, including those below the previous shortlist.
+        // A failed read can be retried on the next poll. Never retry a toggle.
+        requireReview = true
+        do { try await refresh() } catch {
+          if active && self.link === link {
+            problem = "The computer accepted the review. Refreshing the queue…"
+          }
+        }
+      } else {
+        try? await refresh()
+      }
       return true
     } catch {
       if active && self.link === link { problem = error.localizedDescription }

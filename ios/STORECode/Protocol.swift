@@ -107,14 +107,42 @@ struct Project: Decodable, Identifiable {
   let pending: Int
 }
 struct Review: Decodable {
-  let files: [Change]
-  let focus: [Focus]
+  private(set) var files: [Change]
+  private(set) var focus: [Focus]
   let unchanged: [String]
+
+  var pending: [Change] { files.filter { $0.queued && $0.status != "Reviewed" } }
+  var pendingFocus: [Focus] {
+    let paths = Set(pending.map(\.path))
+    return focus.filter { paths.contains($0.path) }
+  }
+
+  // A successful mark acknowledges the whole file, even when several focus
+  // steps refer to it. Reopening and new edits get their steps from the host.
+  mutating func acknowledge(_ command: Command) {
+    guard command.op == "mark" || command.op == "markAll" else { return }
+    var marked = Set<String>()
+    for index in files.indices where files[index].markable {
+      if command.op == "mark" {
+        guard files[index].path == command.path else { continue }
+      } else if !files[index].queued {
+        continue
+      }
+      let reopen = command.op == "mark" && files[index].status == "Reviewed"
+      files[index].status = reopen ? "Pending" : "Reviewed"
+      files[index].queued = reopen
+      if !reopen { marked.insert(files[index].path) }
+    }
+    focus.removeAll { marked.contains($0.path) }
+  }
 }
 struct Change: Decodable, Identifiable {
-  let path, status, priority, kind: String
+  let path: String
+  var status: String
+  let priority, kind: String
   let added, removed: Int
-  let markable, queued: Bool
+  let markable: Bool
+  var queued: Bool
   var id: String { path }
 }
 struct Focus: Decodable, Identifiable {

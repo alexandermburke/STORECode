@@ -91,6 +91,12 @@ enum LinkSmoke {
     try await waitFor { restored.state?.revision == 4 && !restored.reconnecting }
     // The host breaks this socket. A fresh snapshot must arrive automatically.
     try await waitFor { restored.state?.revision == 5 && !restored.reconnecting }
+    precondition(restored.state?.review?.pendingFocus.count == 2)
+    let marked = await restored.send(Command(op: "mark", project: 1, path: "test.rs", revision: 5))
+    precondition(marked && restored.state?.review?.pendingFocus.isEmpty == true)
+    precondition(restored.state?.review?.pending.isEmpty == true)
+    precondition(restored.state?.review?.files.first?.status == "Reviewed")
+    precondition(restored.problem != nil)
     restored.select(nil)
     precondition(restored.state == nil && store.item?.saved.count == 1)
     try await restored.pair(second)
@@ -103,6 +109,8 @@ enum LinkSmoke {
     restored.select(pair.id)
     try await waitFor { restored.state?.revision == 7 }
     precondition(restored.current?.name == "Work laptop")
+    precondition(restored.state?.review?.pending.first?.status == "Changed")
+    precondition(restored.state?.review?.pendingFocus.count == 2)
     restored.forget(pair.id)
     precondition(store.item?.saved.count == 1 && restored.state == nil)
     restored.select(second.id)

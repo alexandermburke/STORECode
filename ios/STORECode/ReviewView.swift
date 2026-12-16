@@ -1,12 +1,27 @@
 import SwiftUI
 
+private struct ReviewDestination: Hashable {
+  let project: UInt64
+  let path: String
+  let since: Bool
+  let block: Int?
+}
+
 struct ReviewView: View {
-  let snapshot: Snapshot
   @EnvironmentObject private var session: Session
   @State private var mode = 0
   @State private var markingAll = false
   @State private var confirmedRevision: UInt64 = 0
   var body: some View {
+    if let snapshot = session.state {
+      queue(snapshot)
+        .navigationDestination(for: ReviewDestination.self) { item in
+          DiffView(project: item.project, path: item.path, since: item.since, block: item.block)
+        }
+    }
+  }
+
+  private func queue(_ snapshot: Snapshot) -> some View {
     List {
       Picker("Scope", selection: $mode) {
         Text("Focus").tag(0)
@@ -19,10 +34,12 @@ struct ReviewView: View {
       } else if let review = snapshot.review {
         Section("\(snapshot.current?.branch ?? "") · \(snapshot.base.prefix(8))") {
           if mode == 0 {
-            ForEach(review.focus) { pick in
-              NavigationLink {
-                DiffView(project: snapshot.active, path: pick.path, since: true, block: pick.block)
-              } label: {
+            let steps = review.pendingFocus
+            ForEach(steps) { pick in
+              NavigationLink(
+                value: ReviewDestination(
+                  project: snapshot.active, path: pick.path, since: true, block: pick.block)
+              ) {
                 VStack(alignment: .leading, spacing: 6) {
                   FileLabel(path: pick.path)
                   Text(pick.label).font(.caption.bold()).foregroundStyle(Color.accentColor)
@@ -30,14 +47,20 @@ struct ReviewView: View {
                 }.padding(.vertical, 4)
               }
             }
-            if review.focus.isEmpty { Text("No focus steps. See All changes for the full review.") }
+            if steps.isEmpty {
+              Text(
+                review.pending.isEmpty
+                  ? "All caught up." : "No focus steps. See Pending for the remaining files."
+              ).foregroundStyle(.secondary)
+            }
           } else {
-            let files = review.files.filter { mode == 2 || $0.queued }
+            let files = mode == 2 ? review.files : review.pending
             if files.isEmpty { Text("All caught up.").foregroundStyle(.secondary) }
             ForEach(files) { file in
-              NavigationLink {
-                DiffView(project: snapshot.active, path: file.path, since: mode != 2, block: nil)
-              } label: {
+              NavigationLink(
+                value: ReviewDestination(
+                  project: snapshot.active, path: file.path, since: mode != 2, block: nil)
+              ) {
                 VStack(alignment: .leading, spacing: 6) {
                   FileLabel(path: file.path)
                   HStack {
@@ -61,7 +84,7 @@ struct ReviewView: View {
           confirmedRevision = snapshot.revision
           markingAll = true
         }.disabled(
-          snapshot.loading || snapshot.review?.files.contains(where: { $0.queued }) != true)
+          session.marking || snapshot.loading || snapshot.review?.pending.isEmpty != false)
       } label: {
         Image(systemName: "ellipsis.circle")
       }
@@ -203,7 +226,7 @@ struct DiffView: View {
               dismiss()
             }
           }
-        }.buttonStyle(.borderedProminent).disabled(stale || !comments.isEmpty)
+        }.buttonStyle(.borderedProminent).disabled(session.marking || stale || !comments.isEmpty)
       }
     }.padding()
   }

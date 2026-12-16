@@ -662,12 +662,22 @@ mod tests {
                 matches!(call.request.action, Action::Snapshot { .. }),
                 "Unexpected command after reconnect"
             );
-            let data = json!({
+            let mut data = json!({
                 "projects":[{"id":project,"name":"Test","branch":"main","pending":0}],
                 "revision":revision,"active":project,"base":"test","loading":false,
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default())
             });
+            if revision == 5 || revision == 7 {
+                let status = if revision == 5 { "Pending" } else { "Changed" };
+                data["review"] = json!({
+                    "files":[{"path":"test.rs","kind":"Modified","priority":"High","added":2,
+                        "removed":1,"status":status,"markable":true,"queued":true}],
+                    "focus":[{"path":"test.rs","label":"Logic","question":"First","block":0},
+                             {"path":"test.rs","label":"Logic","question":"Second","block":1}],
+                    "unchanged":[]
+                });
+            }
             call.reply.send(Ok(ready(data))).ok().context("Client quit")
         };
         respond(&rx, 1, 1)?;
@@ -691,6 +701,26 @@ mod tests {
         );
         drop(lost);
         respond(&rx, 1, 5)?;
+        let mark = receive(&rx)?;
+        ensure!(
+            matches!(mark.request.action, Action::Mark{path,revision:5} if path=="test.rs"),
+            "Missing mark"
+        );
+        mark.reply
+            .send(Ok(ready(serde_json::Value::Null)))
+            .ok()
+            .context("Client quit")?;
+        // The host committed the mark but cannot supply a fresh list yet.
+        let refresh = receive(&rx)?;
+        ensure!(
+            matches!(refresh.request.action, Action::Snapshot { known: None }),
+            "Expected a full refresh"
+        );
+        refresh
+            .reply
+            .send(Err(anyhow::anyhow!("Temporary read error")))
+            .ok()
+            .context("Client quit")?;
         respond(&rx2, 2, 6)?;
         respond(&rx, 1, 7)?;
         respond(&rx2, 2, 8)?;
