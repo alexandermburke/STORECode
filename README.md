@@ -18,7 +18,7 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 </div>
 
-![A team of four agents in Orchestrate. One has a question, one is ready for review and one has a failing test.](.github/images/orchestrate.png)
+![Starting a team of four agents, then watching their progress in Orchestrate until one has a question](.github/images/orchestrate.gif)
 
 STORE Code is a Windows code editor built around code review. Claude Code and
 Codex run in its terminals, their edits show up as diffs while they work, and it
@@ -36,7 +36,7 @@ reading agent changes. It also runs fine next to any of them.
 side by side. **Continuous** is the whole diff in one scroll. Use whichever
 suits the change.
 
-![A side by side diff of a pricing change with syntax colors and changed words highlighted](.github/images/focus.png)
+![Stepping through the highest priority changes, marking files reviewed and switching to Continuous](.github/images/focus.gif)
 
 ### Running several agents
 
@@ -45,7 +45,7 @@ mix. The **Orchestrate** page shows who is stuck, who is done and which checks
 failed. It also flags files that two agents are both editing. If an agent has a
 question, you can answer it there.
 
-![An agent asks how two discounts should combine and the reply is being typed](.github/images/question.png)
+![Answering an agent that asks how two discounts should combine, then the team finishing](.github/images/question.gif)
 
 ### Editing
 
@@ -53,7 +53,7 @@ You can fix things yourself without switching apps. Files save automatically. If
 an agent changes a file while you are typing in it, you choose which version to
 keep.
 
-![The editor with a saved comment and the auto save indicator](.github/images/editor.png)
+![Adding a line in the editor, then leaving a comment on the diff](.github/images/editor.gif)
 
 ### Markdown
 
@@ -61,7 +61,7 @@ keep.
 instead of source. Click **Edit** to change them. They stay out of the review
 queue, and **All changes** still shows their diffs.
 
-![A planning document with a table, a task list and a code sample](.github/images/markdown.png)
+![Reading AGENTS.md and a plan as formatted pages](.github/images/markdown.gif)
 
 ### Also included
 
@@ -71,7 +71,7 @@ queue, and **All changes** still shows their diffs.
 - Comments on changed lines that you send to an agent in one go.
 - Several projects open at once.
 
-The screenshots use a demo project with scripted agents.
+The recordings use a demo project with scripted agents.
 
 ## Performance
 
@@ -79,23 +79,25 @@ STORE Code is a native Rust app drawn on the GPU with GPUI, the UI framework the
 Zed team wrote. There is no bundled browser, so it leaves more memory for your
 agents, builds and dev servers.
 
-Both apps had the same project open, this repository with 34 changed files:
+Both apps had Microsoft's TypeScript repository open, with about 70,000 files and
+3,140 of them changed. Each number is the median of five runs:
 
 | | STORE Code | VS Code 1.150 | |
 |---|---:|---:|---|
-| Private memory | **100 MiB** | 1,328 MiB | 13x less |
-| Size on disk | **63 MiB** | 943 MiB | 15x less |
-| Processes | **1** | 9 | |
-| Window appears | 310 ms | 251 ms | Inconsequential |
-| Idle CPU, share of one core | 2.4% | 0.9% | Inconsequential |
+| Private memory | **169 MiB** | 1,107 MiB | 6.6x less |
+| Size on disk | **64 MiB** | 943 MiB | 15x less |
+| Processes | **1** | 11 | |
+| Window appears | 310 ms | 249 ms | Inconsequential |
+| Idle CPU, share of one core | 0.46% | 0.52% | Inconsequential |
 
 **Test PC:** Intel Core Ultra 9 285K (24 cores), 32 GB DDR5-5600, NVIDIA GeForce
 RTX 5080, 2 TB Micron 3500 NVMe SSD, 3440 x 1440 at 143 Hz, Windows 11 Home.
 
-This is one run on one PC from December 15, 2026, so expect your numbers to
-differ. VS Code had a new profile with extensions off. Neither app had a terminal
-or agent running. VS Code also includes many features STORE Code does not. To
-repeat the test, build the release app and run
+These runs are from one PC on December 15, 2026, so expect your numbers to
+differ. Idle CPU covers two minutes, starting 30 seconds after launch. VS Code
+had a new profile with extensions off. Neither app had a terminal or agent
+running. VS Code also includes many features STORE Code does not. To repeat the
+test, build the release app and run
 [Compare-Editors.ps1](scripts/Compare-Editors.ps1).
 
 ## Get started

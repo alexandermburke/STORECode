@@ -58,6 +58,8 @@ pub struct Project {
     pub revision: Option<String>,
     pub changes: Changeset,
     pub scanning: bool,
+    /// When the last scan started.
+    pub scanned: std::time::Instant,
     pub watch: Option<ReviewWatch>,
     pub pending: Arc<AtomicBool>,
     pub mark_generation: u64,
@@ -113,6 +115,7 @@ impl Project {
             revision: None,
             changes: Changeset::default(),
             scanning: false,
+            scanned: std::time::Instant::now(),
             watch: None,
             pending: Arc::default(),
             mark_generation: 0,

@@ -1072,6 +1072,15 @@ impl Render for Workspace {
         }
         self.track_pictures(window, cx);
         self.ghost_suggestion(window, cx);
+        // Rows ask for colors as they are laid out. Start on those right after
+        // this draw instead of waiting for the next background check.
+        let this = cx.entity();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| {
+                this.color_code(this.active, cx);
+                this.relate(this.active, cx);
+            });
+        });
         let p = self.current();
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);

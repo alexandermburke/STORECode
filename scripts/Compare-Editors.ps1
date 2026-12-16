@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Path "$profileDir\User", $local | Out-Null
 
 $commit = git -C $Source rev-parse --verify "$Base^{commit}"
 if ($LASTEXITCODE) { throw "Unknown base $Base" }
-git clone --quiet --no-hardlinks $Source $project
+git clone --quiet --no-hardlinks -c core.longpaths=true $Source $project
 if ($LASTEXITCODE) { throw 'Clone failed.' }
 git -C $project reset --quiet $commit
 if ($LASTEXITCODE) { throw 'Reset failed.' }
@@ -139,5 +139,11 @@ foreach ($group in $rows | Group-Object app) {
         workingMiB = Get-Median $group.Group.workingMiB
         idleCpuOneCore = Get-Median $group.Group.idleCpuOneCore
     } | Format-List | Out-String
+}
+foreach ($group in $rows | Group-Object app) {
+    foreach ($name in 'windowMs', 'privateMiB', 'idleCpuOneCore') {
+        $range = $group.Group.$name | Measure-Object -Minimum -Maximum
+        "$($group.Name) $name range: $($range.Minimum) to $($range.Maximum)"
+    }
 }
 "Temporary files: $work"

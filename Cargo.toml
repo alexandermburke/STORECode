@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["vendor"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -48,6 +49,11 @@ windows-sys = "0.61.2"
 raw-window-handle = "0.6"
 serde_json = "1"
 tempfile = "3"
+
+# The published crate wakes the app on every screen refresh, even when idle.
+# See vendor/gpui_platform_windows/src/demand.rs.
+[patch.crates-io]
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
 
 [profile.dev]
 # Keep debug builds snappy for GPU UI work.

@@ -62,6 +62,11 @@ pub struct Dock {
 }
 
 impl Dock {
+    /// A terminal or agent is still open.
+    pub fn has_sessions(&self) -> bool {
+        self.starting || self.tabs.iter().any(|t| !t.exited)
+    }
+
     pub fn update(&mut self, cx: &mut App) -> bool {
         let Some(Ok(relay)) = self.relay.get() else {
             return false;

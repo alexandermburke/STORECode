@@ -49,6 +49,32 @@ actions!(
 use std::collections::BTreeMap;
 use store_code_git::session::{project_key, Session, Settings};
 
+/// Pause between background checks while something is going on.
+const BUSY: Duration = Duration::from_millis(90);
+/// Pause between background checks while nothing is.
+const QUIET: Duration = Duration::from_millis(250);
+/// Wait before another scan after a failure or without a file watcher.
+const RETRY: Duration = Duration::from_millis(1350);
+/// Full check for changes the file watcher could have missed.
+const RECONCILE: Duration = Duration::from_secs(120);
+/// Check again on returning to the window after this long.
+const RETURN: Duration = Duration::from_secs(20);
+
+/// Terminals, scans and the moving backdrop need quick checks. A quiet review
+/// does not.
+fn pace(busy: bool) -> Duration {
+    if busy {
+        BUSY
+    } else {
+        QUIET
+    }
+}
+
+/// Whether a project needs another scan without hearing from its watcher.
+fn scan_due(since: Duration, failing: bool) -> bool {
+    since >= if failing { RETRY } else { RECONCILE }
+}
+
 struct Workspace {
     /// Decoded images on screen, freed once they leave it.
     pictures: Vec<std::sync::Arc<Image>>,
@@ -155,51 +181,59 @@ impl Workspace {
         .detach();
         // Coalesce bursts, but never wait for a continuously writing agent to stop.
         cx.spawn(async move |this, cx| {
-            let mut tick = 0;
+            let mut pause = BUSY;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(90))
-                    .await;
-                tick = (tick + 1) % 240;
-                if this
-                    .update(cx, |this, cx| {
-                        // Draw the lotus only while someone can see it move.
-                        if this.window_active
-                            && this.settings.lotus
-                            && this.current().dock.orchestrate
-                            && !cx.reduce_motion()
-                        {
-                            this.lotus_tick = this.lotus_tick.wrapping_add(1);
-                            let shots = this.shots();
-                            this.stage.advance(&shots);
+                cx.background_executor().timer(pause).await;
+                let next = this.update(cx, |this, cx| {
+                    // Draw the lotus only while someone can see it move.
+                    if this.window_active
+                        && this.settings.lotus
+                        && this.current().dock.orchestrate
+                        && !cx.reduce_motion()
+                    {
+                        this.lotus_tick = this.lotus_tick.wrapping_add(1);
+                        let shots = this.shots();
+                        this.stage.advance(&shots);
+                        cx.notify();
+                    }
+                    for index in 0..this.projects.len() {
+                        if this.projects[index].closed {
+                            continue;
+                        }
+                        if this.projects[index].dock.update(cx) {
                             cx.notify();
                         }
-                        for index in 0..this.projects.len() {
-                            if this.projects[index].closed {
-                                continue;
-                            }
-                            if this.projects[index].dock.update(cx) {
-                                cx.notify();
-                            }
-                            this.color_code(index, cx);
-                            this.relate(index, cx);
-                            let p = &this.projects[index];
-                            let retry = (p.watch.is_none() || p.error.is_some()) && tick % 15 == 0;
-                            if !p.scanning
-                                && (p.pending.swap(false, Ordering::AcqRel) || retry || tick == 0)
-                            {
-                                this.refresh(index, cx);
-                            }
+                        this.color_code(index, cx);
+                        this.relate(index, cx);
+                        let p = &this.projects[index];
+                        let failing = p.watch.is_none() || p.error.is_some();
+                        let due = scan_due(p.scanned.elapsed(), failing);
+                        if !p.scanning && (p.pending.swap(false, Ordering::AcqRel) || due) {
+                            this.refresh(index, cx);
                         }
-                    })
-                    .is_err()
-                {
-                    break;
+                    }
+                    pace(this.busy(cx))
+                });
+                match next {
+                    Ok(next) => pause = next,
+                    Err(_) => break,
                 }
             }
         })
         .detach();
         workspace
+    }
+
+    /// The backdrop is moving or an open project has work going on.
+    fn busy(&self, cx: &App) -> bool {
+        let moving = self.window_active
+            && self.settings.lotus
+            && self.current().dock.orchestrate
+            && !cx.reduce_motion();
+        moving
+            || self.projects.iter().any(|p| {
+                !p.closed && (p.scanning || p.coloring || p.relating || p.dock.has_sessions())
+            })
     }
 
     /// Open projects in sidebar order and the position of the one in view.
@@ -326,6 +360,7 @@ impl Workspace {
     fn refresh(&mut self, index: usize, cx: &mut Context<Self>) {
         let project = &mut self.projects[index];
         project.scanning = true;
+        project.scanned = std::time::Instant::now();
         let generation = project.mark_generation;
         let mut changes = project.changes.clone();
         let watch = project.watch.is_none().then(|| project.pending.clone());
@@ -561,6 +596,14 @@ fn main() -> anyhow::Result<()> {
                         ws.probe = probe;
                         cx.observe_window_activation(window, |this: &mut Workspace, window, _| {
                             this.window_active = window.is_window_active();
+                            if this.window_active {
+                                // Catch anything the file watcher missed while away.
+                                for p in &this.projects {
+                                    if p.scanned.elapsed() >= RETURN {
+                                        p.pending.store(true, Ordering::Release);
+                                    }
+                                }
+                            }
                         })
                         .detach();
                         ws
@@ -600,7 +643,18 @@ fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{options, PathBuf};
+    use super::{options, pace, scan_due, PathBuf, BUSY, QUIET, RECONCILE, RETRY};
+
+    #[test]
+    fn a_quiet_review_checks_less_often_and_failures_retry_sooner() {
+        assert_eq!(pace(true), BUSY);
+        assert_eq!(pace(false), QUIET);
+        assert!(BUSY < QUIET);
+        assert!(!scan_due(RETRY, false));
+        assert!(scan_due(RETRY, true));
+        assert!(!scan_due(RETRY / 2, true));
+        assert!(scan_due(RECONCILE, false));
+    }
 
     #[test]
     fn open_multiple_projects_against_a_revision() {
