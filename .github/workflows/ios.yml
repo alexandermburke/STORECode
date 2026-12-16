@@ -1,0 +1,40 @@
+name: iPhone simulator
+on:
+  push:
+    branches: [ios]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native simulator app
+        run: |
+          xcodebuild -project ios/STORECode.xcodeproj -scheme STORECode \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath target/ios CODE_SIGNING_ALLOWED=NO build
+      - name: Boot and launch on an iPhone simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+          test -n "$device"
+          xcrun simctl bootstatus "$device" -b
+          app=target/ios/Build/Products/Debug-iphonesimulator/STORECode.app
+          xcrun simctl install "$device" "$app"
+          pid=$(xcrun simctl launch "$device" com.storemanagement.storecode.phone | awk '{print $NF}')
+          sleep 5
+          kill -0 "$pid"
+          xcrun simctl io "$device" screenshot target/iphone.png
+          ditto -c -k --keepParent "$app" target/STORE-Code-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STORE-Code-iPhone-simulator
+          path: |
+            target/STORE-Code-simulator.zip
+            target/iphone.png
+          if-no-files-found: error

@@ -39,6 +39,8 @@ pub struct SourcePreview {
 pub type StepKey = (u64, bool, String, usize);
 
 pub struct Project {
+    #[cfg(target_os = "macos")]
+    pub phone_id: u64,
     pub all_files: bool,
     pub source: Option<SourcePreview>,
     pub focused: bool,
@@ -99,6 +101,11 @@ pub struct Project {
 impl Project {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            phone_id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             all_files: false,
             source: None,
             focused: true,

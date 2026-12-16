@@ -766,3 +766,49 @@ mod tests {
         assert_eq!(dimensions(4., 10., 8.), GridSize { cols: 2, rows: 1 });
     }
 }
+
+#[cfg(target_os = "macos")]
+impl TerminalPanel {
+    pub(super) fn phone_screen(&self) -> String {
+        self.error
+            .clone()
+            .or_else(|| self.frame.as_ref().map(|frame| frame.screen.text()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn phone_input(
+        &mut self,
+        text: Option<String>,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let Some(session) = &self.session else {
+            anyhow::bail!("Terminal unavailable")
+        };
+        anyhow::ensure!(!self.exited(), "Process exited");
+        let key = match key.as_deref() {
+            None => None,
+            Some("interrupt") => Some(TerminalKey {
+                key: "c".into(),
+                control: true,
+                ..Default::default()
+            }),
+            Some(
+                key @ ("enter" | "escape" | "tab" | "backspace" | "up" | "down" | "left" | "right"),
+            ) => Some(TerminalKey {
+                key: key.to_string(),
+                ..Default::default()
+            }),
+            _ => anyhow::bail!("Unsupported terminal key"),
+        };
+        if let Some(text) = text {
+            session.paste(text)?;
+        }
+        if let Some(key) = key {
+            session.key(key)?;
+        }
+        self.last_input = Some(std::time::Instant::now());
+        cx.notify();
+        Ok(())
+    }
+}

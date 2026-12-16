@@ -645,3 +645,102 @@ impl Workspace {
         dock.into_any_element()
     }
 }
+
+#[cfg(target_os = "macos")]
+impl Dock {
+    pub(super) fn phone_snapshot(&self, cx: &App) -> serde_json::Value {
+        use serde_json::json;
+        let tabs:Vec<_>=self.tabs.iter().map(|tab|{
+            let panel=tab.panel.read(cx);
+            json!({"name":tab.name,"program":tab.program.name(),"title":panel.title(),"exited":panel.exited(),
+                "screen":panel.phone_screen()})
+        }).collect();
+        let messages = &self.snapshot.messages;
+        json!({"tabs":tabs,"goal":self.team_goal(),"statuses":self.snapshot.statuses,
+            "messages":&messages[messages.len().saturating_sub(80)..],"error":self.error,"starting":self.starting})
+    }
+
+    pub(super) fn phone_message(&self, name: String, body: String) -> anyhow::Result<()> {
+        let Some(Ok(relay)) = self.relay.get() else {
+            anyhow::bail!("Start an agent first")
+        };
+        anyhow::ensure!(
+            self.tabs
+                .iter()
+                .any(|t| t.name == name && !t.exited && t.program != Program::Shell),
+            "Agent unavailable"
+        );
+        relay.send_review_each(&[name], &body)
+    }
+
+    pub(super) fn phone_input(
+        &self,
+        name: &str,
+        text: Option<String>,
+        key: Option<String>,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let Some(tab) = self.tabs.iter().find(|t| t.name == name && !t.exited) else {
+            anyhow::bail!("Terminal closed")
+        };
+        tab.panel
+            .update(cx, |panel, cx| panel.phone_input(text, key, cx))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Workspace {
+    pub(super) fn phone_launch(
+        &mut self,
+        programs: Vec<String>,
+        goal: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        let dock = &self.current().dock;
+        ensure!(!dock.starting, "A terminal is already starting");
+        ensure!(
+            (1..=5).contains(&programs.len()) && dock.tabs.len() + programs.len() <= 24,
+            "Close unused tabs first"
+        );
+        let programs = programs
+            .iter()
+            .map(|name| match name.as_str() {
+                "shell" => Ok(Program::Shell),
+                "codex" => Ok(Program::Codex),
+                "claude" => Ok(Program::Claude),
+                _ => anyhow::bail!("Unknown program"),
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if let Some(goal) = &goal {
+            ensure!(
+                dock.team.running.is_none()
+                    && !goal.trim().is_empty()
+                    && programs.len() > 1
+                    && !programs.contains(&Program::Shell),
+                "Start a new agent team with a goal and at least one worker"
+            );
+        } else {
+            ensure!(programs.len() == 1, "A team needs a goal");
+        }
+        self.launch_group(programs, goal, window, cx);
+        Ok(())
+    }
+
+    pub(super) fn phone_close(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let dock = &mut self.projects[self.active].dock;
+        let Some(index) = dock.tabs.iter().position(|tab| tab.name == name) else {
+            anyhow::bail!("Terminal closed")
+        };
+        dock.active = index;
+        dock.confirm = true; // The phone confirms with the user before sending Close.
+        self.close_tab(window, cx);
+        Ok(())
+    }
+}

@@ -34,6 +34,10 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit STORE Code", Quit),
         ]),
+        Menu::new("iPhone").items([
+            MenuItem::action("Pair iPhone…", phone::PairPhone),
+            MenuItem::action("Stop iPhone Control", phone::StopPhone),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Add Project…", AddProject),
             MenuItem::action("Save", SaveFile),

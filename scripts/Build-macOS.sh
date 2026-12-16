@@ -42,6 +42,7 @@ cat > "$contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Connect to the iPhone you pair for STORE Code remote control.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

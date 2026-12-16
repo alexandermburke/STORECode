@@ -103,6 +103,51 @@ test, build the release app and run
 
 ## Get started
 
+### iPhone development build
+
+Use the `ios` branch for **both** the iPhone client and its paired Mac host.
+The standalone macOS preview uses a separate branch and lacks the iPhone menu.
+This branch has a native SwiftUI client for iOS 17 and later. You can open
+and edit UTF-8 text and Markdown from Files on the phone. The paired Mac runs
+Git, review storage, terminal processes and agent CLIs.
+
+1. On the Mac, build this checkout with `./scripts/Build-macOS.sh`. Quit any
+   earlier STORE Code instance, then open `target/macos/STORE Code.app`.
+2. Open [ios/STORECode.xcodeproj](ios/STORECode.xcodeproj) in Xcode with
+   iOS support. Select your Apple account and signing team, give the app a
+   unique bundle ID if needed, and choose your paired iPhone. Enable Developer
+   Mode on the phone if prompted. Click Run. See
+   [Apple’s device setup guide](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices).
+   Alternatively, after Xcode pairing and account setup, run
+   `TEAM_ID=yourTeam DEVICE_ID=yourUDID ./scripts/Install-iPhone.sh`.
+   Set `BUNDLE_ID` to override the default. The script requests development
+   provisioning and installs directly on that device.
+3. Join the same trusted private Wi-Fi network. On the Mac select
+   **iPhone → Pair iPhone** and approve copying a code. Paste it into the
+   phone app within three minutes using Universal Clipboard. Allow local
+   network access when prompted.
+
+**Treat the code like a password.** Its first successful use grants full
+terminal control with your Mac account's privileges. Keep it private. The
+link uses TLS 1.3 and pins a new Mac certificate with every code. The Mac
+listens on one private IPv4 network interface during pairing and closes the
+listener when a device connects. **Stop iPhone Control**, quitting the Mac app,
+or losing the connection ends access. Pair again to reconnect. The local
+agent relay stays on loopback.
+
+The phone follows the Mac's active project. Switch between open projects,
+review focused steps or full file diffs, send line comments, mark versions,
+browse files, compare images, save text, start shells or teams, read terminal
+screens and reply to agents. Changes to tracked text use explicit Save with
+a disk version check. A stale file requires reload. Terminal views show the
+current grid with text and control keys. The Mac retains scrollback, complex
+terminal interactions, full syntax highlighting and project folder selection.
+
+The **iPhone simulator** GitHub workflow builds and launches an unsigned
+simulator app and uploads it with a launch screenshot. Physical devices use
+the local signing steps above. The checked-in Xcode project can be regenerated
+with XcodeGen 2.46 using `xcodegen generate --spec ios/project.yml`.
+
 ### Windows download
 
 1. Download [STORE-Code-windows-x64.zip](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip).

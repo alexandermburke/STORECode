@@ -14,3 +14,7 @@
 *.md
 !README.md
 /docs/
+
+# Local Apple development settings
+xcuserdata/
+DerivedData/

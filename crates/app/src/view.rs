@@ -1175,7 +1175,29 @@ impl Render for Workspace {
                         "Polling"
                     }),
             );
-        div()
+        let root = div();
+        #[cfg(target_os = "macos")]
+        let root = root
+            .on_action(cx.listener(Self::pair_phone))
+            .on_action(cx.listener(Self::stop_phone));
+        #[cfg(target_os = "macos")]
+        let footer = footer.when_some(self.phone.as_ref(), |d, phone| {
+            let status = if phone.connected.load(Ordering::Acquire) {
+                "iPhone connected"
+            } else {
+                "Pairing iPhone"
+            };
+            d.child(
+                button("Stop iPhone", false)
+                    .text_color(rgb(theme::WARNING))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.phone = None;
+                        cx.notify();
+                    })),
+            )
+            .child(status)
+        });
+        root
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.navigate(false, cx)))
