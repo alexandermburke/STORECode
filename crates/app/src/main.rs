@@ -16,6 +16,7 @@ mod project;
 mod reader;
 mod review_notes;
 mod settings;
+mod sketch;
 mod splash;
 mod syntax;
 mod terminal_panel;
@@ -69,6 +70,7 @@ struct Workspace {
     settings: Settings,
     settings_open: bool,
     lotus_tick: usize,
+    stage: sketch::Stage,
     window_active: bool,
     /// Open folders by project, including projects that are not open now.
     folders: BTreeMap<String, Vec<String>>,
@@ -101,6 +103,7 @@ impl Workspace {
             settings: last.settings,
             settings_open: false,
             lotus_tick: 0,
+            stage: Default::default(),
             window_active: true,
             folders: last.folders,
         };
@@ -153,6 +156,8 @@ impl Workspace {
                             && !cx.reduce_motion()
                         {
                             this.lotus_tick = this.lotus_tick.wrapping_add(1);
+                            let shots = this.shots();
+                            this.stage.advance(&shots);
                             cx.notify();
                         }
                         for index in 0..this.projects.len() {

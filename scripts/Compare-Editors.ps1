@@ -76,19 +76,22 @@ function Measure-App([string]$Label, [int]$Trial) {
         Start-Sleep -Seconds $Settle
         $ids = @(Get-AppTree $root.Id (Split-Path $app.File -Leaf))
         $private = @(); $working = @()
-        $cpu = (Get-Process -Id $ids | Measure-Object CPU -Sum).Sum
+        # A helper can exit at any time. Compare CPU only for those still running.
+        $start = @{}
+        Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { $start[$_.Id] = $_.CPU }
         $clock.Restart()
         foreach ($i in 1..$Samples) {
             Start-Sleep -Seconds 1
-            $now = Get-Process -Id $ids
+            $now = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
             $private += ($now | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
             $working += ($now | Measure-Object WorkingSet64 -Sum).Sum / 1MB
         }
-        $used = (Get-Process -Id $ids | Measure-Object CPU -Sum).Sum - $cpu
+        $used = ($now | Where-Object { $start.ContainsKey($_.Id) } |
+            ForEach-Object { $_.CPU - $start[$_.Id] } | Measure-Object -Sum).Sum
         [pscustomobject]@{
             app = $Label; trial = $Trial
             windowMs = [math]::Round($window)
-            processes = $ids.Count
+            processes = $now.Count
             privateMiB = [math]::Round(($private | Measure-Object -Average).Average, 1)
             workingMiB = [math]::Round(($working | Measure-Object -Average).Average, 1)
             idleCpuOneCore = [math]::Round(100 * $used / $clock.Elapsed.TotalSeconds, 2)

@@ -16,6 +16,7 @@ pub mod mcp;
 pub mod notify;
 pub mod orchestrate;
 pub mod relay;
+pub mod scene;
 pub mod team;
 pub mod usage;
 

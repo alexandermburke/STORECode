@@ -124,6 +124,12 @@ impl Workspace {
         )
     }
 
+    /// What the backdrop illustrates.
+    pub fn shots(&self) -> Vec<store_code_agents::scene::Shot> {
+        let selected = self.current().dock.agent.as_deref();
+        store_code_agents::scene::shots(&self.agent_rows(), selected)
+    }
+
     fn team_lead(&self) -> Option<&str> {
         let team = self.current().dock.team.running.as_ref()?;
         team.members.first().map(String::as_str)
@@ -346,7 +352,8 @@ impl Workspace {
     }
 
     /// Main area: the selected agent, or the team overview.
-    pub fn orchestrate_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `width` is the space right of the sidebar.
+    pub fn orchestrate_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let rows = self.agent_rows();
         let body = match d
@@ -365,11 +372,20 @@ impl Workspace {
             .px_6()
             .py_5()
             .text_sm()
-            .child(body.max_w(px(1080.)));
-        let tick = if cx.reduce_motion() {
-            crate::lotus::STILL
+            .child(body.max_w(px(crate::lotus::TEXT_WIDTH)));
+        let (tick, stage) = if cx.reduce_motion() {
+            let still = crate::sketch::Stage::still(&self.shots());
+            (crate::lotus::STILL, still)
         } else {
-            self.lotus_tick
+            (self.lotus_tick, self.stage.clone())
+        };
+        use crate::lotus::{Place, ART_WIDTH, TEXT_WIDTH};
+        let place = if rows.is_empty() {
+            Place::Alone
+        } else if width >= TEXT_WIDTH + ART_WIDTH {
+            Place::Beside
+        } else {
+            Place::Behind
         };
         div()
             .relative()
@@ -378,7 +394,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .when(self.settings.lotus, |d| {
-                d.child(crate::lotus::backdrop(tick, !rows.is_empty()))
+                d.child(crate::lotus::backdrop(tick, &stage, place))
             })
             .child(page)
             .into_any_element()

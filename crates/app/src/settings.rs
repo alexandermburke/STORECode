@@ -112,7 +112,7 @@ impl Workspace {
                 ))
                 .child(row(
                     "Lotus backdrop",
-                    "Animated text art behind Orchestrate",
+                    "Text art that shows what agents are doing",
                     lotus,
                 ))
                 .into_any_element(),

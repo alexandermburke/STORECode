@@ -1185,7 +1185,7 @@ impl Render for Workspace {
                                 .child(format!("Agent suggestions unavailable. Showing local priorities. {error}"))))
                             .when_some(p.error.as_ref().filter(|e| !outside_git(e) || !p.changes.files().is_empty()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::DANGER))
                                 .child(format!("Review unavailable or stale. Retrying automatically. {error}"))))
-                            .child(if orchestrating { self.orchestrate_view(cx) } else { motion::enter(review_key, self.review(cx)).into_any_element() }))
+                            .child(if orchestrating { self.orchestrate_view(width - side_width, cx) } else { motion::enter(review_key, self.review(cx)).into_any_element() }))
                             .child(self.terminal_view(compact,cx)),
                     )
                     .children(self.settings_panel(cx))
