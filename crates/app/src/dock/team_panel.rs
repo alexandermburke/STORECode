@@ -46,6 +46,8 @@ pub(super) struct TeamRun {
 }
 
 const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
+/// The same box once a team runs, when it sends messages instead.
+pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
 
 impl Team {
     /// Follow save confirmations. Returns true when the panel should redraw.
@@ -85,10 +87,11 @@ impl Team {
         window: &mut Window,
         cx: &mut Context<Workspace>,
         initial: String,
+        hint: &'static str,
     ) -> Entity<TextareaState> {
         cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(HINT)
+                .placeholder(hint)
                 .default_value(initial)
         })
     }
@@ -122,7 +125,7 @@ impl Workspace {
                 None => true,
             };
             if d.team.running.is_none() && untouched {
-                d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+                d.team.goal = Some(Team::editor(window, cx, goal.clone(), HINT));
                 d.team.ghost = None;
                 d.team.seeded = goal;
             }
@@ -206,7 +209,7 @@ impl Workspace {
                     match result {
                         Ok(group) => {
                             d.team.running = Some(group);
-                            d.team.goal = Some(Team::editor(window, cx, String::new()));
+                            d.team.goal = Some(Team::editor(window, cx, String::new(), MESSAGE));
                             d.team.ghost = None;
                             d.team.notice = Some(
                                 "Sent to inboxes. Ask idle agents to read their assignment.".into(),
@@ -360,7 +363,7 @@ impl Workspace {
         d.team.ending = None;
         d.team.recipient = None;
         d.team.notice = None;
-        d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+        d.team.goal = Some(Team::editor(window, cx, goal.clone(), HINT));
         d.team.ghost = None;
         d.team.seeded = goal;
         d.error = None;
@@ -395,8 +398,13 @@ impl Workspace {
             return;
         };
         team.ghost = offered.clone();
+        let hint = if team.running.is_some() {
+            MESSAGE
+        } else {
+            HINT
+        };
         input.update(cx, |state, cx| {
-            state.set_placeholder(offered.unwrap_or_else(|| HINT.into()), window, cx);
+            state.set_placeholder(offered.unwrap_or_else(|| hint.into()), window, cx);
         });
     }
 
@@ -473,7 +481,7 @@ impl Workspace {
                 team.sending = false;
                 team.notice = Some(match result {
                     Ok(count) => {
-                        team.goal = Some(Team::editor(w, cx, String::new()));
+                        team.goal = Some(Team::editor(w, cx, String::new(), MESSAGE));
                         team.ghost = None;
                         if std::mem::take(&mut team.borrowed) {
                             team.recipient = None;
@@ -508,6 +516,7 @@ impl Workspace {
             .text_sm();
         if let Some(group) = &t.running {
             let recipient = t.recipient.clone();
+            let one_agent = recipient.is_some();
             let open_agents = d
                 .tabs
                 .iter()
@@ -647,7 +656,9 @@ impl Workspace {
                                 .child(name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
-                                    team.recipient = Some(id.clone());
+                                    // A second click goes back to everyone.
+                                    let chosen = team.recipient.as_ref() == Some(&id);
+                                    team.recipient = (!chosen).then(|| id.clone());
                                     team.borrowed = false;
                                     cx.notify();
                                 })),
@@ -722,25 +733,31 @@ impl Workspace {
                                 }))
                                 .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
                         )
-                        .child(
-                            button("All agents", recipient.is_none())
-                                .child(format!(" ({open_agents})"))
-                                .tooltip(|w, cx| {
-                                    Tooltip::new("Send to every open Codex and Claude tab. Shells are skipped.")
-                                        .build(w, cx)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
+                        .when(one_agent, |d| {
+                            d.child(button("Message all instead", false).on_click(cx.listener(
+                                |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
                                     team.recipient = None;
                                     team.borrowed = false;
                                     cx.notify();
-                                })),
-                        )
+                                },
+                            )))
+                        })
                         .child(
-                            button("Send", false)
+                            button("Send", true)
+                                .bg(rgb(theme::PRIMARY))
+                                .text_color(rgb(0xffffff))
                                 .child(match &recipient {
                                     Some(one) => format!(" to {one}"),
-                                    None => " to all".to_owned(),
+                                    None => format!(" to all ({open_agents})"),
+                                })
+                                .tooltip(move |w, cx| {
+                                    Tooltip::new(if one_agent {
+                                        "Goes only to this agent"
+                                    } else {
+                                        "Goes to every open Codex and Claude tab. Click a name to message one agent."
+                                    })
+                                    .build(w, cx)
                                 })
                                 .on_click(cx.listener(|this, _, w, cx| this.send_direction(w, cx))),
                         ),
