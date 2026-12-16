@@ -160,6 +160,11 @@ impl Workspace {
                 d.agent_seen.insert(name.clone(), id);
             }
             if d.agent.as_ref() != Some(name) {
+                if d.reply_sending {
+                    d.reply_images.sent();
+                } else {
+                    d.reply_images.pending.clear();
+                }
                 let hint = format!("Reply to {name}. It is notified in its terminal.");
                 d.reply = Some(cx.new(|cx| {
                     gpui_kit::component::input::TextareaState::new(window, cx).placeholder(hint)
@@ -177,8 +182,8 @@ impl Workspace {
         let (Some(name), Some(input)) = (d.agent.clone(), d.reply.clone()) else {
             return;
         };
-        let body = input.read(cx).value().trim().to_owned();
-        if body.is_empty() || d.reply_sending {
+        let body = d.reply_images.text(&input.read(cx).value());
+        if body.is_empty() || d.reply_sending || d.reply_images.loading.is_some() {
             return;
         }
         d.reply_sending = true;
@@ -198,8 +203,13 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 let d = &mut this.projects[index].dock;
                 d.reply_sending = false;
+                if d.reply.as_ref() != Some(&input) {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(()) => {
+                        d.reply_images.sent();
                         d.reply_notice = Some(format!("Sent. {name} is notified in its terminal."));
                         let hint = format!("Reply to {name}. It is notified in its terminal.");
                         d.reply = Some(cx.new(|cx| {
@@ -793,10 +803,28 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .when(
+                        !d.reply_images.pending.is_empty() || d.reply_images.loading.is_some(),
+                        |d| d.child(self.previews(Target::Reply, cx)),
+                    )
                     .child(
-                        gpui_kit::component::input::Textarea::new(input)
-                            .h(px(64.))
-                            .disabled(d.reply_sending),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .capture_action(cx.listener(
+                                |this, _: &gpui_kit::component::input::Paste, _, cx| {
+                                    this.paste_image(Target::Reply, cx)
+                                },
+                            ))
+                            .child(self.image_button(Target::Reply, cx))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    gpui_kit::component::input::Textarea::new(input)
+                                        .h(px(58.))
+                                        .disabled(d.reply_sending),
+                                ),
+                            ),
                     )
                     .child(
                         div()

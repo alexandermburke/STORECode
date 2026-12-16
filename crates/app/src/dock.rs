@@ -1,4 +1,5 @@
 //! Tab and focus management. InteractiveTerminal owns PTY IO on a worker.
+mod images;
 mod orchestrate;
 mod team_panel;
 use super::*;
@@ -6,12 +7,19 @@ use crate::controls::{icon_button, separator};
 use crate::{terminal_panel::TerminalPanel, view::button};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
+use images::{Draft, Target};
 use std::sync::{Arc, OnceLock};
 use store_code_agents::{
     launch::Program,
     relay::{Message, Relay, Snapshot},
 };
 use team_panel::{Team, TeamRun};
+
+#[derive(Clone, Copy)]
+enum LaunchInput {
+    Direct,
+    TeamDraft,
+}
 
 struct Tab {
     program: Program,
@@ -39,6 +47,8 @@ pub struct Dock {
     active: usize,
     feed: bool,
     team: Team,
+    team_images: Draft,
+    reply_images: Draft,
     /// Prompts that agents propose, by agent name in tab order.
     suggestions: Vec<(String, String)>,
     serial: usize,
@@ -242,13 +252,14 @@ impl Workspace {
 
     fn launch(&mut self, program: Program, window: &mut Window, cx: &mut Context<Self>) {
         self.projects[self.active].dock.team.visible = false;
-        self.launch_group(vec![program], None, window, cx);
+        self.launch_group(vec![program], None, LaunchInput::Direct, window, cx);
     }
 
     fn launch_group(
         &mut self,
         programs: Vec<Program>,
         goal: Option<String>,
+        input: LaunchInput,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -266,7 +277,10 @@ impl Workspace {
         let serial = dock.serial;
         let relay = dock.relay.clone();
         let base = p.changes.base.clone();
-        let assignment = goal.clone();
+        let assignment = match input {
+            LaunchInput::TeamDraft => goal.as_deref().map(|text| dock.team_images.text(text)),
+            LaunchInput::Direct => goal.clone(),
+        };
         let launchers = programs.clone();
         let job = cx.background_spawn(async move {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -294,6 +308,10 @@ impl Workspace {
                         let first = dock.tabs.len();
                         dock.serial += sessions.len();
                         if let Some(goal) = goal {
+                            match input {
+                                LaunchInput::TeamDraft => dock.team_images.sent(),
+                                LaunchInput::Direct => dock.team_images.pending.clear(),
+                            }
                             dock.team.goal =
                                 Some(Team::editor(window, cx, String::new(), team_panel::MESSAGE));
                             dock.team.ghost = None;
@@ -403,39 +421,42 @@ impl Workspace {
             .bg(rgb(theme::PANEL))
             .border_t_1()
             .border_color(rgb(theme::BORDER));
-        for (label, program, description) in [
-            (
-                "Shell",
-                Program::Shell,
-                chrome::shortcut("New shell (Ctrl+Shift+`)", "New shell (⌘T)"),
-            ),
-            ("Codex", Program::Codex, "Start Codex"),
-            ("Claude", Program::Claude, "Start Claude"),
-        ] {
-            let shell = program == Program::Shell;
-            let control = icon_button(
-                label,
-                if shell {
-                    IconName::SquareTerminal
-                } else {
-                    IconName::Plus
-                },
-                description,
-            )
-            .when(!compact || !shell, |b| {
-                b.w_auto().px_2().gap_1().text_sm().child(label)
-            });
-            bar = bar.child(
-                control.on_click(cx.listener(move |this, _, w, cx| this.launch(program, w, cx))),
-            );
-        }
+        // Open sessions get the space. Keep a single launcher beside the tabs.
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants},
+            menu::{DropdownMenu, PopupMenuItem},
+        };
+        let workspace = cx.weak_entity();
+        bar = bar.child(
+            Button::new("new-terminal")
+                .ghost()
+                .icon(IconName::Plus)
+                .when(!compact, |b| b.label("New"))
+                .tooltip(chrome::shortcut(
+                    "New session · Ctrl+Shift+` for shell",
+                    "New session · ⌘T for shell",
+                ))
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                    for (label, program) in [
+                        ("Shell", Program::Shell),
+                        ("Codex", Program::Codex),
+                        ("Claude", Program::Claude),
+                    ] {
+                        let workspace = workspace.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                let _ = workspace
+                                    .update(cx, |this, cx| this.launch(program, window, cx));
+                            }));
+                    }
+                    menu
+                }),
+        );
         bar = bar.child(
             icon_button("team", IconName::Bot, "Team control")
-                .w_auto()
-                .px_2()
-                .gap_1()
-                .text_sm()
-                .child("Team")
+                .when(!compact, |b| {
+                    b.w_auto().px_2().gap_1().text_sm().child("Team")
+                })
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
@@ -515,6 +536,14 @@ impl Workspace {
                         }),
                     ),
                 );
+        }
+        if d.open
+            && !d.confirm
+            && !d.feed
+            && !d.team.visible
+            && d.tabs.get(d.active).is_some_and(|tab| !tab.exited)
+        {
+            bar = bar.child(self.image_button(Target::Terminal, cx));
         }
         let unread = d.unread();
         bar = bar.child(
@@ -748,6 +777,7 @@ impl Workspace {
         if let Some(goal) = &goal {
             ensure!(
                 dock.team.running.is_none()
+                    && dock.team_images.loading.is_none()
                     && !goal.trim().is_empty()
                     && programs.len() > 1
                     && !programs.contains(&Program::Shell),
@@ -756,7 +786,7 @@ impl Workspace {
         } else {
             ensure!(programs.len() == 1, "A team needs a goal");
         }
-        self.launch_group(programs, goal, window, cx);
+        self.launch_group(programs, goal, LaunchInput::Direct, window, cx);
         Ok(())
     }
 

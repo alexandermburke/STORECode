@@ -11,6 +11,7 @@ pub struct TerminalPanel {
     pub focus: FocusHandle,
     workspace_focus: FocusHandle,
     session: Option<InteractiveTerminal>,
+    images: Vec<tempfile::TempPath>,
     frame: Option<Rc<Frame>>,
     error: Option<String>,
     size: GridSize,
@@ -97,6 +98,7 @@ impl TerminalPanel {
             focus: cx.focus_handle(),
             workspace_focus,
             session: None,
+            images: Vec::new(),
             frame: None,
             error: None,
             size,
@@ -219,9 +221,47 @@ impl TerminalPanel {
 
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if !self.exited() {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste(text, cx);
+            if let Some(item) = cx.read_from_clipboard() {
+                self.paste_item(item, cx);
             }
+        }
+    }
+
+    pub(super) fn insert_images(
+        &mut self,
+        images: Vec<crate::input_images::Attachment>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.exited() && self.session.is_some(), "Terminal closed");
+        anyhow::ensure!(
+            self.images.len() + images.len() <= 64,
+            "Open another terminal to attach more images"
+        );
+        let paths = crate::input_images::with_images("", &images);
+        self.paste(format!(" {paths} "), cx);
+        if let Some(error) = &self.error {
+            anyhow::bail!("{error}");
+        }
+        self.images.extend(images.into_iter().map(|item| item.file));
+        Ok(())
+    }
+
+    fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        let text = item.text();
+        if let Some(source) = crate::input_images::Source::clipboard(item) {
+            let job = cx.background_spawn(async move { source.prepare() });
+            cx.spawn(async move |this, cx| {
+                let result = job.await;
+                let _ = this.update(cx, |panel, cx| {
+                    if let Err(error) = result.and_then(|items| panel.insert_images(items, cx)) {
+                        panel.error = Some(format!("Could not paste image. {error:#}"));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else if let Some(text) = text {
+            self.paste(text, cx);
         }
     }
 
@@ -468,9 +508,7 @@ impl EntityInputHandler for TerminalPanel {
         }
     }
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = item.text() {
-            TerminalPanel::paste(self, text, cx);
-        }
+        self.paste_item(item, cx);
     }
     fn bounds_for_range(
         &mut self,

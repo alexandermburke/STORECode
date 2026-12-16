@@ -34,7 +34,7 @@ pub(super) struct Team {
     pub(super) recipient: Option<String>,
     /// A suggestion picked the recipient. Return to every agent after sending.
     borrowed: bool,
-    sending: bool,
+    pub(super) sending: bool,
     notice: Option<String>,
     /// Placeholder the message box shows now.
     pub(super) ghost: Option<String>,
@@ -143,7 +143,12 @@ impl Workspace {
     fn start_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.current();
         let d = &p.dock;
-        if d.starting || d.team.running.is_some() || p.loading() || p.error.is_some() {
+        if d.starting
+            || d.team_images.loading.is_some()
+            || d.team.running.is_some()
+            || p.loading()
+            || p.error.is_some()
+        {
             return;
         }
         let Some(input) = &d.team.goal else {
@@ -181,6 +186,7 @@ impl Workspace {
         }
         let d = &self.current().dock;
         if let Some(lead) = &d.team.existing_lead {
+            let assignment = d.team_images.text(&text);
             let index = self.active;
             let mut members = self.open_agents();
             let Some(position) = members.iter().position(|id| id == lead) else {
@@ -197,7 +203,7 @@ impl Workspace {
                     return Err("Relay unavailable".to_owned());
                 };
                 relay
-                    .coordinate(&text, &members[0], &members[1..])
+                    .coordinate(&assignment, &members[0], &members[1..])
                     .map_err(|e| e.to_string())?;
                 Ok(TeamRun {
                     #[cfg(any(windows, target_os = "macos"))]
@@ -214,6 +220,7 @@ impl Workspace {
                     d.starting = false;
                     match result {
                         Ok(group) => {
+                            d.team_images.sent();
                             d.team.running = Some(group);
                             d.team.goal = Some(Team::editor(window, cx, String::new(), MESSAGE));
                             d.team.ghost = None;
@@ -232,7 +239,7 @@ impl Workspace {
         }
         let programs = d.team.programs();
         window.focus(&self.focus, cx);
-        self.launch_group(programs, Some(text), window, cx);
+        self.launch_group(programs, Some(text), LaunchInput::TeamDraft, window, cx);
     }
 
     /// Team members whose terminals are still running.
@@ -368,6 +375,7 @@ impl Workspace {
             .iter()
             .position(|tab| Some(&tab.name) == current.as_ref())
             .unwrap_or(0);
+        d.team_images.pending.clear();
         d.team.ending = None;
         d.team.recipient = None;
         d.team.notice = None;
@@ -451,10 +459,10 @@ impl Workspace {
         let Some(input) = &d.team.goal else {
             return;
         };
-        if d.team.sending {
+        if d.team.sending || d.team_images.loading.is_some() {
             return;
         }
-        let body = input.read(cx).value().trim().to_owned();
+        let body = d.team_images.text(&input.read(cx).value());
         if body.is_empty() {
             return;
         }
@@ -485,7 +493,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |this, w, cx| {
-                let team = &mut this.projects[index].dock.team;
+                let dock = &mut this.projects[index].dock;
+                if result.is_ok() {
+                    dock.team_images.sent();
+                }
+                let team = &mut dock.team;
                 team.sending = false;
                 team.notice = Some(match result {
                     Ok(count) => {
@@ -710,14 +722,21 @@ impl Workspace {
                 );
             }
             if let Some(input) = &t.goal {
+                if !d.team_images.pending.is_empty() || d.team_images.loading.is_some() {
+                    body = body.child(self.previews(Target::Team, cx));
+                }
                 body = body.child(
                     div()
                         .flex()
                         .items_center()
                         .pt_2()
                         .gap_2()
+                        .child(self.image_button(Target::Team,cx))
                         .child(
                             div()
+                                .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| {
+                                    this.paste_image(Target::Team, cx)
+                                }))
                                 .flex_1()
                                 .min_w_0()
                                 .capture_action(cx.listener(|this, key: &Enter, w, cx| {
@@ -742,7 +761,7 @@ impl Workspace {
                                 .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
                         )
                         .when(one_agent, |d| {
-                            d.child(button("Message all instead", false).on_click(cx.listener(
+                            d.child(button("To all", false).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
                                     team.recipient = None;
@@ -920,10 +939,26 @@ impl Workspace {
             } else {
                 t.codex + t.claude > 0
             };
-            let ready = !d.starting && !p.loading() && p.error.is_none() && valid_count;
+            let ready = !d.starting
+                && d.team_images.loading.is_none()
+                && !p.loading()
+                && p.error.is_none()
+                && valid_count;
             if let Some(input) = &t.goal {
+                if !d.team_images.pending.is_empty() || d.team_images.loading.is_some() {
+                    body = body.child(self.previews(Target::Team, cx));
+                }
                 body = body.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.image_button(Target::Team, cx))
+                        .capture_action(cx.listener(
+                            |this, _: &gpui_kit::component::input::Paste, _, cx| {
+                                this.paste_image(Target::Team, cx)
+                            },
+                        ))
                         .capture_action(cx.listener(move |this, key: &Enter, w, cx| {
                             if !key.shift {
                                 cx.stop_propagation();
@@ -932,7 +967,12 @@ impl Workspace {
                                 }
                             }
                         }))
-                        .child(Textarea::new(input).h(px(74.)).disabled(d.starting)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Textarea::new(input).h(px(68.)).disabled(d.starting)),
+                        ),
                 );
             }
             body=body.child(div().flex().items_center().gap_3().py_2()

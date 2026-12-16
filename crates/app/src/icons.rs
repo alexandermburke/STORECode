@@ -16,6 +16,7 @@ icon_assets!(
         FileCog,
         FileType,
         FileImage,
+        Paperclip,
         FileLock,
         FileTerminal,
         Database,

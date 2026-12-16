@@ -54,12 +54,68 @@ struct TerminalsView: View {
   }
 }
 
+// Keep the paired computer's original output selectable. Wrapping is a
+// presentation change only, so it never resizes a live desktop terminal.
+private struct TerminalOutput: View, Equatable {
+  let screen: String
+  let size: Int
+
+  @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.screen == rhs.screen && lhs.size == rhs.size }
+
+  private var styled: AttributedString {
+    var result = AttributedString()
+    for (index, line) in screen.split(separator: "\n", omittingEmptySubsequences: false)
+      .enumerated()
+    {
+      if index > 0 { result.append(AttributedString("\n")) }
+      var row = AttributedString(String(line))
+      let start = line.drop(while: { $0.isWhitespace })
+      if start.hasPrefix("› ") || start.hasPrefix("$ ") {
+        row.foregroundColor = .cyan
+      } else if start.hasPrefix("• ") {
+        row.foregroundColor = Color(white: 1)
+        row.inlinePresentationIntent = .stronglyEmphasized
+      } else if start.hasPrefix("└") || start.hasPrefix("│") {
+        row.foregroundColor = Color(white: 0.76)
+      }
+      result.append(row)
+    }
+    return result
+  }
+
+  private var output: some View {
+    ScrollView(.vertical) {
+      Text(styled)
+        .textSelection(.enabled)
+        .font(.system(size: CGFloat(size) * scale, design: .monospaced))
+        .lineSpacing(4).foregroundStyle(Color(white: 0.92))
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 14)
+    }
+    .defaultScrollAnchor(.bottom)
+    .scrollDismissesKeyboard(.interactively)
+    .background(Color(white: 0.075))
+  }
+
+  var body: some View {
+    if #available(iOS 18.0, *) {
+      output.defaultScrollAnchor(.topLeading, for: .alignment)
+    } else {
+      output
+    }
+  }
+}
+
 struct Console: View {
   let project: UInt64
   let name: String
   @EnvironmentObject private var session: Session
   @Environment(\.dismiss) private var dismiss
   @State private var input = ""
+  @AppStorage("terminalFontSize") private var fontSize = 15
   @StateObject private var images = ImageDraft()
   @State private var showKeys = false
   @State private var closing = false
@@ -87,76 +143,76 @@ struct Console: View {
   }
 
   var body: some View {
-    ScrollView([.horizontal, .vertical]) {
-      Text(verbatim: tab?.screen ?? "Terminal closed").textSelection(.enabled)
-        .font(.system(size: 13, design: .monospaced)).foregroundStyle(Color(white: 0.92)).padding(
-          12)
-    }
-    .defaultScrollAnchor(.topLeading)
-    .scrollDismissesKeyboard(.interactively)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .background(Color(white: 0.075))
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      if tab?.exited == false {
-        VStack(spacing: 6) {
-          if showKeys {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 6) {
-                ForEach(
-                  ["interrupt", "escape", "tab", "up", "down", "left", "right", "backspace"],
-                  id: \.self
-                ) { key in
-                  Button(key == "interrupt" ? "Ctrl+C" : key.capitalized) { send(key) }
-                    .buttonStyle(.bordered).font(.caption.monospaced())
+    TerminalOutput(screen: tab?.screen ?? "Terminal closed", size: fontSize)
+      .equatable()
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if tab?.exited == false {
+          VStack(spacing: 6) {
+            if showKeys {
+              ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                  ForEach(
+                    ["interrupt", "escape", "tab", "up", "down", "left", "right", "backspace"],
+                    id: \.self
+                  ) { key in
+                    Button(key == "interrupt" ? "Ctrl+C" : key.capitalized) { send(key) }
+                      .buttonStyle(.bordered).font(.caption.monospaced())
+                  }
                 }
-              }
-            }.disabled(sending)
-          }
-          if pasteOnly {
-            Text("Tap to insert paths. Press Return separately to run.").font(.caption)
-              .foregroundStyle(.secondary)
-          }
-          MessageInput(
-            text: $input, images: images, placeholder: "Input for \(name)",
-            supportsImages: session.state?.dock.imageInput == true,
-            sendLabel: pasteOnly ? "Insert image paths" : "Send and press Enter",
-            sending: sending, terminal: true,
-            icon: pasteOnly ? "doc.on.clipboard" : empty ? "return" : "arrow.up"
-          ) {
-            send(pasteOnly ? nil : "enter", includeText: !empty)
-          }
-        }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
-      }
-    }
-    .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-    .toolbar(.hidden, for: .tabBar)
-    .toolbar {
-      Button {
-        showKeys.toggle()
-      } label: {
-        Image(systemName: showKeys ? "keyboard.chevron.compact.down" : "keyboard")
-      }.accessibilityLabel(showKeys ? "Hide terminal keys" : "Show terminal keys")
-      Menu {
-        Button("Paste without Enter", systemImage: "doc.on.clipboard") {
-          send(nil, includeText: true)
-        }
-        .disabled(empty || sending || images.loading)
-        Button("Interrupt (Ctrl+C)", systemImage: "stop.circle") { send("interrupt") }.disabled(
-          sending)
-        Divider()
-        Button("Close session", systemImage: "xmark.circle", role: .destructive) { closing = true }
-      } label: {
-        Image(systemName: "ellipsis.circle")
-      }
-      .accessibilityLabel("Session actions").disabled(tab == nil)
-    }
-    .confirmationDialog("End this session on the computer?", isPresented: $closing) {
-      Button("Close \(name)", role: .destructive) {
-        Task {
-          if await session.send(Command(op: "close", project: project, name: name)) { dismiss() }
+              }.disabled(sending)
+            }
+            if pasteOnly {
+              Text("Tap to insert paths. Press Return separately to run.").font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            MessageInput(
+              text: $input, images: images, placeholder: "Input for \(name)",
+              supportsImages: session.state?.dock.imageInput == true,
+              sendLabel: pasteOnly ? "Insert image paths" : "Send and press Enter",
+              sending: sending, terminal: true,
+              icon: pasteOnly ? "doc.on.clipboard" : empty ? "return" : "arrow.up"
+            ) {
+              send(pasteOnly ? nil : "enter", includeText: !empty)
+            }
+          }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
         }
       }
-    }
+      .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+      .toolbar(.hidden, for: .tabBar)
+      .toolbar {
+        Button {
+          showKeys.toggle()
+        } label: {
+          Image(systemName: showKeys ? "keyboard.chevron.compact.down" : "keyboard")
+        }.accessibilityLabel(showKeys ? "Hide terminal keys" : "Show terminal keys")
+        Menu {
+          Button("Paste without Enter", systemImage: "doc.on.clipboard") {
+            send(nil, includeText: true)
+          }
+          .disabled(empty || sending || images.loading)
+          Button("Interrupt (Ctrl+C)", systemImage: "stop.circle") { send("interrupt") }.disabled(
+            sending)
+          Picker("Text size", selection: $fontSize) {
+            Text("Small").tag(13)
+            Text("Standard").tag(15)
+            Text("Large").tag(18)
+          }
+          Divider()
+          Button("Close session", systemImage: "xmark.circle", role: .destructive) {
+            closing = true
+          }
+        } label: {
+          Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Session actions").disabled(tab == nil)
+      }
+      .confirmationDialog("End this session on the computer?", isPresented: $closing) {
+        Button("Close \(name)", role: .destructive) {
+          Task {
+            if await session.send(Command(op: "close", project: project, name: name)) { dismiss() }
+          }
+        }
+      }
   }
 }
 

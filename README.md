@@ -160,7 +160,14 @@ relay is involved.
 - Pairings from earlier desktop versions used temporary certificates. Pair
   each updated desktop once to enable Resume across restarts.
 
-On iPhone, tap **+** beside terminal input, an agent reply or a team goal
+On Windows and Mac, open **New** to start a shell, Codex or Claude. Use the
+paperclip or paste an image into a terminal, team goal, team message or agent
+reply. Terminals insert quoted paths without pressing Enter. Team and agent
+drafts show removable previews. STORE Code keeps temporary JPEGs outside
+your project until you close the terminal or project.
+
+On iPhone, terminal text wraps to the screen. The session menu offers three
+text sizes. Tap **+** beside terminal input, an agent reply or a team goal
 to attach up to three images from Photos, Files or the clipboard. The phone
 sends resized JPEGs over the paired connection. The desktop adds quoted
 temporary file paths to the prompt. The receiving tool needs access to

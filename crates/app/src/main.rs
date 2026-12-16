@@ -8,6 +8,7 @@ mod editor;
 mod feedback;
 mod folders;
 mod icons;
+mod input_images;
 mod lotus;
 #[cfg(target_os = "macos")]
 mod macos;

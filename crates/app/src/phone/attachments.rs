@@ -4,7 +4,7 @@ use super::{Action, Request};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageFormat, ImageReader, Limits};
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 use tempfile::TempPath;
 
 const MAX_BYTES: usize = 1536 * 1024;
@@ -22,12 +22,7 @@ fn save(encoded: &str) -> Result<TempPath> {
     reader
         .decode()
         .context("Expected a JPEG up to 2400 pixels per side")?;
-    let mut file = tempfile::Builder::new()
-        .prefix("store-code-")
-        .suffix(".jpg")
-        .tempfile()?;
-    file.write_all(&bytes)?;
-    Ok(file.into_temp_path())
+    crate::input_images::temporary_jpeg(&bytes)
 }
 
 pub(super) fn prepare(request: &mut Request, retained: usize) -> Result<Vec<TempPath>> {
@@ -49,21 +44,7 @@ pub(super) fn prepare(request: &mut Request, retained: usize) -> Result<Vec<Temp
     let mut files = Vec::new();
     for encoded in request.images.drain(..) {
         let file = save(&encoded)?;
-        let path = file
-            .to_str()
-            .context("Temporary path must be valid Unicode")?;
-        // Double quotes handle spaces in the default Mac and Windows shells.
-        // Reject environment expansion and control characters in the temp root.
-        ensure!(
-            !path.contains(['"', '$', '`', '%', '!']) && !path.chars().any(char::is_control),
-            "Use a temporary directory without shell expansions"
-        );
-        if !input.is_empty() && !input.ends_with(char::is_whitespace) {
-            input.push(' ');
-        }
-        input.push('"');
-        input.push_str(path);
-        input.push('"');
+        crate::input_images::append_path(input, &file);
         files.push(file);
     }
     Ok(files)
