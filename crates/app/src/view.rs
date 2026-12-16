@@ -97,7 +97,8 @@ impl Workspace {
             dir.to_owned()
         };
         let path = path.to_owned();
-        let mark = if clean {
+        let document = store_code_core::document::untracked(&path);
+        let mark = if clean || document {
             ""
         } else {
             match p.changes.status(&path) {
@@ -112,6 +113,7 @@ impl Workspace {
             "↻" => "Changed since review",
             "!" => "Unavailable",
             "•" => "Pending",
+            _ if document => "Document, not tracked for review",
             _ => "Unchanged",
         };
         let hint = format!("{path}   ·   {description}");
@@ -320,7 +322,10 @@ impl Workspace {
                             return;
                         }
                         let p = &mut this.projects[index];
-                        if p.changes.has_change(&path) {
+                        // Documents open to read. Their edits are in All changes.
+                        let read = store_code_core::document::untracked(&path)
+                            && !matches!(kind, "Deleted" | "Unavailable");
+                        if p.changes.has_change(&path) && !read {
                             p.open_change(&path);
                             cx.notify();
                         } else {
@@ -780,6 +785,9 @@ impl Workspace {
         let index = self.active;
         let p = self.current();
         let status = p.changes.status(path);
+        if store_code_core::document::untracked(path) {
+            return div().into_any_element();
+        }
         if status == ReviewStatus::Unavailable || p.error.is_some() {
             return div()
                 .text_xs()

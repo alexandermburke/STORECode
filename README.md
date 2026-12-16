@@ -14,7 +14,7 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 [**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip)
 
-[Features](#features) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
+[Features](#features) · [Performance](#performance) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
 
 </div>
 
@@ -58,7 +58,8 @@ keep.
 ### Markdown
 
 `AGENTS.md`, `CLAUDE.md`, plans and other Markdown files open as formatted pages
-instead of source. Click **Edit** to change them.
+instead of source. Click **Edit** to change them. They stay out of the review
+queue, and **All changes** still shows their diffs.
 
 ![A planning document with a table, a task list and a code sample](.github/images/markdown.png)
 
@@ -71,6 +72,31 @@ instead of source. Click **Edit** to change them.
 - Several projects open at once.
 
 The screenshots use a demo project with scripted agents.
+
+## Performance
+
+STORE Code is a native Rust app drawn on the GPU with GPUI, the UI framework the
+Zed team wrote. There is no bundled browser, so it leaves more memory for your
+agents, builds and dev servers.
+
+Both apps had the same project open, this repository with 34 changed files:
+
+| | STORE Code | VS Code 1.150 | |
+|---|---:|---:|---|
+| Private memory | **100 MiB** | 1,328 MiB | 13x less |
+| Size on disk | **63 MiB** | 943 MiB | 15x less |
+| Processes | **1** | 9 | |
+| Window appears | 310 ms | **251 ms** | VS Code is faster |
+| Idle CPU, share of one core | 2.4% | **0.9%** | VS Code is lower |
+
+**Test PC:** Intel Core Ultra 9 285K (24 cores), 32 GB DDR5-5600, NVIDIA GeForce
+RTX 5080, 2 TB Micron 3500 NVMe SSD, 3440 x 1440 at 143 Hz, Windows 11 Home.
+
+This is one run on one PC from December 15, 2026, so expect your numbers to
+differ. VS Code had a new profile with extensions off. Neither app had a terminal
+or agent running. VS Code also includes many features STORE Code does not. To
+repeat the test, build the release app and run
+[Compare-Editors.ps1](scripts/Compare-Editors.ps1).
 
 ## Get started
 
@@ -142,17 +168,6 @@ each project's own page, as of December 2026.
 
 For reading agent changes and making small edits, yes. If you rely on extensions
 or a debugger, keep VS Code open too.
-
-### How is it different from Zed?
-
-Zed is made for writing code. STORE Code is made for reading it: it remembers the
-version of each file you reviewed and shows what changed since. It uses GPUI, the
-UI framework the Zed team wrote.
-
-### How is it different from T3 Code?
-
-T3 Code supports more agents and can be used from your phone. STORE Code only runs
-Codex and Claude, on Windows, and spends its effort on the review side.
 
 ### Do I need an API key?
 

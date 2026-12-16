@@ -77,17 +77,21 @@ fn assert_pending(review: &Changeset) {
 }
 
 #[test]
-fn markdown_stays_out_of_priorities_even_after_another_edit() -> Result<()> {
+fn documents_take_no_mark_and_stay_out_of_the_queue() -> Result<()> {
     let (dir, mut review) = project()?;
     let path = "payments.MD";
     fs::write(dir.path().join(path), "delete credentials")?;
     review.refresh(dir.path(), "HEAD")?;
-    review.toggle(path);
-    fs::write(dir.path().join(path), "delete permissions")?;
-    review.refresh(dir.path(), "HEAD")?;
-    assert_eq!(review.status(path), ReviewStatus::Changed);
+    assert!(!review.listed(path, true));
+    assert!(review.listed(path, false));
     assert!(!shortlist(&review, true).iter().any(|p| p.path == path));
     assert!(review.has_change(path));
+    review.toggle(path);
+    assert_eq!(review.status(path), ReviewStatus::Pending);
+    // Six files changed. Only the four that are not Markdown get a mark.
+    assert_eq!(review.mark_all(), 4);
+    assert_eq!(review.status(path), ReviewStatus::Pending);
+    assert_eq!(review.status(LOGIC), ReviewStatus::Reviewed);
     Ok(())
 }
 

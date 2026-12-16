@@ -1,5 +1,15 @@
 //! Markdown documents that open as a formatted page instead of code.
 
+/// Prose that is read, not reviewed. It gets no review mark and never counts
+/// as pending. MDX and plain text stay tracked, since both can drive a build.
+pub fn untracked(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        ["md", "markdown", "mdown", "mkd", "rst", "adoc"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
 /// What kind of document a path is, or `None` for code and other files.
 /// Instructions for agents and planning documents get their own label.
 pub fn document(path: &str) -> Option<&'static str> {
@@ -81,6 +91,16 @@ pub fn link(from: &str, url: &str) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prose_is_untracked_but_build_inputs_are_not() {
+        for path in ["AGENTS.md", "docs/Payments.MD", "guide.rst", "a.adoc"] {
+            assert!(untracked(path), "{path}");
+        }
+        for path in ["src/main.rs", "page.mdx", "requirements.txt", "md"] {
+            assert!(!untracked(path), "{path}");
+        }
+    }
 
     #[test]
     fn markdown_is_labeled_by_its_purpose() {

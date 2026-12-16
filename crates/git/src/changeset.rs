@@ -13,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use store_code_core::document::untracked;
 use store_code_core::review::{ReviewFile, ReviewSession, ReviewStatus};
 
 #[derive(Default, Clone)]
@@ -240,13 +241,14 @@ impl Changeset {
     }
 
     /// Whether a file belongs in the review. The queue leaves out reviewed
-    /// files, and files such as images that have no text to read or mark.
+    /// files, documents, and files such as images that have no text to mark.
     pub fn listed(&self, path: &str, since: bool) -> bool {
         !since
-            || matches!(
-                self.status(path),
-                ReviewStatus::Pending | ReviewStatus::Changed
-            )
+            || (!untracked(path)
+                && matches!(
+                    self.status(path),
+                    ReviewStatus::Pending | ReviewStatus::Changed
+                ))
     }
 
     pub fn before(&self, path: &str, since: bool) -> Option<&str> {

@@ -531,7 +531,8 @@ impl ReviewLayout {
         let mut width = 0;
         for file in changes.files() {
             let status = changes.status(&file.path);
-            if matches!(status, ReviewStatus::Pending | ReviewStatus::Changed) {
+            let tracked = !store_code_core::document::untracked(&file.path);
+            if tracked && matches!(status, ReviewStatus::Pending | ReviewStatus::Changed) {
                 layout.markable += 1;
             }
             if status == ReviewStatus::Reviewed {

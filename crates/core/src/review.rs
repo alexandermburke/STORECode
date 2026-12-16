@@ -1,4 +1,5 @@
 //! Review a sequence of complete snapshots from one project at one pinned base.
+use crate::document::untracked;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
@@ -56,6 +57,8 @@ impl ReviewSession {
     /// files with an issue. Keep the old snapshot if the scan itself failed.
     pub fn replace(&mut self, mut files: Vec<ReviewFile>) {
         self.statuses.clear();
+        // Drop marks saved before documents left the review.
+        self.marks.retain(|path, _| !untracked(path));
         for file in &files {
             let status = match self.marks.get(&file.path) {
                 _ if file.issue.is_some() => ReviewStatus::Unavailable,
@@ -107,7 +110,11 @@ impl ReviewSession {
     }
 
     /// Mark the displayed version, or clear its mark if already reviewed.
+    /// Documents take no mark.
     pub fn toggle(&mut self, path: &str) {
+        if untracked(path) {
+            return;
+        }
         match self.status(path) {
             ReviewStatus::Unavailable => {}
             ReviewStatus::Reviewed => {
@@ -138,12 +145,12 @@ impl ReviewSession {
     }
 
     /// Mark every displayed version that still needs review. Keep existing
-    /// marks, skip unavailable files and acknowledge reversals. Return the
+    /// marks, skip documents and unavailable files, and acknowledge reversals. Return the
     /// number of files marked.
     pub fn mark_all(&mut self) -> usize {
         let mut count = 0;
         let mut reverted = false;
-        for file in self.files.iter() {
+        for file in self.files.iter().filter(|f| !untracked(&f.path)) {
             match self.status(&file.path) {
                 ReviewStatus::Unavailable | ReviewStatus::Reviewed => continue,
                 ReviewStatus::Changed if self.marks[&file.path].reverted => {

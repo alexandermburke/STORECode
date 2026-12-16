@@ -357,7 +357,11 @@ impl Workspace {
                     .rev()
                     .find(|msg| msg.from == *name || msg.to == *name);
                 let text = latest
-                    .map(|msg| format!("{} → {}   {}", msg.from, msg.to, msg.body))
+                    .map(|msg| {
+                        // The row has a fixed height, so only one line fits.
+                        let body = store_code_agents::orchestrate::one_line(&msg.body, 240);
+                        format!("{} → {}   {body}", msg.from, msg.to)
+                    })
                     .unwrap_or_else(|| "No messages yet".to_owned());
                 let id = name.clone();
                 body = body.child(
@@ -401,7 +405,7 @@ impl Workspace {
                                 }))
                                 .child(if alive { "Open" } else { "Closed" }),
                         )
-                        .child(div().flex_1().truncate().child(text))
+                        .child(div().flex_1().min_w_0().truncate().child(text))
                         .when_some(tab, |b, index| {
                             b.child(
                                 icon_button(
