@@ -92,6 +92,8 @@ enum LinkSmoke {
     // The host breaks this socket. A fresh snapshot must arrive automatically.
     try await waitFor { restored.state?.revision == 5 && !restored.reconnecting }
     precondition(restored.state?.review?.pendingFocus.count == 2)
+    precondition(restored.state?.review?.pendingFocus.first?.priority == "Medium")
+    precondition(restored.state?.review?.pendingFocus.last?.priority == nil)
     let marked = await restored.send(Command(op: "mark", project: 1, path: "test.rs", revision: 5))
     precondition(marked && restored.state?.review?.pendingFocus.isEmpty == true)
     precondition(restored.state?.review?.pending.isEmpty == true)

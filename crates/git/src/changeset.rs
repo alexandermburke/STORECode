@@ -348,12 +348,11 @@ mod tests {
             file("a.rs", None),
             file("wear.png", Some("Binary file")),
         ]);
-        assert_eq!(queue(&changes), ["a.rs"]);
+        assert!(changes.listed("a.rs", true));
+        assert!(queue(&changes).is_empty());
         assert!(!changes.listed("wear.png", true));
         assert!(changes.listed("wear.png", false));
-        assert!(crate::plan::shortlist(&changes, false)
-            .iter()
-            .any(|pick| pick.path == "wear.png"));
+        assert!(crate::plan::shortlist(&changes, false).is_empty());
         changes.toggle("a.rs");
         assert!(queue(&changes).is_empty());
         changes.replace(vec![file("a.rs", None), file("wear.png", None)]);

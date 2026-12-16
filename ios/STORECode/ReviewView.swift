@@ -1,5 +1,23 @@
 import SwiftUI
 
+struct PriorityBadge: View {
+  let level: String
+  private var tint: Color {
+    switch level {
+    case "High": .red
+    case "Medium": .orange
+    default: .secondary
+    }
+  }
+  var body: some View {
+    Text(level).font(.caption.weight(.semibold)).foregroundStyle(tint)
+      .padding(.horizontal, 7).padding(.vertical, 3)
+      .background(tint.opacity(0.14), in: Capsule())
+      .fixedSize()
+      .accessibilityLabel("\(level) priority")
+  }
+}
+
 private struct ReviewDestination: Hashable {
   let project: UInt64
   let path: String
@@ -41,7 +59,15 @@ struct ReviewView: View {
                   project: snapshot.active, path: pick.path, since: true, block: pick.block)
               ) {
                 VStack(alignment: .leading, spacing: 6) {
-                  FileLabel(path: pick.path)
+                  HStack {
+                    FileLabel(path: pick.path)
+                    Spacer()
+                    if let level = pick.priority
+                      ?? review.files.first(where: { $0.path == pick.path })?.priority
+                    {
+                      PriorityBadge(level: level)
+                    }
+                  }
                   Text(pick.label).font(.caption.bold()).foregroundStyle(Color.accentColor)
                   Text(pick.question).font(.subheadline).foregroundStyle(.secondary)
                 }.padding(.vertical, 4)
@@ -50,7 +76,8 @@ struct ReviewView: View {
             if steps.isEmpty {
               Text(
                 review.pending.isEmpty
-                  ? "All caught up." : "No focus steps. See Pending for the remaining files."
+                  ? "All caught up."
+                  : "No decisions left in Focus. See Pending for the remaining files."
               ).foregroundStyle(.secondary)
             }
           } else {
@@ -65,7 +92,7 @@ struct ReviewView: View {
                   FileLabel(path: file.path)
                   HStack {
                     Text(file.markable ? file.status : file.kind)
-                    Text(file.priority).foregroundStyle(.secondary)
+                    PriorityBadge(level: file.priority)
                     Spacer()
                     Text("+\(file.added)").foregroundStyle(.green)
                     Text("−\(file.removed)").foregroundStyle(.red)
@@ -119,6 +146,10 @@ struct DiffView: View {
     return diff.blocks[block]
   }
   private var change: Change? { session.state?.review?.files.first { $0.path == path } }
+  private var priority: String? {
+    guard let block, !complete else { return nil }
+    return session.state?.review?.focus.first { $0.path == path && $0.block == block }?.priority
+  }
   private var stale: Bool { session.state?.revision != diff?.revision }
   private func load() async {
     do {
@@ -168,6 +199,18 @@ struct DiffView: View {
       }
     }
     .navigationTitle((path as NSString).lastPathComponent)
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if let change {
+        HStack {
+          PriorityBadge(level: priority ?? change.priority)
+          Text(change.markable ? change.status : change.kind).font(.caption).foregroundStyle(
+            .secondary)
+          Spacer()
+          Text("+\(change.added)").foregroundStyle(.green)
+          Text("−\(change.removed)").foregroundStyle(.red)
+        }.font(.caption.monospacedDigit()).padding(.horizontal).padding(.vertical, 6)
+      }
+    }
     .toolbar {
       NavigationLink {
         SourceView(location: .computer(project, path))

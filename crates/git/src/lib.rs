@@ -6,6 +6,7 @@
 
 pub mod changeset;
 pub mod context;
+mod decision;
 pub mod diff;
 pub mod evidence;
 pub mod focus;

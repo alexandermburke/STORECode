@@ -520,7 +520,7 @@ fn review(changes: &Changeset) -> Value {
         .into_iter()
         .map(|p| {
             let step = &changes.diff(&p.path, true).blocks[p.block];
-            json!({"path":p.path,"block":p.block,"question":step.question,"label":step.label})
+            json!({"path":p.path,"block":p.block,"question":step.question,"label":step.label,"priority":step.level().label()})
         })
         .collect();
     json!({"files":files,"focus":focus,"unchanged":changes.unchanged})
@@ -673,7 +673,7 @@ mod tests {
                 data["review"] = json!({
                     "files":[{"path":"test.rs","kind":"Modified","priority":"High","added":2,
                         "removed":1,"status":status,"markable":true,"queued":true}],
-                    "focus":[{"path":"test.rs","label":"Logic","question":"First","block":0},
+                    "focus":[{"path":"test.rs","label":"Logic","question":"First","block":0,"priority":"Medium"},
                              {"path":"test.rs","label":"Logic","question":"Second","block":1}],
                     "unchanged":[]
                 });

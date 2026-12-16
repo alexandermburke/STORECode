@@ -294,7 +294,7 @@ final class Session: ObservableObject {
           confirmed.review?.acknowledge(command)
           state = confirmed
         }
-        // Ask for all steps, including those below the previous shortlist.
+        // Sync the remaining decisions and file counts with the host.
         // A failed read can be retried on the next poll. Never retry a toggle.
         requireReview = true
         do { try await refresh() } catch {

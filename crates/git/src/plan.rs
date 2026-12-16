@@ -6,7 +6,6 @@ use crate::{
     priority::classify,
     steps::split_steps,
 };
-use store_code_core::review::ReviewStatus;
 
 /// How soon a change deserves attention. Sorts with the most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,7 +66,6 @@ pub struct Step {
     pub question: &'static str,
     pub notes: Vec<(usize, String)>,
     pub rank: u8,
-    pub deferred: bool,
     pub decision: bool,
 }
 
@@ -78,6 +76,7 @@ pub(crate) fn build_steps(
     notes: &[(usize, &str)],
     tests: (Option<usize>, Option<usize>),
 ) -> Vec<Step> {
+    let source = crate::decision::Source::new(path);
     let mut steps = Vec::new();
     for (index, &header) in headers.iter().enumerate() {
         let slice = &lines[header..headers.get(index + 1).copied().unwrap_or(lines.len())];
@@ -87,17 +86,38 @@ pub(crate) fn build_steps(
             let mut tests_only = true;
             let mut suggestions = Vec::new();
             let rows = aligned[range].to_vec();
-            for pair in &rows {
+            let mut targets = Vec::new();
+            let mut decision = None;
+            for (row, pair) in rows.iter().enumerate() {
+                // Adding a final newline can emit the same declaration twice.
+                let formatting = matches!((pair.before.map(|i| &slice[i]), pair.after.map(|i| &slice[i])),
+                    (Some(DiffLine::Removed {text: a, ..}), Some(DiffLine::Added {text: b, ..})) if a.trim() == b.trim());
+                let mut check = |text: &str| {
+                    if formatting {
+                        return;
+                    }
+                    if let Some(found) = source.as_ref().and_then(|s| s.decision(text)) {
+                        decision.get_or_insert(found);
+                        targets.push(row);
+                    }
+                };
                 if let Some(DiffLine::Removed { text, old }) = pair.before.map(|i| &slice[i]) {
-                    tests_only &= tests.0.is_some_and(|start| *old as usize >= start);
+                    if tests.0.is_none_or(|start| (*old as usize) < start) {
+                        tests_only = false;
+                        check(text);
+                    }
                     edits.push(text.as_str());
                 }
                 if let Some(DiffLine::Added { new, text }) = pair.after.map(|i| &slice[i]) {
-                    tests_only &= tests.1.is_some_and(|start| *new as usize >= start);
+                    if tests.1.is_none_or(|start| (*new as usize) < start) {
+                        tests_only = false;
+                        check(text);
+                    }
                     edits.push(text.as_str());
                     for &(line, why) in notes {
                         if line == *new as usize + 1 {
                             suggestions.push((line, why.to_owned()));
+                            targets.push(row);
                         }
                     }
                 }
@@ -107,50 +127,8 @@ pub(crate) fn build_steps(
             } else {
                 classify(path, &edits)
             };
-            let is_decision = |s: &str| {
-                let line = s.trim_start();
-                [
-                    "if ", "if(", "else ", "match ", "return ", "throw ", "case ", "assert",
-                    "ensure!", "WHERE ", "where ",
-                ]
-                .iter()
-                .any(|key| line.starts_with(key))
-                    || line.contains("=>")
-                    || line.contains("?.")
-            };
-            let decision = edits.iter().any(|s| is_decision(s));
-            let mut targets = Vec::new();
-            for (i, row) in rows.iter().enumerate() {
-                for ix in [row.before, row.after].into_iter().flatten() {
-                    let text = match &slice[ix] {
-                        DiffLine::Added { new, text } => {
-                            if suggestions.iter().any(|(n, _)| *n == *new as usize + 1) {
-                                targets.push(i);
-                            }
-                            text
-                        }
-                        DiffLine::Removed { text, .. } => text,
-                        _ => continue,
-                    };
-                    if priority.rank == 0 && classify("source", &[text]).rank == 0 {
-                        targets.push(i);
-                    }
-                }
-            }
-            if targets.is_empty() && priority.rank != 0 {
-                if let Some(i) = rows.iter().position(|r| {
-                    [r.before, r.after]
-                        .into_iter()
-                        .flatten()
-                        .any(|idx| match &slice[idx] {
-                            DiffLine::Added { text, .. } | DiffLine::Removed { text, .. } => {
-                                is_decision(text)
-                            }
-                            _ => false,
-                        })
-                }) {
-                    targets.push(i);
-                }
+            if priority.deferred {
+                decision = None;
             }
             let spotlight = match (targets.first(), targets.last()) {
                 (Some(&a), Some(&b)) => a.saturating_sub(2)..(b + 3).min(rows.len()),
@@ -160,12 +138,15 @@ pub(crate) fn build_steps(
                 spotlight,
                 rows,
                 header,
-                label: priority.label,
-                question: priority.reason,
+                label: decision.map_or(priority.label, |d| d.label),
+                question: decision.map_or(priority.reason, |d| d.question),
                 notes: suggestions,
-                rank: priority.rank,
-                deferred: priority.deferred,
-                decision,
+                rank: if decision.is_some() {
+                    priority.rank.min(1)
+                } else {
+                    priority.rank
+                },
+                decision: decision.is_some(),
             });
         }
     }
@@ -178,85 +159,47 @@ pub struct Pick {
     pub block: usize,
 }
 
-/// Keep every sensitive or agent-nominated step. Without an agent guide,
-/// surface a small set of representative decisions across different files.
+/// Pick one concrete design decision per file. Select against the whole diff
+/// before filtering reviewed files, so completing one never promotes another.
 pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
-    let mut required = Vec::new();
-    let mut candidates = Vec::new();
-    let mut guided = false;
-    for file in changes.files() {
-        let path = &file.path;
-        let status = changes.status(path);
-        if !changes.listed(path, since) {
-            continue;
-        }
-        let diff = changes.diff(path, since);
-        if crate::priority::markdown(path) && !diff.blocks.iter().any(|s| !s.notes.is_empty()) {
-            continue;
-        }
-        let mut best = None;
-        let mut flagged = false;
-        for (block, step) in diff.blocks.iter().enumerate() {
-            if !step.notes.is_empty() || step.rank == 0 {
-                guided |= !step.notes.is_empty();
-                required.push((
-                    step.notes.is_empty(),
-                    Pick {
-                        path: path.clone(),
-                        block,
-                    },
-                ));
-                flagged = true;
-            } else if !step.deferred {
-                let key = (!step.decision, step.rank, block);
-                if best.is_none_or(|current| key < current) {
-                    best = Some(key);
-                }
-            }
-        }
-        let sensitive_path = diff.blocks.is_empty() && classify(path, &[]).rank == 0;
-        if sensitive_path
-            || status == ReviewStatus::Unavailable
-            || (status == ReviewStatus::Changed && !flagged)
-        {
-            required.push((
-                true,
+    const LIMIT: usize = 3;
+    let best = |steps: &[Step]| {
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.decision)
+            .map(|(index, step)| (step.notes.is_empty(), step.level(), index))
+            .min()
+    };
+    let mut files: Vec<_> = changes
+        .files()
+        .iter()
+        .filter_map(|file| {
+            let path = file.path.as_str();
+            let (local, level, _) = best(&changes.diff(path, false).blocks)?;
+            Some((local, level, path))
+        })
+        .collect();
+    files.sort_unstable();
+    let mut picks: Vec<_> = files
+        .into_iter()
+        .take(LIMIT)
+        .filter(|(_, _, path)| changes.listed(path, since))
+        .filter_map(|(_, _, path)| {
+            // A file can have a different block layout after a later edit.
+            let (local, level, block) = best(&changes.diff(path, since).blocks)?;
+            Some((
+                local,
+                level,
                 Pick {
-                    path: path.clone(),
-                    block: best.map_or(0, |(_, _, i)| i),
+                    path: path.to_owned(),
+                    block,
                 },
-            ));
-        } else if !flagged {
-            if let Some((weak, rank, block)) = best {
-                candidates.push((
-                    (weak, rank),
-                    Pick {
-                        path: path.clone(),
-                        block,
-                    },
-                ));
-            }
-        }
-    }
-    required.sort_by_key(|(key, _)| *key);
-    let noted = required.partition_point(|(independent, _)| !independent);
-    let mut picks: Vec<_> = required.into_iter().map(|(_, pick)| pick).collect();
-    if !guided {
-        candidates.sort_by_key(|(key, _)| *key);
-        picks.extend(
-            candidates
-                .into_iter()
-                .take(5usize.saturating_sub(picks.len()))
-                .map(|(_, p)| p),
-        );
-    }
-    // Agent notes stay first, then the most urgent change leads.
-    picks[noted..].sort_by_key(|pick| {
-        let steps = &changes.diff(&pick.path, since).blocks;
-        let step = steps.get(pick.block).map(Step::level);
-        step.unwrap_or_else(|| file_level(&pick.path, steps))
-    });
-    picks
+            ))
+        })
+        .collect();
+    picks.sort_by_key(|(local, level, _)| (*local, *level));
+    picks.into_iter().map(|(_, _, pick)| pick).collect()
 }
 
 #[cfg(test)]

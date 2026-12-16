@@ -127,7 +127,7 @@ impl Workspace {
         let p = self.current();
         let toggle = button(
             if p.expanded {
-                "Back to priorities"
+                "Back to decisions"
             } else {
                 "Show all steps"
             },
@@ -151,10 +151,8 @@ impl Workspace {
                 .flex_col()
                 .items_start()
                 .gap_3()
-                .child(format!(
-                    "No priority matches. {} other steps are available for review.",
-                    p.layout.every.len()
-                ))
+                .child("No architecture or infrastructure decisions in Focus.")
+                .child("Use Continuous to review the full diff.")
                 .child(toggle)
                 .into_any_element();
         };

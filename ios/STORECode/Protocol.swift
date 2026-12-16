@@ -147,6 +147,7 @@ struct Change: Decodable, Identifiable {
 }
 struct Focus: Decodable, Identifiable {
   let path, label, question: String
+  let priority: String?
   let block: Int
   var id: String { "\(path):\(block)" }
 }

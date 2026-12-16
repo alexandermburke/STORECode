@@ -9,6 +9,7 @@ struct FilesView: View {
   @State private var opened = Set<String>()
   @State private var query = ""
   @State private var selected: String?
+  @State private var priorities = [String: String]()
 
   init(snapshot: Snapshot) {
     self.snapshot = snapshot
@@ -55,7 +56,7 @@ struct FilesView: View {
                 }
               }.onAppear { selected = row.path }
             } label: {
-              FileLine(row: row)
+              FileLine(row: row, priority: priorities[row.path])
             }
             .listRowBackground(selected == row.path ? Color.accentColor.opacity(0.15) : Color.clear)
             .contextMenu {
@@ -67,7 +68,10 @@ struct FilesView: View {
               ShareLink("Share file path", item: row.path)
             }
             .accessibilityLabel(row.path)
-            .accessibilityValue(row.kind ?? "Unchanged")
+            .accessibilityValue(
+              [row.kind ?? "Unchanged", priorities[row.path].map { "\($0) priority" }].compactMap {
+                $0
+              }.joined(separator: ", "))
           }
         }
         .listRowSeparator(.hidden)
@@ -113,6 +117,8 @@ struct FilesView: View {
       }.value
       guard !Task.isCancelled else { return }
       if tree == nil { opened = (try? JSONDecoder().decode(Set<String>.self, from: stored)) ?? [] }
+      priorities = Dictionary(
+        review.files.map { ($0.path, $0.priority) }, uniquingKeysWith: { _, new in new })
       tree = built
       loadedRevision = snapshot.revision
       rows = built.visible(opened: opened, query: query)
@@ -153,6 +159,7 @@ private struct FolderLine: View {
 
 private struct FileLine: View {
   let row: FolderTree.Row
+  let priority: String?
   private var tint: Color {
     switch row.marker {
     case "A": .green
@@ -191,6 +198,7 @@ private struct FileLine: View {
       Image(systemName: style.0).foregroundStyle(style.1).frame(width: 20)
       Text(verbatim: row.label).lineLimit(1).truncationMode(.middle).foregroundStyle(tint)
       Spacer()
+      if let priority { PriorityBadge(level: priority) }
       Text(row.marker).font(.caption.monospaced().bold()).foregroundStyle(tint)
     }.padding(.leading, 22 + CGFloat(min(row.depth, 10)) * 14).frame(minHeight: 42)
   }

@@ -33,9 +33,12 @@ reading agent changes. It also runs fine next to any of them.
 
 ### Reviewing changes
 
-**Focus** picks out the changes most worth checking and shows them one at a time,
-side by side. **Continuous** is the whole diff in one scroll. Use whichever
-suits the change.
+**Focus** looks for design decisions in changed lines, such as a database
+migration, an access rule, a service contract or deployment configuration.
+It selects up to three files from the full diff, one decision per file. Marking
+a file reviewed shrinks that list. Routine edits can leave Focus empty.
+**Continuous** shows the full diff. On iPhone, use **Pending** for the rest
+of the queue and **All changes** to revisit reviewed files.
 
 ![Stepping through the highest priority changes, marking files reviewed and switching to Continuous](.github/images/focus.gif)
 
