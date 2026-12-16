@@ -375,7 +375,7 @@ impl Project {
 
     pub fn open_change(&mut self, path: &str) {
         self.source = None;
-        if self.since && self.changes.status(path) == ReviewStatus::Reviewed {
+        if !self.changes.listed(path, self.since) {
             self.since = false;
             self.layout = ReviewLayout::new(&self.changes, false);
         }
@@ -493,6 +493,8 @@ pub struct ReviewLayout {
     pub reviewed: usize,
     /// Files a reviewer can still mark. Excludes unavailable files.
     pub markable: usize,
+    /// Binary and other files without a text comparison.
+    pub unreadable: usize,
     pub widest: usize,
     pub added: usize,
     pub removed: usize,
@@ -534,9 +536,12 @@ impl ReviewLayout {
             }
             if status == ReviewStatus::Reviewed {
                 layout.reviewed += 1;
-                if since {
-                    continue;
-                }
+            }
+            if status == ReviewStatus::Unavailable {
+                layout.unreadable += 1;
+            }
+            if !changes.listed(&file.path, since) {
+                continue;
             }
             let diff = changes.diff(&file.path, since);
             layout

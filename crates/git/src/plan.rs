@@ -136,7 +136,7 @@ pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
     for file in changes.files() {
         let path = &file.path;
         let status = changes.status(path);
-        if since && status == ReviewStatus::Reviewed {
+        if !changes.listed(path, since) {
             continue;
         }
         let diff = changes.diff(path, since);

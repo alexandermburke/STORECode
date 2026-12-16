@@ -351,7 +351,7 @@ impl Workspace {
             } else if p.error.is_some() {
                 "Error".into()
             } else {
-                format!("{} pending", p.changes.files().len() - p.layout.reviewed)
+                format!("{} pending", p.layout.markable)
             };
             projects = projects.child(
                 hover(("project", i))
@@ -953,7 +953,15 @@ impl Workspace {
                     .into(),
             )
         } else if p.layout.rows == 0 {
-            Some("All caught up. Use All changes to revisit reviewed files.".into())
+            Some(match p.layout.unreadable {
+                0 => "All caught up. Use All changes to revisit reviewed files.".to_owned(),
+                1 => {
+                    "All caught up. 1 file has no text to review. See it in All changes.".to_owned()
+                }
+                n => format!(
+                    "All caught up. {n} files have no text to review. See them in All changes."
+                ),
+            })
         } else {
             None
         };
@@ -1056,8 +1064,11 @@ impl Render for Workspace {
                     .child(format!(
                         "{} of {} reviewed",
                         p.layout.reviewed,
-                        p.changes.files().len()
+                        p.layout.reviewed + p.layout.markable
                     ))
+                    .when(p.layout.unreadable > 0, |d| {
+                        d.child(format!("{} not shown", p.layout.unreadable))
+                    })
                     .child(
                         div()
                             .text_color(rgb(theme::SUCCESS))

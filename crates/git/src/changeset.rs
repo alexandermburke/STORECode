@@ -239,6 +239,16 @@ impl Changeset {
         self.session.status(path)
     }
 
+    /// Whether a file belongs in the review. The queue leaves out reviewed
+    /// files, and files such as images that have no text to read or mark.
+    pub fn listed(&self, path: &str, since: bool) -> bool {
+        !since
+            || matches!(
+                self.status(path),
+                ReviewStatus::Pending | ReviewStatus::Changed
+            )
+    }
+
     pub fn before(&self, path: &str, since: bool) -> Option<&str> {
         if since && self.status(path) == ReviewStatus::Changed {
             return self.session.reviewed_version(path).flatten();
@@ -315,6 +325,37 @@ mod tests {
         assert!(!changes.has_change("b"));
         assert_eq!(changes.mark_all(), 0);
         assert_eq!(changes.review_generation(), 2);
+    }
+
+    #[test]
+    fn files_without_text_stay_out_of_the_queue_until_they_can_be_read() {
+        let file = |path: &str, issue: Option<&str>| ReviewFile {
+            path: path.into(),
+            before: None,
+            after: issue.is_none().then(|| "text".into()),
+            issue: issue.map(str::to_owned),
+        };
+        let queue = |changes: &Changeset| -> Vec<String> {
+            crate::plan::shortlist(changes, true)
+                .into_iter()
+                .map(|pick| pick.path)
+                .collect()
+        };
+        let mut changes = Changeset::default();
+        changes.replace(vec![
+            file("a.rs", None),
+            file("wear.png", Some("Binary file")),
+        ]);
+        assert_eq!(queue(&changes), ["a.rs"]);
+        assert!(!changes.listed("wear.png", true));
+        assert!(changes.listed("wear.png", false));
+        assert!(crate::plan::shortlist(&changes, false)
+            .iter()
+            .any(|pick| pick.path == "wear.png"));
+        changes.toggle("a.rs");
+        assert!(queue(&changes).is_empty());
+        changes.replace(vec![file("a.rs", None), file("wear.png", None)]);
+        assert!(changes.listed("wear.png", true));
     }
 
     #[test]
