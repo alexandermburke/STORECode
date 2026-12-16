@@ -294,7 +294,8 @@ impl Workspace {
                         let first = dock.tabs.len();
                         dock.serial += sessions.len();
                         if let Some(goal) = goal {
-                            dock.team.goal = Some(Team::editor(window, cx, String::new()));
+                            dock.team.goal =
+                                Some(Team::editor(window, cx, String::new(), team_panel::MESSAGE));
                             dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
                                 owned: true,
