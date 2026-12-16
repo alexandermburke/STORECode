@@ -1,6 +1,6 @@
-//! Exercise committed text and the separate Enter key against a local ConPTY.
+//! Exercise committed text and the separate Enter key against a local PTY.
 //! The fixture reads literal lines, so the response never runs as shell code.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use anyhow::Result;
 use std::time::{Duration, Instant};
@@ -31,6 +31,20 @@ fn typed_reply_replaces_suggestion_and_is_submitted_once() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let terminal = InteractiveTerminal::spawn(SpawnOptions {
         cwd: &cwd,
+        #[cfg(target_os = "macos")]
+        command: [
+            "/bin/sh",
+            "-c",
+            r#"echo 'Suggested reply: Accept'
+               IFS= read -r reply
+               echo "Reply<${reply:-Accept}>"
+               IFS= read -r next
+               echo "Next<$next>"
+               echo Complete"#,
+        ]
+        .map(String::from)
+        .into(),
+        #[cfg(windows)]
         command: [
             "powershell.exe",
             "-NoLogo",

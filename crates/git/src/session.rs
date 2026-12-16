@@ -73,7 +73,7 @@ impl Session {
     }
 }
 
-/// `%LOCALAPPDATA%\STORECode\session-v1.json`.
+/// Session file beside the encrypted review directory in local app data.
 pub fn default_path() -> Result<PathBuf> {
     Ok(crate::review_store::directory()?
         .parent()

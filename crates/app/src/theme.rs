@@ -43,5 +43,13 @@ pub const DIFF_CURRENT: u32 = 0x1f2f40;
 /// Terminal text selection, as in Windows Terminal.
 pub const TERMINAL_SELECTION: u32 = 0x264f78;
 
-pub const UI_FONT: &str = "Segoe UI";
-pub const MONO_FONT: &str = "Cascadia Mono";
+pub const UI_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Segoe UI"
+};
+pub const MONO_FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "Cascadia Mono"
+};

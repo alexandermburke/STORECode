@@ -584,16 +584,20 @@ impl Workspace {
                             .child("Projects"),
                     )
                     .child(
-                        icon_button("add-project", IconName::FolderOpen, "Add project (Ctrl+O)")
-                            .w_auto()
-                            .px_2()
-                            .gap_2()
-                            .child("Add project")
-                            .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
-                            ),
+                        icon_button(
+                            "add-project",
+                            IconName::FolderOpen,
+                            chrome::shortcut("Add project (Ctrl+O)", "Add project (⌘O)"),
+                        )
+                        .w_auto()
+                        .px_2()
+                        .gap_2()
+                        .child("Add project")
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
+                        ),
                     ),
             )
             .when_some(self.folder_error.as_ref(), |d, err| {
@@ -718,9 +722,9 @@ impl Workspace {
                         IconName::PanelLeftOpen
                     },
                     if self.sidebar {
-                        "Hide projects (Ctrl+B)"
+                        chrome::shortcut("Hide projects (Ctrl+B)", "Hide projects (⌘B)")
                     } else {
-                        "Show projects (Ctrl+B)"
+                        chrome::shortcut("Show projects (Ctrl+B)", "Show projects (⌘B)")
                     },
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1004,10 +1008,10 @@ impl Workspace {
         let message = if p.loading() {
             Some("Reading changes...".to_owned())
         } else if p.error.as_deref().is_some_and(outside_git) && p.changes.files().is_empty() {
-            Some(
-                "This folder is not a Git project. Choose Add project or press Ctrl+O to open one."
-                    .into(),
-            )
+            Some(format!(
+                "Choose Add project or press {} to open a Git project.",
+                chrome::shortcut("Ctrl+O", "⌘O")
+            ))
         } else if p.error.is_some() && p.changes.files().is_empty() {
             Some("Waiting for the repository to become available.".to_owned())
         } else if p.changes.files().is_empty() {

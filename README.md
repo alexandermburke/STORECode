@@ -10,9 +10,10 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Built in Rust](https://img.shields.io/badge/built%20in-Rust-dea584?style=flat-square&logo=rust&logoColor=white)
 ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-3b8eea?style=flat-square)
+![macOS](https://img.shields.io/badge/platform-macOS-333333?style=flat-square&logo=apple)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-58c98b?style=flat-square)
 
-[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip)
+[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Build for macOS**](#macos)
 
 [Features](#features) · [Performance](#performance) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
 
@@ -20,10 +21,10 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Starting a team of four agents, then watching their progress in Orchestrate until one has a question](.github/images/orchestrate.gif)
 
-STORE Code is a Windows code editor built around code review. Claude Code and
-Codex run in its terminals, their edits show up as diffs while they work, and it
-remembers which files you have already read. When an agent touches one of those
-files again, it goes back in the queue.
+STORE Code is a code editor for Windows and macOS built around code review.
+Claude Code and Codex run in its terminals. Their edits show up as diffs while
+they work. STORE Code remembers which files you have already read. When an
+agent touches one of those files again, it goes back in the queue.
 
 It works as an alternative to VS Code, Zed or T3 Code if most of your day is
 reading agent changes. It also runs fine next to any of them.
@@ -65,7 +66,7 @@ queue, and **All changes** still shows their diffs.
 
 ### Also included
 
-- PowerShell, Codex and Claude terminals, with separate tabs per project.
+- Shell, Codex and Claude terminals, with separate tabs per project.
 - Live updates for staged, unstaged and untracked files.
 - Syntax colors for Rust, TypeScript, JavaScript, Python, Java, Kotlin, Go, C, C++, C#, SQL, HTML, CSS and more.
 - Comments on changed lines that you send to an agent in one go.
@@ -102,7 +103,7 @@ test, build the release app and run
 
 ## Get started
 
-### Download
+### Windows download
 
 1. Download [STORE-Code-windows-x64.zip](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip).
 2. Unzip it and run `store-code.exe`.
@@ -114,7 +115,29 @@ SHA-256 file on the [release page](https://github.com/alexandermburke/STORECode/
 
 Press `Ctrl+O` to open a project.
 
-### Build from source
+### macOS
+
+Install the Xcode Command Line Tools with `xcode-select --install` and install
+[stable Rust with rustup](https://rustup.rs/). From the repository root, run
+
+```sh
+./scripts/Build-macOS.sh
+open "target/macos/STORE Code.app"
+```
+
+Choose one or more Git projects on first launch. STORE Code reopens them next
+time. The script builds for the current Mac and writes an app, a ZIP and its
+SHA-256 checksum in `target/macos/`. The app uses a local ad hoc signature.
+This local build has no Developer ID signature or Apple notarization.
+
+For development, run `cargo run` or `cargo run -- --base HEAD~1 ~/work/api`.
+The Mac build uses the same Rust workspace and GPUI views with Metal, native
+window controls and a login shell (zsh by default). Install and sign in to the
+Codex or Claude Code CLI to use agent tabs. The app searches the inherited
+PATH plus `~/.local/bin`, `~/.cargo/bin` and the standard Homebrew locations.
+For a custom CLI location, launch the executable from a shell with that PATH.
+
+### Build from source on Windows
 
 You need Windows 11, Git and:
 
@@ -142,13 +165,18 @@ Each project is compared with the commit it had when you opened it. Use
 
 ## Shortcuts
 
-| Keys | Action |
-|---|---|
-| `F7` / `Shift+F7` | Next or previous change |
-| `Ctrl+S` | Save the open file |
-| `Ctrl+O` | Add a project |
-| `Ctrl+B` | Show or hide the sidebar |
-| `Ctrl+J` | Show or hide the terminal panel |
+| Windows | macOS | Action |
+|---|---|---|
+| `F7` / `Shift+F7` | `F7` / `Shift+F7` | Next or previous change |
+| `Ctrl+S` | `⌘S` | Save the open file |
+| `Ctrl+O` | `⌘O` | Add a project |
+| `Ctrl+B` | `⌘B` | Show or hide the sidebar |
+| `Ctrl+J` | `⌘J` | Show or hide the terminal panel |
+| Ctrl+Shift+grave | `⌘T` | New shell |
+
+On Mac keyboards with media keys, hold Fn to send F7. In a Mac terminal,
+`⌘C` copies a selection, `⇧⌘C` copies the screen, `⌘V` pastes and `Ctrl+C`
+interrupts a command.
 
 ## How it compares
 
@@ -176,15 +204,18 @@ or a debugger, keep VS Code open too.
 STORE Code does not ask for one. It starts the Claude Code and Codex CLIs you
 already have, with whatever sign-in they use.
 
-### Does it run on macOS or Linux?
+### Does it run on Linux?
 
-Not yet. Only Windows 11 is supported.
+The desktop targets are Windows 11 and macOS.
 
 ## Privacy
 
 - STORE Code sends no telemetry, analytics or crash reports. It needs no account.
 - Agents talk to each other through a relay on your own computer.
-- Reviewed versions stay on your computer, encrypted for your Windows user.
+- Windows protects reviewed versions with DPAPI. On macOS the app encrypts
+  them with AES-256-GCM using a key stored in your default Keychain. The
+  encrypted snapshots and a separate plain JSON file for project paths and
+  settings live in `~/Library/Application Support/STORECode/`.
 - Codex and Claude are separate programs. When you start one, it contacts its
   own provider under that provider's terms.
 

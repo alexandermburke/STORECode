@@ -8,6 +8,8 @@
 
 mod input;
 mod interactive;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod program;
 mod screen;
@@ -104,6 +106,12 @@ pub fn default_shell() -> Vec<String> {
         } else {
             vec!["powershell.exe".into(), "-NoLogo".into()]
         }
+    } else if cfg!(target_os = "macos") {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| Path::new(s).is_absolute() && Path::new(s).is_file())
+            .unwrap_or_else(|| "/bin/zsh".into());
+        vec![shell, "-l".into()]
     } else {
         vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())]
     }
@@ -152,6 +160,17 @@ impl TerminalSession {
         cmd.cwd(opts.cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        #[cfg(target_os = "macos")]
+        {
+            let path = macos::child_path(
+                cmd.get_env("PATH").unwrap_or_default(),
+                std::env::home_dir().as_deref(),
+            )?;
+            cmd.env("PATH", path);
+            if cmd.get_env("LANG").is_none() && cmd.get_env("LC_ALL").is_none() {
+                cmd.env("LANG", "en_US.UTF-8");
+            }
+        }
         for (key, value) in env {
             cmd.env(key, value);
         }

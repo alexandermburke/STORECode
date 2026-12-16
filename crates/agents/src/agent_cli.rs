@@ -18,6 +18,12 @@ const HELP: &str = r#"Use store-code agent from a STORE Code terminal.
 Commands return JSON. On timeout, wait returns an empty message list.
 Use the last message ID with --after to avoid reading it again.
 
+macOS shell examples
+  "$STORE_CODE_EXE" agent list
+  "$STORE_CODE_EXE" agent send all 'Who owns the parser?'
+  "$STORE_CODE_EXE" agent wait --after 4 --timeout 15
+  "$STORE_CODE_EXE" agent status working 'Writing parser tests'
+
 PowerShell examples
   & $env:STORE_CODE_EXE agent list
   & $env:STORE_CODE_EXE agent send all 'Who owns the parser?'

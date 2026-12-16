@@ -36,8 +36,13 @@ struct Saved {
 }
 
 pub(crate) fn directory() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let local = std::env::home_dir()
+        .context("Home directory is unavailable")?
+        .join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
     let local = std::env::var_os("LOCALAPPDATA").context("Local app data is unavailable")?;
-    let root = PathBuf::from(local);
+    let root = Path::new(&local);
     ensure!(root.is_absolute(), "Invalid local app data directory");
     Ok(root.join("STORECode").join("reviews-v1"))
 }
@@ -234,12 +239,17 @@ fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::protect;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn protect(_bytes: &[u8], _encrypt: bool) -> Result<Vec<u8>> {
-    anyhow::bail!("Encrypted review storage requires Windows")
+    anyhow::bail!("Encrypted review storage requires Windows or macOS")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use crate::{changeset::Changeset, diff::DiffLine, run_git};

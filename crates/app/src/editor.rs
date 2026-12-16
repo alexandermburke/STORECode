@@ -504,6 +504,9 @@ impl Workspace {
             auto.then_some((Asset::CloudCheck, theme::SUCCESS))
         };
         let savable = buffer.dirty && !buffer.saving && !buffer.conflict;
+        let undo_label = chrome::shortcut("Undo (Ctrl+Z)", "Undo (⌘Z)");
+        let redo_label = chrome::shortcut("Redo (Ctrl+Y)", "Redo (⇧⌘Z)");
+        let save_label = chrome::shortcut("Save (Ctrl+S)", "Save (⌘S)");
         let (undo, redo) = (path.to_owned(), path.to_owned());
         let title = div()
             .flex()
@@ -564,18 +567,16 @@ impl Workspace {
             })
             .when(!locked && !reading, |d| {
                 d.child(
-                    icon_button("undo", extra(Asset::Undo2), "Undo (Ctrl+Z)").on_click(
+                    icon_button("undo", extra(Asset::Undo2), undo_label).on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.replay(&undo, true, window, cx)
                         }),
                     ),
                 )
                 .child(
-                    icon_button("redo", extra(Asset::Redo2), "Redo (Ctrl+Y)").on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.replay(&redo, false, window, cx)
-                        }),
-                    ),
+                    icon_button("redo", extra(Asset::Redo2), redo_label).on_click(cx.listener(
+                        move |this, _, window, cx| this.replay(&redo, false, window, cx),
+                    )),
                 )
             })
             .when(buffer.dirty && !buffer.conflict, |d| {
@@ -588,7 +589,7 @@ impl Workspace {
             })
             .when(!locked && (!reading || buffer.dirty), |d| {
                 d.child(
-                    button("Save (Ctrl+S)", false)
+                    button(save_label, false)
                         .map(|b| {
                             if savable {
                                 b.bg(rgb(theme::PRIMARY)).text_color(rgb(0xffffff))

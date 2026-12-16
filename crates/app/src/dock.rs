@@ -377,7 +377,11 @@ impl Workspace {
             .border_t_1()
             .border_color(rgb(theme::BORDER));
         for (label, program, description) in [
-            ("Shell", Program::Shell, "New shell (Ctrl+Shift+`)"),
+            (
+                "Shell",
+                Program::Shell,
+                chrome::shortcut("New shell (Ctrl+Shift+`)", "New shell (⌘T)"),
+            ),
             ("Codex", Program::Codex, "Start Codex"),
             ("Claude", Program::Claude, "Start Claude"),
         ] {
@@ -544,9 +548,9 @@ impl Workspace {
                     IconName::PanelBottomOpen
                 },
                 if d.open {
-                    "Hide panel (Ctrl+J)"
+                    chrome::shortcut("Hide panel (Ctrl+J)", "Hide panel (⌘J)")
                 } else {
-                    "Show terminal (Ctrl+J)"
+                    chrome::shortcut("Show terminal (Ctrl+J)", "Show terminal (⌘J)")
                 },
             )
             .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx))),

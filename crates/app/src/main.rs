@@ -9,6 +9,8 @@ mod feedback;
 mod folders;
 mod icons;
 mod lotus;
+#[cfg(target_os = "macos")]
+mod macos;
 mod measure;
 mod motion;
 mod navigation;
@@ -510,7 +512,14 @@ fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize,
         return Ok((paths, 0, last));
     }
     if last.projects.is_empty() {
-        return Ok((vec![std::env::current_dir()?], 0, last));
+        let cwd = std::env::current_dir()?;
+        // Finder starts bundles at /. Ask for projects before creating a
+        // workspace so the filesystem root never becomes a saved project.
+        #[cfg(target_os = "macos")]
+        if cwd == std::path::Path::new("/") {
+            return Ok((Vec::new(), 0, last));
+        }
+        return Ok((vec![cwd], 0, last));
     }
     Ok((last.projects.clone(), last.active, last))
 }
@@ -549,94 +558,108 @@ fn main() -> anyhow::Result<()> {
     let (paths, active, last) = startup_projects(paths)?;
     #[cfg(windows)]
     chrome::drop_own_console();
-    gpui_kit::application()
-        .with_assets(icons::AppAssets)
-        .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
-            component::Theme::change(component::ThemeMode::Dark, None, cx);
-            // The code editor sits on the same surface as the diffs.
-            component::Theme::update(cx, |kit| {
-                let mut code = (*kit.highlight_theme).clone();
-                code.style.editor_background = Some(rgb(theme::EDITOR).into());
-                code.style.editor_gutter_background = Some(rgb(theme::EDITOR).into());
-                code.style.editor_active_line = Some(rgb(theme::SURFACE).into());
-                kit.highlight_theme = std::sync::Arc::new(code);
-            });
-            cx.bind_keys([
-                KeyBinding::new("ctrl-o", AddProject, Some("!Terminal")),
-                KeyBinding::new("f7", NextChange, Some("!Terminal")),
-                KeyBinding::new("shift-f7", PreviousChange, Some("!Terminal")),
-                KeyBinding::new("ctrl-j", ToggleTerminal, None),
-                KeyBinding::new("ctrl-`", ToggleTerminal, None),
-                KeyBinding::new("ctrl-shift-`", NewShell, None),
-                KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
-                KeyBinding::new("ctrl-s", SaveFile, Some("!Terminal")),
-                KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
-                // The UI kit binds Tab to focus traversal at the root. In a
-                // terminal, Tab and Shift+Tab belong to the program.
-                KeyBinding::new("tab", TerminalTab, Some("Terminal")),
-                KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
-            ]);
+    let launch = move |paths: Vec<PathBuf>, cx: &mut App| {
+        gpui_kit::init(cx);
+        component::Theme::change(component::ThemeMode::Dark, None, cx);
+        // The code editor sits on the same surface as the diffs.
+        component::Theme::update(cx, |kit| {
+            let mut code = (*kit.highlight_theme).clone();
+            code.style.editor_background = Some(rgb(theme::EDITOR).into());
+            code.style.editor_gutter_background = Some(rgb(theme::EDITOR).into());
+            code.style.editor_active_line = Some(rgb(theme::SURFACE).into());
+            kit.highlight_theme = std::sync::Arc::new(code);
+        });
+        cx.bind_keys([
+            KeyBinding::new("f7", NextChange, Some("!Terminal")),
+            KeyBinding::new("shift-f7", PreviousChange, Some("!Terminal")),
+            KeyBinding::new("ctrl-`", ToggleTerminal, None),
+            KeyBinding::new("ctrl-shift-`", NewShell, None),
+            // The UI kit binds Tab to focus traversal at the root. In a
+            // terminal, Tab and Shift+Tab belong to the program.
+            KeyBinding::new("tab", TerminalTab, Some("Terminal")),
+            KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
+        ]);
 
-            let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Maximized(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("STORE Code".into()),
-                        ..Default::default()
-                    }),
+        #[cfg(target_os = "macos")]
+        macos::init(cx);
+        #[cfg(not(target_os = "macos"))]
+        cx.bind_keys([
+            KeyBinding::new("ctrl-o", AddProject, Some("!Terminal")),
+            KeyBinding::new("ctrl-j", ToggleTerminal, None),
+            KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
+            KeyBinding::new("ctrl-s", SaveFile, Some("!Terminal")),
+            KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
+        ]);
+
+        let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Maximized(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("STORE Code".into()),
                     ..Default::default()
-                },
-                cx,
-                move |window, cx| {
-                    chrome::match_title_bar(window);
-                    let view = cx.new(|cx| {
-                        let mut ws = Workspace::new(paths, active, revision, last, cx);
-                        ws.probe = probe;
-                        cx.observe_window_activation(window, |this: &mut Workspace, window, _| {
-                            this.window_active = window.is_window_active();
-                            if this.window_active {
-                                // Catch anything the file watcher missed while away.
-                                for p in &this.projects {
-                                    if p.scanned.elapsed() >= RETURN {
-                                        p.pending.store(true, Ordering::Release);
-                                    }
+                }),
+                ..Default::default()
+            },
+            cx,
+            move |window, cx| {
+                chrome::match_title_bar(window);
+                let view = cx.new(|cx| {
+                    let mut ws = Workspace::new(paths, active, revision, last, cx);
+                    ws.probe = probe;
+                    cx.observe_window_activation(window, |this: &mut Workspace, window, _| {
+                        this.window_active = window.is_window_active();
+                        if this.window_active {
+                            // Catch anything the file watcher missed while away.
+                            for p in &this.projects {
+                                if p.scanned.elapsed() >= RETURN {
+                                    p.pending.store(true, Ordering::Release);
                                 }
                             }
-                        })
-                        .detach();
-                        ws
-                    });
-                    let focus = view.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                    let workspace = view.downgrade();
-                    window.on_window_should_close(cx, move |window, cx| {
-                        workspace
-                            .update(cx, |this, cx| this.confirm_quit(window, cx))
-                            .unwrap_or(true)
-                    });
-                    let workspace = view.downgrade();
-                    let handle = window.window_handle();
-                    cx.on_action(move |_: &Quit, cx| {
-                        let workspace = workspace.clone();
-                        // Wait for the window to finish dispatching the key.
-                        cx.defer(move |cx| {
-                            let quit = handle.update(cx, |_, window, cx| {
-                                workspace
-                                    .update(cx, |this, cx| this.confirm_quit(window, cx))
-                                    .unwrap_or(true)
-                            });
-                            if quit.unwrap_or(true) {
-                                cx.quit();
-                            }
+                        }
+                    })
+                    .detach();
+                    ws
+                });
+                let focus = view.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                let workspace = view.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |this, cx| this.confirm_quit(window, cx))
+                        .unwrap_or(true)
+                });
+                let workspace = view.downgrade();
+                let handle = window.window_handle();
+                cx.on_action(move |_: &Quit, cx| {
+                    let workspace = workspace.clone();
+                    // Wait for the window to finish dispatching the key.
+                    cx.defer(move |cx| {
+                        let quit = handle.update(cx, |_, window, cx| {
+                            workspace
+                                .update(cx, |this, cx| this.confirm_quit(window, cx))
+                                .unwrap_or(true)
                         });
+                        if quit.unwrap_or(true) {
+                            cx.quit();
+                        }
                     });
-                    view
-                },
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
+                });
+                view
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    };
+    gpui_kit::application()
+        .with_assets(icons::AppAssets)
+        .run(move |cx| {
+            #[cfg(target_os = "macos")]
+            if paths.is_empty() {
+                macos::choose_projects(cx, launch);
+                return;
+            }
+            launch(paths, cx);
         });
     Ok(())
 }
