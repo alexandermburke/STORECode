@@ -72,6 +72,7 @@ struct Workspace {
     marking_all: Option<usize>,
     settings: Settings,
     settings_open: bool,
+    context_slider: Entity<component::slider::SliderState>,
     lotus_tick: usize,
     stage: sketch::Stage,
     window_active: bool,
@@ -88,10 +89,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let active = active.min(paths.len().saturating_sub(1));
+        let context = last.settings.context;
+        let context_slider = Self::context_slider(context, cx);
         let mut workspace = Self {
             probe: None,
             measuring: false,
-            projects: paths.into_iter().map(Project::new).collect(),
+            projects: paths
+                .into_iter()
+                .map(|path| Project {
+                    context,
+                    ..Project::new(path)
+                })
+                .collect(),
             active,
             revision,
             folder_error: None,
@@ -105,6 +114,7 @@ impl Workspace {
             marking_all: None,
             settings: last.settings,
             settings_open: false,
+            context_slider,
             pictures: Vec::new(),
             lotus_tick: 0,
             stage: Default::default(),
@@ -172,6 +182,7 @@ impl Workspace {
                                 cx.notify();
                             }
                             this.color_code(index, cx);
+                            this.relate(index, cx);
                             let p = &this.projects[index];
                             let retry = (p.watch.is_none() || p.error.is_some()) && tick % 15 == 0;
                             if !p.scanning
@@ -264,6 +275,44 @@ impl Workspace {
                 if project.syntax.len() > syntax::CACHED_FILES {
                     project.syntax.retain(|_, file| file.version == version);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Look up files connected to the step on screen, one lookup at a time.
+    fn relate(&mut self, index: usize, cx: &mut Context<Self>) {
+        use store_code_git::{related, Repo};
+        let project = &mut self.projects[index];
+        let Some(key) = project.step_key().filter(|_| index == self.active) else {
+            return;
+        };
+        if project.relating || project.related.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        project.relating = true;
+        let changes = project.changes.clone();
+        let job = cx.background_spawn(async move {
+            let (_, since, path, block) = &key;
+            let find = || {
+                let diff = changes.diff(path, *since);
+                let step = diff.blocks.get(*block)?;
+                let file = changes.files().iter().find(|f| f.path == *path)?;
+                let before = changes.before(path, *since);
+                let touched = related::touched(&diff.lines, step, before, file.after.as_deref());
+                let repo = Repo::discover(&changes.root).ok()?;
+                related::related(&repo, path, &touched, |p| changes.has_change(p)).ok()
+            };
+            let files = find().unwrap_or_default();
+            (key, files)
+        });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let project = &mut this.projects[index];
+                project.relating = false;
+                project.related = Some(found);
                 cx.notify();
             });
         })

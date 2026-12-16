@@ -12,7 +12,7 @@ use crate::{
 use gpui_kit::prelude::FluentBuilder;
 use std::ops::Range;
 use store_code_core::review::ReviewStatus;
-use store_code_git::{changeset::FileDiff, diff::DiffLine};
+use store_code_git::{changeset::FileDiff, diff::DiffLine, surround::View};
 
 fn code_cell(
     line: Option<&DiffLine>,
@@ -85,10 +85,16 @@ fn code_cell(
     )
 }
 
-fn pair_row(diff: &FileDiff, block: usize, i: usize, syntax: impl Fn(&DiffLine) -> Spans) -> Div {
+fn pair_row(
+    diff: &FileDiff,
+    block: usize,
+    view: &View,
+    i: usize,
+    syntax: impl Fn(&DiffLine) -> Spans,
+) -> Div {
     let colors = |line: Option<&DiffLine>| line.map(&syntax).unwrap_or_default();
-    let line = |i: usize| &diff.lines[diff.blocks[block].header + i];
-    let pair = &diff.blocks[block].rows[i];
+    let line = |i: usize| &view.lines[i];
+    let pair = &view.rows[i];
     let flagged = matches!(pair.after.map(line),Some(DiffLine::Added{new,..}) if diff.blocks[block].notes.iter().any(|(n,_)|*n==*new as usize+1));
     div()
         .flex()
@@ -316,6 +322,7 @@ impl Workspace {
                 why = why.child(format!("Agent note   ·   Line {line}     {note}"));
             }
             panel = panel.child(why);
+            panel = panel.children(self.related_bar(cx));
         }
         if let Some(note) = &diff.note {
             return panel
@@ -356,29 +363,35 @@ impl Workspace {
                     return div().into_any_element();
                 };
                 let diff = p.changes.diff(&s.path, p.since);
-                let start = if p.expanded {
-                    0
-                } else {
-                    diff.blocks[p.block].spotlight.start
-                };
-                let step = &diff.blocks[p.block];
-                let row = pair_row(diff, p.block, i + start, |line| {
+                let view = &p.view;
+                if i >= view.rows.len() || p.block >= diff.blocks.len() {
+                    return div().into_any_element();
+                }
+                let row = pair_row(diff, p.block, view, i, |line| {
                     this.code_spans(&s.path, line)
                 });
-                let line =
-                    step.rows[i + start]
-                        .after
-                        .and_then(|j| match &diff.lines[step.header + j] {
-                            DiffLine::Added { new, .. } | DiffLine::Context { new, .. } => {
-                                Some(*new as usize + 1)
-                            }
-                            _ => None,
-                        });
+                let line = view.rows[i].after.and_then(|j| match &view.lines[j] {
+                    DiffLine::Added { new, .. } | DiffLine::Context { new, .. } => {
+                        Some(*new as usize + 1)
+                    }
+                    _ => None,
+                });
+                // A bar marks the step once other code surrounds it.
+                let surrounded = view.step.len() < view.rows.len();
+                let own = view.step.contains(&i);
                 let path = s.path.clone();
                 let generation = p.mark_generation;
                 div()
                     .flex()
                     .w_full()
+                    .when(surrounded, |d| {
+                        d.child(
+                            div()
+                                .w(px(3.))
+                                .flex_none()
+                                .when(own, |d| d.bg(rgb(theme::ACCENT))),
+                        )
+                    })
                     .child(div().flex_1().min_w_0().child(row))
                     .when(diff.kind != "Deleted", |d| {
                         d.child(
@@ -418,6 +431,75 @@ impl Workspace {
             .child(caption)
             .child(div().flex_1().min_h_0().overflow_hidden().child(comparison))
             .into_any_element()
+    }
+
+    /// Links to the files this step connects to.
+    fn related_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let files = self.current().related_files();
+        if files.is_empty() {
+            return None;
+        }
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_4()
+            .py_1()
+            .text_xs()
+            .bg(rgb(theme::SURFACE))
+            .child(
+                div()
+                    .mr_1()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Related"),
+            );
+        for (i, file) in files.iter().enumerate() {
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+            let changed = self.current().changes.has_change(&file.path);
+            let hint = format!(
+                "{}, line {}\n{}{}",
+                file.path,
+                file.line,
+                file.reason,
+                if changed { ". Also changed." } else { "" }
+            );
+            let (path, line) = (file.path.clone(), file.line);
+            bar = bar.child(
+                crate::motion::hover(("related", i))
+                    .radius(px(6.))
+                    .rounded(px(6.))
+                    .flex()
+                    .gap_1()
+                    .px_2()
+                    .py(px(2.))
+                    .max_w(px(360.))
+                    .cursor_pointer()
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(if changed {
+                                theme::WARNING
+                            } else {
+                                theme::ACCENT
+                            }))
+                            .child(name.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(file.reason.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_source(path.clone(), Some(line), window, cx);
+                    })),
+            );
+        }
+        Some(bar.into_any_element())
     }
 
     /// Open an image file as a picture.

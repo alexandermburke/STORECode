@@ -50,7 +50,7 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
-    fn build(before: Option<&str>, file: &ReviewFile, notes: &[(usize, &str)]) -> Self {
+    pub(crate) fn build(before: Option<&str>, file: &ReviewFile, notes: &[(usize, &str)]) -> Self {
         let after = file.after.as_deref();
         let lines = if file.issue.is_none() {
             unified(before.unwrap_or_default(), after.unwrap_or_default(), 3)

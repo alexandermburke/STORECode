@@ -8,6 +8,7 @@ use std::{
 use store_code_core::review::ReviewStatus;
 use store_code_git::plan::{shortlist, Pick};
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
+use store_code_git::{related::Related, surround};
 
 use crate::{
     editor::Buffer,
@@ -34,6 +35,9 @@ pub struct SourcePreview {
     pub message: Option<String>,
 }
 
+/// One step of one version of the review: generation, since review, path, block.
+pub type StepKey = (u64, bool, String, usize);
+
 pub struct Project {
     pub all_files: bool,
     pub source: Option<SourcePreview>,
@@ -42,6 +46,13 @@ pub struct Project {
     pub expanded: bool,
     pub local_checks: bool,
     pub focus_scroll: ListState,
+    /// Extra lines shown on each side of the change in Focus.
+    pub context: u32,
+    /// The rows Focus draws for the selected step.
+    pub view: surround::View,
+    /// Files connected to the step they were found for.
+    pub related: Option<(StepKey, Vec<Related>)>,
+    pub relating: bool,
     pub file_scroll: UniformListScrollHandle,
     pub path: PathBuf,
     pub revision: Option<String>,
@@ -93,6 +104,10 @@ impl Project {
             expanded: false,
             local_checks: false,
             focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
+            context: 0,
+            view: Default::default(),
+            related: None,
+            relating: false,
             file_scroll: UniformListScrollHandle::new(),
             path,
             revision: None,
@@ -167,14 +182,24 @@ impl Project {
             let old = self.changes.diff(&section.path, self.since);
             let new = changes.diff(&section.path, self.since);
             let step = old.blocks.get(current_block)?;
+            // Follow the step's own rows. Remember how far the view sits from them.
+            let own = focus_top.clamp(
+                self.view.step.start,
+                self.view
+                    .step
+                    .end
+                    .saturating_sub(1)
+                    .max(self.view.step.start),
+            );
             let line = step.rows.get(
-                focus_top
+                own - self.view.step.start
                     + if self.expanded {
                         0
                     } else {
                         step.spotlight.start
                     },
             )?;
+            let offset = focus_top as isize - own as isize;
             let index = step.header + line.before.or(line.after)?;
             let dest = store_code_git::line_anchor::match_line(&old.lines, &new.lines, index)?;
             new.blocks.iter().enumerate().find_map(|(i, step)| {
@@ -187,7 +212,7 @@ impl Project {
                 step.rows[range]
                     .iter()
                     .position(|r| r.before == target || r.after == target)
-                    .map(|row| (i, row))
+                    .map(|row| (i, row as isize + offset))
             })
         });
         let old = std::mem::take(&mut self.layout);
@@ -246,7 +271,7 @@ impl Project {
                 if let Some((block, row)) = focus_anchor {
                     self.set_block(block);
                     self.focus_scroll.scroll_to(ListOffset {
-                        item_ix: row,
+                        item_ix: (self.view.step.start as isize + row).max(0) as usize,
                         ..position
                     });
                 } else {
@@ -356,23 +381,55 @@ impl Project {
         self.reset_focus();
     }
 
-    pub fn reset_focus(&self) {
-        let count = self
-            .selected_section()
-            .and_then(|s| {
-                self.changes
-                    .diff(&s.path, self.since)
-                    .blocks
-                    .get(self.active_block())
-            })
-            .map_or(0, |s| {
-                if self.expanded {
-                    s.rows.len()
-                } else {
-                    s.spotlight.len()
-                }
-            });
-        self.focus_scroll.reset(count);
+    /// Lay out the selected step and bring it into view.
+    pub fn reset_focus(&mut self) {
+        /// Surrounding rows kept above the step when it opens.
+        const LEAD: usize = 6;
+        let view = self.selected_section().and_then(|s| {
+            let diff = self.changes.diff(&s.path, self.since);
+            let step = diff.blocks.get(self.block)?;
+            let shown = if self.expanded {
+                0..step.rows.len()
+            } else {
+                step.spotlight.clone()
+            };
+            let before = self.changes.before(&s.path, self.since);
+            let radius = self.context as usize;
+            Some(surround::surround(diff, self.block, shown, before, radius))
+        });
+        self.view = view.unwrap_or_default();
+        self.focus_scroll.reset(self.view.rows.len());
+        self.focus_scroll.scroll_to(ListOffset {
+            item_ix: self.view.step.start.saturating_sub(LEAD),
+            offset_in_item: px(0.),
+        });
+    }
+
+    pub fn set_context(&mut self, lines: u32) {
+        if self.context != lines {
+            self.context = lines;
+            self.reset_focus();
+        }
+    }
+
+    /// The step Focus shows, while it is on screen.
+    pub fn step_key(&self) -> Option<StepKey> {
+        let shown = self.focused && !self.dock.orchestrate && self.error.is_none();
+        let path = self.selected.clone().filter(|_| shown)?;
+        Some((self.mark_generation, self.since, path, self.block))
+    }
+
+    /// Files connected to the step on screen.
+    pub fn related_files(&self) -> &[Related] {
+        match &self.related {
+            Some((key, files)) if self.step_key().as_ref() == Some(key) => files,
+            _ => &[],
+        }
+    }
+
+    pub fn relation(&self, path: &str) -> Option<&str> {
+        let file = self.related_files().iter().find(|f| f.path == path)?;
+        Some(&file.reason)
     }
 
     pub fn open_change(&mut self, path: &str) {

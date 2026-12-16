@@ -18,6 +18,8 @@ pub struct Settings {
     pub auto_save: bool,
     /// Animate the lotus behind Orchestrate.
     pub lotus: bool,
+    /// Extra lines Focus shows on each side of a change.
+    pub context: u32,
 }
 
 impl Default for Settings {
@@ -27,6 +29,7 @@ impl Default for Settings {
             wrap: false,
             auto_save: true,
             lotus: true,
+            context: 10,
         }
     }
 }
@@ -130,6 +133,7 @@ mod tests {
                 wrap: true,
                 auto_save: false,
                 lotus: false,
+                context: 40,
             },
         };
         save(&path, &session)?;

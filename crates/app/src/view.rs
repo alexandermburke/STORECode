@@ -127,6 +127,10 @@ impl Workspace {
         if let Some(level) = level {
             hint += &format!("\n{} priority. {}.", level.label(), level.reason());
         }
+        let relation = p.relation(&path).map(str::to_owned);
+        if let Some(reason) = &relation {
+            hint += &format!("\nRelated to this change. {reason}.");
+        }
         // The color still shows the kind of change. Its name is in the hint.
         let letter = match kind {
             "Added" => "A",
@@ -146,6 +150,11 @@ impl Workspace {
             .gap_2()
             .px_2()
             .h(px(30.))
+            .border_l_2()
+            .border_color(rgba(0))
+            .when(relation.is_some(), |d| {
+                d.border_color(rgb(theme::ACCENT)).bg(rgb(theme::SURFACE))
+            })
             .when(active, |d| d.bg(rgb(theme::SELECTION)))
             .cursor_pointer()
             .child(
@@ -317,9 +326,18 @@ impl Workspace {
                 };
                 let active =
                     p.source.as_ref().map(|s| &s.path).or(p.selected.as_ref()) == Some(path);
-                let hint = format!("{path}   ·   {kind}");
+                let mut hint = format!("{path}   ·   {kind}");
+                let relation = p.relation(path);
+                if let Some(reason) = relation {
+                    hint += &format!("\nRelated to this change. {reason}.");
+                }
                 let path = path.clone();
-                base.when(active, |d| d.bg(rgb(theme::SELECTION)))
+                base.border_l_2()
+                    .border_color(rgba(0))
+                    .when(relation.is_some(), |d| {
+                        d.border_color(rgb(theme::ACCENT)).bg(rgb(theme::SURFACE))
+                    })
+                    .when(active, |d| d.bg(rgb(theme::SELECTION)))
                     .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
                     // Files line up under their folder's name, past the chevron.
                     .child(div().flex_none().w(px(16.)))
@@ -1053,6 +1071,7 @@ impl Render for Workspace {
             self.reload_source(false, window, cx);
         }
         self.track_pictures(window, cx);
+        self.ghost_suggestion(window, cx);
         let p = self.current();
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);

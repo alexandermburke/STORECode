@@ -1,6 +1,6 @@
 //! A project owns one coordinated group alongside its independent terminals.
 use super::*;
-use gpui_kit::component::input::{Enter, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, IndentInline, Textarea, TextareaState};
 use std::time::{Duration, Instant};
 use store_code_agents::wrap_up::{WrapUp, RESUME};
 
@@ -30,8 +30,12 @@ pub(super) struct Team {
     claude: usize,
     pub(super) ending: Option<Ending>,
     pub(super) recipient: Option<String>,
+    /// A suggestion picked the recipient. Return to every agent after sending.
+    borrowed: bool,
     sending: bool,
     notice: Option<String>,
+    /// Placeholder the message box shows now.
+    pub(super) ghost: Option<String>,
     existing_lead: Option<String>,
 }
 
@@ -40,6 +44,8 @@ pub(super) struct TeamRun {
     pub goal: String,
     pub members: Vec<String>,
 }
+
+const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
 
 impl Team {
     /// Follow save confirmations. Returns true when the panel should redraw.
@@ -82,9 +88,7 @@ impl Team {
     ) -> Entity<TextareaState> {
         cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(
-                    "Describe the goal, constraints and what to verify. Shift+Enter adds a line",
-                )
+                .placeholder(HINT)
                 .default_value(initial)
         })
     }
@@ -119,6 +123,7 @@ impl Workspace {
             };
             if d.team.running.is_none() && untouched {
                 d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+                d.team.ghost = None;
                 d.team.seeded = goal;
             }
             window.focus(&self.focus, cx);
@@ -202,6 +207,7 @@ impl Workspace {
                         Ok(group) => {
                             d.team.running = Some(group);
                             d.team.goal = Some(Team::editor(window, cx, String::new()));
+                            d.team.ghost = None;
                             d.team.notice = Some(
                                 "Sent to inboxes. Ask idle agents to read their assignment.".into(),
                             );
@@ -355,8 +361,68 @@ impl Workspace {
         d.team.recipient = None;
         d.team.notice = None;
         d.team.goal = Some(Team::editor(window, cx, goal.clone()));
+        d.team.ghost = None;
         d.team.seeded = goal;
         d.error = None;
+        cx.notify();
+    }
+
+    /// The proposed prompt Tab would accept: from the chosen agent, else from
+    /// the lead, else from the first agent that has one.
+    fn offered(&self) -> Option<&(String, String)> {
+        let d = &self.current().dock;
+        let run = d.team.running.as_ref()?;
+        let from = |name: &String| d.suggestions.iter().find(|(agent, _)| agent == name);
+        match &d.team.recipient {
+            Some(name) => from(name),
+            None => run
+                .members
+                .first()
+                .and_then(from)
+                .or_else(|| d.suggestions.first()),
+        }
+    }
+
+    /// Show the offered prompt as ghost text in the empty message box.
+    pub fn ghost_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let offered = self.offered().map(|(_, text)| text.clone());
+        let team = &mut self.projects[self.active].dock.team;
+        let Some(input) = team
+            .goal
+            .clone()
+            .filter(|_| team.visible && team.ghost != offered)
+        else {
+            return;
+        };
+        team.ghost = offered.clone();
+        input.update(cx, |state, cx| {
+            state.set_placeholder(offered.unwrap_or_else(|| HINT.into()), window, cx);
+        });
+    }
+
+    /// Put a proposed prompt in the box, addressed to the agent it came from.
+    fn use_suggestion(
+        &mut self,
+        (agent, text): (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let team = &mut self.projects[self.active].dock.team;
+        let Some(input) = team.goal.clone().filter(|_| !team.sending) else {
+            return;
+        };
+        team.borrowed |= team.recipient.is_none();
+        team.recipient = Some(agent);
+        let end = text.encode_utf16().count() as u32;
+        input.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_cursor_position(
+                gpui_kit::component::input::Position::new(0, end),
+                window,
+                cx,
+            );
+            state.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -408,6 +474,10 @@ impl Workspace {
                 team.notice = Some(match result {
                     Ok(count) => {
                         team.goal = Some(Team::editor(w, cx, String::new()));
+                        team.ghost = None;
+                        if std::mem::take(&mut team.borrowed) {
+                            team.recipient = None;
+                        }
                         if count == 1 {
                             "Delivered. The agent is notified in its terminal.".into()
                         } else {
@@ -576,8 +646,9 @@ impl Workspace {
                                 })
                                 .child(name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.projects[this.active].dock.team.recipient =
-                                        Some(id.clone());
+                                    let team = &mut this.projects[this.active].dock.team;
+                                    team.recipient = Some(id.clone());
+                                    team.borrowed = false;
                                     cx.notify();
                                 })),
                         )
@@ -637,6 +708,18 @@ impl Workspace {
                                         this.send_direction(w, cx);
                                     }
                                 }))
+                                .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+                                    let team = &this.current().dock.team;
+                                    let empty = team
+                                        .goal
+                                        .as_ref()
+                                        .is_some_and(|i| i.read(cx).value().is_empty());
+                                    let offered = this.offered().filter(|_| empty).cloned();
+                                    if let Some(offered) = offered {
+                                        cx.stop_propagation();
+                                        this.use_suggestion(offered, w, cx);
+                                    }
+                                }))
                                 .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
                         )
                         .child(
@@ -647,7 +730,9 @@ impl Workspace {
                                         .build(w, cx)
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.projects[this.active].dock.team.recipient = None;
+                                    let team = &mut this.projects[this.active].dock.team;
+                                    team.recipient = None;
+                                    team.borrowed = false;
                                     cx.notify();
                                 })),
                         )
@@ -659,6 +744,40 @@ impl Workspace {
                                 })
                                 .on_click(cx.listener(|this, _, w, cx| this.send_direction(w, cx))),
                         ),
+                );
+            }
+            let offered = self.offered();
+            for (i, one) in d.suggestions.iter().enumerate() {
+                let (agent, text) = one.clone();
+                let tab = offered == Some(one);
+                body = body.child(
+                    crate::motion::hover(("suggestion", i))
+                        .radius(px(6.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_none()
+                                .text_color(rgb(theme::ACCENT))
+                                .child(if tab { "Tab" } else { "" }),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(format!("{agent} suggests")),
+                        )
+                        .child(div().min_w_0().truncate().child(text.clone()))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.use_suggestion((agent.clone(), text.clone()), w, cx);
+                        })),
                 );
             }
             if let Some(note) = &t.notice {

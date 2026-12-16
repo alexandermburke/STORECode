@@ -207,6 +207,12 @@ impl TerminalPanel {
         true
     }
 
+    /// The next prompt this agent proposes, read from its empty input box.
+    pub fn suggestion(&self) -> Option<String> {
+        let frame = self.frame.as_ref().filter(|f| !f.exited)?;
+        frame.screen.suggestion()
+    }
+
     fn selection(&self) -> Option<&str> {
         self.frame.as_ref()?.screen.selection.as_deref()
     }

@@ -15,11 +15,13 @@ pub mod line_anchor;
 pub mod picture;
 pub mod plan;
 mod priority;
+pub mod related;
 mod review;
 mod review_store;
 pub mod session;
 pub mod source_text;
 mod steps;
+pub mod surround;
 mod test_context;
 pub mod watch;
 

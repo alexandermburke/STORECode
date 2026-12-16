@@ -187,6 +187,7 @@ impl Workspace {
                                 if this.projects[index].closed {
                                     // Reopen in the old slot with fresh state.
                                     let mut project = Project::new(path);
+                                    project.context = this.settings.context;
                                     project.revision = Some("HEAD".into());
                                     this.projects[index] = project;
                                     this.refresh(index, cx);
@@ -194,6 +195,7 @@ impl Workspace {
                                 this.active = index;
                             } else {
                                 let mut project = Project::new(path);
+                                project.context = this.settings.context;
                                 project.revision = Some("HEAD".into());
                                 this.active = this.projects.len();
                                 this.projects.push(project);

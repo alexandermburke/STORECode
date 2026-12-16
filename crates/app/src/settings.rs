@@ -1,8 +1,13 @@
 //! Display settings. Saved with the open projects.
 use super::*;
 use crate::controls::icon_button;
-use gpui_kit::component::{switch::Switch, IconName};
+use gpui_kit::component::{
+    slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
+    IconName,
+};
 use gpui_kit::prelude::FluentBuilder;
+use store_code_git::surround;
 
 impl Workspace {
     pub fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -12,6 +17,30 @@ impl Workspace {
                 this.settings_open = !this.settings_open;
                 cx.notify();
             }))
+    }
+
+    /// Steps through the context sizes. Saves once the slider is released.
+    pub fn context_slider(lines: u32, cx: &mut Context<Self>) -> Entity<SliderState> {
+        let slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max((surround::STOPS.len() - 1) as f32)
+                .step(1.)
+                .default_value(surround::stop(lines) as f32)
+        });
+        cx.subscribe(&slider, |this, _, event: &SliderEvent, cx| match event {
+            SliderEvent::Change(value) => {
+                let index = (value.start().round() as usize).min(surround::STOPS.len() - 1);
+                this.settings.context = surround::STOPS[index];
+                for project in &mut this.projects {
+                    project.set_context(this.settings.context);
+                }
+                cx.notify();
+            }
+            SliderEvent::Release(_) => this.save_session(cx),
+        })
+        .detach();
+        slider
     }
 
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,6 +144,27 @@ impl Workspace {
                     "Text art that shows what agents are doing",
                     lotus,
                 ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child("Code around each change")
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(format!(
+                                    "Focus shows: {}",
+                                    surround::stop_label(self.settings.context).to_lowercase()
+                                )),
+                        )
+                        .child(
+                            div().px_2().pt_3().pb_1().child(
+                                Slider::new(&self.context_slider)
+                                    .accessibility_label("Code around each change"),
+                            ),
+                        ),
+                )
                 .into_any_element(),
         )
     }

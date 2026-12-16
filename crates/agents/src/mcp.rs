@@ -96,7 +96,7 @@ fn dispatch(
                 "protocolVersion":version,
                 "capabilities":{"tools":{}},
                 "serverInfo":{"name":"store-code-relay","version":env!("CARGO_PKG_VERSION")},
-                "instructions":RULES
+                "instructions":format!("{RULES}\n{}", crate::team::TOGETHER)
             })
         }
         _ if !*initialized => return Some(error(id, -32002, "Initialize first")),

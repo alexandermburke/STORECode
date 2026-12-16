@@ -37,6 +37,8 @@ pub struct Dock {
     active: usize,
     feed: bool,
     team: Team,
+    /// Prompts that agents propose, by agent name in tab order.
+    suggestions: Vec<(String, String)>,
     serial: usize,
     starting: bool,
     confirm: bool,
@@ -93,6 +95,18 @@ impl Dock {
         }
         notify |= self.team.follow_ending(&self.snapshot.messages);
         self.notify_agents(cx);
+        if self.team.visible && self.team.running.is_some() {
+            let next: Vec<_> = self
+                .tabs
+                .iter()
+                .filter(|t| !t.exited && t.program != Program::Shell)
+                .filter_map(|t| Some((t.name.clone(), t.panel.read(cx).suggestion()?)))
+                .collect();
+            if next != self.suggestions {
+                self.suggestions = next;
+                notify = true;
+            }
+        }
         notify
     }
 
@@ -252,6 +266,7 @@ impl Workspace {
                         dock.serial += sessions.len();
                         if let Some(goal) = goal {
                             dock.team.goal = Some(Team::editor(window, cx, String::new()));
+                            dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
                                 owned: true,
                                 goal,
