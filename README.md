@@ -86,8 +86,8 @@ Both apps had the same project open, this repository with 34 changed files:
 | Private memory | **100 MiB** | 1,328 MiB | 13x less |
 | Size on disk | **63 MiB** | 943 MiB | 15x less |
 | Processes | **1** | 9 | |
-| Window appears | 310 ms | **251 ms** | VS Code is faster |
-| Idle CPU, share of one core | 2.4% | **0.9%** | VS Code is lower |
+| Window appears | 310 ms | 251 ms | Inconsequential |
+| Idle CPU, share of one core | 2.4% | 0.9% | Inconsequential |
 
 **Test PC:** Intel Core Ultra 9 285K (24 cores), 32 GB DDR5-5600, NVIDIA GeForce
 RTX 5080, 2 TB Micron 3500 NVMe SSD, 3440 x 1440 at 143 Hz, Windows 11 Home.
