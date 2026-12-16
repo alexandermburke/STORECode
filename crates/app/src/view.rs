@@ -586,16 +586,20 @@ impl Workspace {
                             .child("Projects"),
                     )
                     .child(
-                        icon_button("add-project", IconName::FolderOpen, "Add project (Ctrl+O)")
-                            .w_auto()
-                            .px_2()
-                            .gap_2()
-                            .child("Add project")
-                            .text_sm()
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
-                            ),
+                        icon_button(
+                            "add-project",
+                            IconName::FolderOpen,
+                            chrome::shortcut("Add project (Ctrl+O)", "Add project (⌘O)"),
+                        )
+                        .w_auto()
+                        .px_2()
+                        .gap_2()
+                        .child("Add project")
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.add_project(&AddProject, w, cx)),
+                        ),
                     ),
             )
             .when_some(self.folder_error.as_ref(), |d, err| {
@@ -729,9 +733,9 @@ impl Workspace {
                         IconName::PanelLeftOpen
                     },
                     if self.sidebar {
-                        "Hide projects (Ctrl+B)"
+                        chrome::shortcut("Hide projects (Ctrl+B)", "Hide projects (⌘B)")
                     } else {
-                        "Show projects (Ctrl+B)"
+                        chrome::shortcut("Show projects (Ctrl+B)", "Show projects (⌘B)")
                     },
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1015,10 +1019,10 @@ impl Workspace {
         let message = if p.loading() {
             Some("Reading changes...".to_owned())
         } else if p.error.as_deref().is_some_and(outside_git) && p.changes.files().is_empty() {
-            Some(
-                "This folder is not a Git project. Choose Add project or press Ctrl+O to open one."
-                    .into(),
-            )
+            Some(format!(
+                "Choose Add project or press {} to open a Git project.",
+                chrome::shortcut("Ctrl+O", "⌘O")
+            ))
         } else if p.error.is_some() && p.changes.files().is_empty() {
             Some("Waiting for the repository to become available.".to_owned())
         } else if p.changes.files().is_empty() {
@@ -1182,7 +1186,33 @@ impl Render for Workspace {
                         "Polling"
                     }),
             );
-        div()
+        #[cfg(any(windows, target_os = "macos"))]
+        let phone_overlay = self.phone_overlay(cx);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let phone_overlay = None::<AnyElement>;
+        let root = div();
+        #[cfg(any(windows, target_os = "macos"))]
+        let root = root
+            .on_action(cx.listener(Self::pair_phone))
+            .on_action(cx.listener(Self::resume_phone))
+            .on_action(cx.listener(Self::stop_phone));
+        #[cfg(any(windows, target_os = "macos"))]
+        let footer = footer.when_some(self.phone.as_ref(), |d, phone| {
+            let status = if phone.paired.load(Ordering::Acquire) {
+                "iPhone paired"
+            } else {
+                "Pairing iPhone"
+            };
+            d.child(
+                button("Stop iPhone", false)
+                    .text_color(rgb(theme::WARNING))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.stop_phone(&phone::StopPhone, window, cx);
+                    })),
+            )
+            .child(status)
+        });
+        root
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.navigate(false, cx)))
@@ -1275,6 +1305,7 @@ impl Render for Workspace {
                     }),
             )
             .child(footer)
+            .children(phone_overlay)
             .when(intro, |d| d.child(splash::overlay(cx)))
     }
 }

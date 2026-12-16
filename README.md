@@ -10,7 +10,7 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Built in Rust](https://img.shields.io/badge/built%20in-Rust-dea584?style=flat-square&logo=rust&logoColor=white)
 ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-3b8eea?style=flat-square)
-![macOS preview](https://img.shields.io/badge/platform-macOS%20preview-333333?style=flat-square&logo=apple)
+![macOS](https://img.shields.io/badge/platform-macOS-333333?style=flat-square&logo=apple)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-58c98b?style=flat-square)
 
 [**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Download macOS preview**](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
@@ -21,9 +21,9 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Starting a team of four agents, then watching their progress in Orchestrate until one has a question](.github/images/orchestrate.gif)
 
-STORE Code is a code editor built around code review, for Windows with a macOS
-preview. Claude Code and Codex run in its terminals, their edits show up as diffs
-while they work, and it remembers which files you have already read. When an
+STORE Code is a code editor for Windows and macOS built around code review.
+Claude Code and Codex run in its terminals. Their edits show up as diffs while
+they work. STORE Code remembers which files you have already read. When an
 agent touches one of those files again, it goes back in the queue.
 
 It works as an alternative to VS Code, Zed or T3 Code if most of your day is
@@ -102,7 +102,75 @@ running. To repeat the test, build the release app and run
 
 ## Get started
 
-### Windows
+### iPhone control for Windows and macOS
+
+Use the same revision for the desktop and iPhone apps. The native SwiftUI
+client requires iOS 17 or later. You can open and edit UTF-8 text and Markdown
+from Files on the phone. The selected desktop runs Git, terminals and agent
+CLIs.
+
+1. Build the desktop from this checkout. On Windows use
+   `cargo build --locked --release -p store_code` and open
+   `target/release/store-code.exe`. On Mac use `./scripts/Build-macOS.sh`
+   and open `target/macos/STORE Code.app`. The `ios` workflow also produces
+   a Windows x64 companion ZIP with a SHA-256 checksum.
+2. Open [ios/STORECode.xcodeproj](ios/STORECode.xcodeproj) in Xcode with
+   iOS support. Select your Apple account and signing team, give the app a
+   unique bundle ID if needed, and choose your paired iPhone. Enable Developer
+   Mode on the phone if prompted. Click Run. See
+   [Apple’s device setup guide](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices).
+   Alternatively, after Xcode pairing and account setup, run
+   `TEAM_ID=yourTeam DEVICE_ID=yourUDID ./scripts/Install-iPhone.sh`.
+   Set `BUNDLE_ID` to override the default. The script requests development
+   provisioning and installs directly on that device.
+3. Connect your computer and phone to the same trusted private network.
+   Ethernet works too. In desktop **Settings → Pair iPhone**, approve access
+   and select the network shared with the phone if prompted. Allow local
+   network traffic on that private network only.
+4. On the phone, tap **Scan QR code**, grant camera access, and scan the
+   desktop code. Confirm the displayed address. You can also select **Copy
+   code** on the desktop and **Enter code manually** on the iPhone. Each
+   code works once and expires after three minutes.
+
+**Keep the QR code private.** A paired phone can edit open projects and run
+commands with your desktop account’s privileges. The phone pins the desktop
+certificate for TLS 1.3 and stores a separate reconnect key per computer in
+its device-only Keychain. The desktop stores the pairing encrypted under the
+current user via Windows DPAPI or a macOS Keychain-backed key. No cloud
+relay is involved.
+
+#### Remember and switch computers
+
+- On the **Projects** tab, choose **Switch or add computer**. Select a saved
+  computer or pair a new one. Use the menu next to a computer to rename or
+  forget it. Switching keeps the other computer’s agents and terminals
+  running. One phone controls one computer at a time.
+- The phone reconnects to the selected computer after sleep or a Wi-Fi
+  interruption. Edits, terminal input and messages are never replayed.
+  Choose another computer from the reconnect screen if the first is offline.
+- Quitting the desktop app closes its listener. After reopening, choose
+  **Settings → Resume** to allow the remembered phone to reconnect. Access
+  stays off until approved. A changed network address or unavailable port
+  requires a fresh pairing. Choose **Stop and forget iPhone** on the desktop
+  to revoke access, or **Forget** while sharing is off. A new pairing
+  replaces the previous phone on that desktop.
+- Pairings from earlier desktop versions used temporary certificates. Pair
+  each updated desktop once to enable Resume across restarts.
+
+The phone follows the selected computer’s active project. Switch between
+open projects, review focused steps or full file diffs, send line comments,
+mark versions, browse files, compare images, save text, start shells or teams,
+read terminal screens and reply to agents. Changes use explicit Save with
+a disk version check. A stale file requires reload. The computer retains
+scrollback, complex terminal interactions, full syntax highlighting and
+project folder selection.
+
+The **iPhone simulator** GitHub workflow builds and launches a locally signed
+simulator app and uploads it with a launch screenshot. Physical devices use
+the local signing steps above. The checked-in Xcode project can be regenerated
+with XcodeGen 2.46 using `xcodegen generate --spec ios/project.yml`.
+
+### Windows download
 
 1. Download [STORE-Code-windows-x64.zip](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip).
 2. Unzip it and run `store-code.exe`.
@@ -114,15 +182,33 @@ SHA-256 file on the [release page](https://github.com/alexandermburke/STORECode/
 
 Press `Ctrl+O` to open a project.
 
-### macOS preview
+### macOS
 
-1. Download STORE-Code-macos-arm64.zip from the [macOS preview page](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest).
-2. Unzip it and open STORE Code.
+Download the [macOS preview](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
+and extract the ZIP. The arm64 build runs on Apple Silicon. Each ZIP has a
+SHA-256 checksum on the release page. The app uses an ad hoc signature and
+has no Apple notarization, so macOS may block it. You can also build locally.
 
-The preview runs on Macs with Apple Silicon. It is not notarized by Apple yet, so
-macOS may block the first launch. The download has a SHA-256 file on the same
-page. Press `⌘O` to open a project. The Mac source and build steps are on the
-[macos branch](https://github.com/alexandermburke/STORECode/tree/macos#build-from-source-on-macos).
+#### Build from source on macOS
+
+Install the Xcode Command Line Tools with `xcode-select --install` and install
+[stable Rust with rustup](https://rustup.rs/). From the repository root, run
+
+```sh
+./scripts/Build-macOS.sh
+open "target/macos/STORE Code.app"
+```
+
+Choose one or more Git projects on first launch. STORE Code reopens them next
+time. The script builds for the current Mac and writes an app, a ZIP and its
+SHA-256 checksum in `target/macos/`.
+
+For development, run `cargo run` or `cargo run -- --base HEAD~1 ~/work/api`.
+The Mac build uses the same Rust workspace and GPUI views with Metal, native
+window controls and a login shell (zsh by default). Install and sign in to the
+Codex or Claude Code CLI to use agent tabs. The app searches the inherited
+PATH plus `~/.local/bin`, `~/.cargo/bin` and the standard Homebrew locations.
+For a custom CLI location, launch the executable from a shell with that PATH.
 
 ### Build from source on Windows
 
@@ -159,6 +245,11 @@ Each project is compared with the commit it had when you opened it. Use
 | `Ctrl+O` | `⌘O` | Add a project |
 | `Ctrl+B` | `⌘B` | Show or hide the sidebar |
 | `Ctrl+J` | `⌘J` | Show or hide the terminal panel |
+| Ctrl+Shift+grave | `⌘T` | New shell |
+
+On Mac keyboards with media keys, hold Fn to send F7. In a Mac terminal,
+`⌘C` copies a selection, `⇧⌘C` copies the screen, `⌘V` pastes and `Ctrl+C`
+interrupts a command.
 
 ## How it compares
 
@@ -185,16 +276,18 @@ side and keep your VS Code extensions and debugger.
 STORE Code does not ask for one. It starts the Claude Code and Codex CLIs you
 already have, with whatever sign-in they use.
 
-### Does it run on macOS or Linux?
+### Does it run on Linux?
 
-There is a [macOS preview](#macos-preview) for Apple Silicon. Linux is not
-supported yet.
+The desktop targets are Windows 11 and macOS.
 
 ## Privacy
 
 - STORE Code sends no telemetry, analytics or crash reports. It needs no account.
 - Agents talk to each other through a relay on your own computer.
-- Reviewed versions stay on your computer, encrypted for your user account.
+- Windows protects reviewed versions with DPAPI. On macOS the app encrypts
+  them with AES-256-GCM using a key stored in your default Keychain. The
+  encrypted snapshots and a separate plain JSON file for project paths and
+  settings live in `~/Library/Application Support/STORECode/`.
 - Codex and Claude are separate programs. When you start one, it contacts its
   own provider under that provider's terms.
 

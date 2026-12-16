@@ -1,5 +1,5 @@
-//! Exercise separate live Windows pseudoconsoles without launching the desktop UI.
-#![cfg(windows)]
+//! Exercise separate live terminals without launching the desktop UI.
+#![cfg(any(windows, target_os = "macos"))]
 
 use anyhow::{ensure, Result};
 use std::time::{Duration, Instant};
@@ -36,6 +36,9 @@ fn simultaneous_shells_keep_their_own_inputs_environment_and_grid() -> Result<()
     let spawn = |id: &str| {
         InteractiveTerminal::spawn_with_env(
             SpawnOptions {
+                #[cfg(target_os = "macos")]
+                command: vec!["/bin/sh".into()],
+                #[cfg(windows)]
                 command: vec!["cmd.exe".into(), "/D".into(), "/Q".into()],
                 cwd: &cwd,
                 size: GridSize { cols: 90, rows: 15 },
@@ -46,8 +49,13 @@ fn simultaneous_shells_keep_their_own_inputs_environment_and_grid() -> Result<()
     let first = spawn("first")?;
     let second = spawn("second")?;
     first.resize(GridSize { cols: 80, rows: 12 })?;
-    send_line(&first, "echo %STORE_CODE_SESSION_TEST%-one")?;
-    send_line(&second, "echo %STORE_CODE_SESSION_TEST%-two")?;
+    let echo = if cfg!(windows) {
+        "echo %STORE_CODE_SESSION_TEST%"
+    } else {
+        "echo $STORE_CODE_SESSION_TEST"
+    };
+    send_line(&first, &format!("{echo}-one"))?;
+    send_line(&second, &format!("{echo}-two"))?;
     let a = wait_for(&first, "first-one")?;
     let b = wait_for(&second, "second-two")?;
     assert_eq!(a.screen.rows.len(), 12);
@@ -55,7 +63,7 @@ fn simultaneous_shells_keep_their_own_inputs_environment_and_grid() -> Result<()
     assert!(!a.screen.text().contains("second-two"));
     assert!(!b.screen.text().contains("first-one"));
     drop(first);
-    send_line(&second, "echo %STORE_CODE_SESSION_TEST%-alive")?;
+    send_line(&second, &format!("{echo}-alive"))?;
     wait_for(&second, "second-alive")?;
     Ok(())
 }
@@ -64,6 +72,13 @@ fn simultaneous_shells_keep_their_own_inputs_environment_and_grid() -> Result<()
 fn ctrl_c_interrupts_the_foreground_command_and_keeps_the_shell_usable() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let shell = InteractiveTerminal::spawn(SpawnOptions {
+        #[cfg(target_os = "macos")]
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "PS1='ready> ' exec /bin/sh -i".into(),
+        ],
+        #[cfg(windows)]
         command: [
             "powershell.exe",
             "-NoLogo",
@@ -83,7 +98,11 @@ fn ctrl_c_interrupts_the_foreground_command_and_keeps_the_shell_usable() -> Resu
     wait_for(&shell, "ready>")?;
     send_line(
         &shell,
-        "Write-Output ('run' + 'ning'); Start-Sleep -Seconds 45; Write-Output ('fin' + 'ished')",
+        if cfg!(windows) {
+            "Write-Output ('run' + 'ning'); Start-Sleep -Seconds 45; Write-Output ('fin' + 'ished')"
+        } else {
+            "/bin/sh -c 'echo running; sleep 45 && echo finished'"
+        },
     )?;
     wait_for(&shell, "running")?;
     shell.key(TerminalKey {
@@ -92,7 +111,14 @@ fn ctrl_c_interrupts_the_foreground_command_and_keeps_the_shell_usable() -> Resu
         ..Default::default()
     })?;
     wait_for(&shell, "ready>")?;
-    send_line(&shell, "Write-Output ('re' + 'covered')")?;
+    send_line(
+        &shell,
+        if cfg!(windows) {
+            "Write-Output ('re' + 'covered')"
+        } else {
+            "echo recovered"
+        },
+    )?;
     let frame = wait_for(&shell, "recovered")?;
     assert!(!frame
         .screen
@@ -106,6 +132,13 @@ fn ctrl_c_interrupts_the_foreground_command_and_keeps_the_shell_usable() -> Resu
 fn exited_frame_keeps_final_output_without_more_input() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let shell = InteractiveTerminal::spawn(SpawnOptions {
+        #[cfg(target_os = "macos")]
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo terminal-complete".into(),
+        ],
+        #[cfg(windows)]
         command: ["cmd.exe", "/D", "/C", "echo terminal-complete"]
             .map(str::to_owned)
             .into(),

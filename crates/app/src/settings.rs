@@ -92,6 +92,10 @@ impl Workspace {
                 this.settings.lotus = *on;
                 this.apply_settings(window, cx);
             }));
+        #[cfg(any(windows, target_os = "macos"))]
+        let phone = Some(self.phone_settings(cx));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let phone = None::<AnyElement>;
         Some(
             div()
                 .absolute()
@@ -165,6 +169,7 @@ impl Workspace {
                             ),
                         ),
                 )
+                .children(phone)
                 .into_any_element(),
         )
     }

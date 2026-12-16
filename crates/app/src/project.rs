@@ -39,6 +39,8 @@ pub struct SourcePreview {
 pub type StepKey = (u64, bool, String, usize);
 
 pub struct Project {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub phone_id: u64,
     pub all_files: bool,
     pub source: Option<SourcePreview>,
     pub focused: bool,
@@ -99,6 +101,10 @@ pub struct Project {
 impl Project {
     pub fn new(path: PathBuf) -> Self {
         Self {
+            #[cfg(any(windows, target_os = "macos"))]
+            // A command from another computer or a previous process must
+            // never match a project just because it occupies the same slot.
+            phone_id: getrandom::u64().expect("Project identity requires OS randomness"),
             all_files: false,
             source: None,
             focused: true,

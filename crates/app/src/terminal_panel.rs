@@ -139,23 +139,17 @@ impl TerminalPanel {
             return;
         }
         cx.stop_propagation();
-        // Ctrl+C copies a selection, as in Windows Terminal. Without one it interrupts.
-        if m.control && !m.alt && k.key == "c" && self.copy_selection(cx) {
-            return;
-        }
-        if m.control && m.shift && !m.alt && k.key == "c" {
-            if let Some(frame) = &self.frame {
-                cx.write_to_clipboard(ClipboardItem::new_string(frame.screen.text()));
+        // On macOS Command handles the clipboard. Control belongs to the PTY,
+        // including Ctrl+C with a selection and Ctrl+V (quoted insert).
+        if !cfg!(target_os = "macos") && m.control && !m.alt {
+            match k.key.as_str() {
+                "c" if self.copy_selection(cx) => return,
+                "c" if m.shift => return self.copy_screen(cx),
+                "v" => return self.paste_clipboard(cx),
+                _ => {}
             }
-            return;
         }
         if self.exited() {
-            return;
-        }
-        if m.control && !m.alt && k.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.paste(text, cx);
-            }
             return;
         }
         self.send_key(
@@ -215,6 +209,20 @@ impl TerminalPanel {
 
     fn selection(&self) -> Option<&str> {
         self.frame.as_ref()?.screen.selection.as_deref()
+    }
+
+    fn copy_screen(&self, cx: &mut Context<Self>) {
+        if let Some(frame) = &self.frame {
+            cx.write_to_clipboard(ClipboardItem::new_string(frame.screen.text()));
+        }
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if !self.exited() {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.paste(text, cx);
+            }
+        }
     }
 
     /// Copy and clear the selection. False when nothing is selected.
@@ -334,11 +342,8 @@ impl TerminalPanel {
             self.forward(TermButton::Right, MouseAction::Release, column, row);
             return;
         }
-        if self.copy_selection(cx) || self.exited() {
-            return;
-        }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.paste(text, cx);
+        if !self.copy_selection(cx) {
+            self.paste_clipboard(cx);
         }
     }
 
@@ -589,7 +594,19 @@ impl Render for TerminalPanel {
                 None
             }
         });
-        let mut body = div()
+        let body = div();
+        #[cfg(target_os = "macos")]
+        let body = body
+            .on_action(cx.listener(|panel, _: &component::input::Copy, _, cx| {
+                panel.copy_selection(cx);
+            }))
+            .on_action(
+                cx.listener(|panel, _: &component::input::Paste, _, cx| panel.paste_clipboard(cx)),
+            )
+            .on_action(
+                cx.listener(|panel, _: &crate::macos::CopyScreen, _, cx| panel.copy_screen(cx)),
+            );
+        let mut body = body
             .flex()
             .flex_col()
             .flex_1()
@@ -691,6 +708,52 @@ fn paint_screen(
             Bounds::new(origin, size(px(2.), height)),
             rgb(theme::TEXT),
         ));
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl TerminalPanel {
+    pub(super) fn phone_screen(&self) -> String {
+        self.error
+            .clone()
+            .or_else(|| self.frame.as_ref().map(|frame| frame.screen.text()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn phone_input(
+        &mut self,
+        text: Option<String>,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let Some(session) = &self.session else {
+            anyhow::bail!("Terminal unavailable")
+        };
+        anyhow::ensure!(!self.exited(), "Process exited");
+        let key = match key.as_deref() {
+            None => None,
+            Some("interrupt") => Some(TerminalKey {
+                key: "c".into(),
+                control: true,
+                ..Default::default()
+            }),
+            Some(
+                key @ ("enter" | "escape" | "tab" | "backspace" | "up" | "down" | "left" | "right"),
+            ) => Some(TerminalKey {
+                key: key.to_string(),
+                ..Default::default()
+            }),
+            _ => anyhow::bail!("Unsupported terminal key"),
+        };
+        if let Some(text) = text {
+            session.paste(text)?;
+        }
+        if let Some(key) = key {
+            session.key(key)?;
+        }
+        self.last_input = Some(std::time::Instant::now());
+        cx.notify();
+        Ok(())
     }
 }
 

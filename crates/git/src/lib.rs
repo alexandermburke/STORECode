@@ -12,6 +12,8 @@ pub mod focus;
 mod guidance;
 mod inventory;
 pub mod line_anchor;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod pairing;
 pub mod picture;
 pub mod plan;
 mod priority;

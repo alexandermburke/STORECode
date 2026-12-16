@@ -1,9 +1,20 @@
 //! Native window frame. Windows keeps its own title bar, snap layouts and
 //! caption buttons; DWM only recolors them to match the app's frame.
+#[cfg(windows)]
 use crate::theme;
 use gpui_kit::Window;
 
+/// Keep visible shortcut hints in sync with the platform keymap.
+pub const fn shortcut(default: &'static str, mac: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        default
+    }
+}
+
 /// Windows COLORREF is 0x00BBGGRR.
+#[cfg(any(windows, test))]
 fn colorref(rgb: u32) -> u32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     u32::from_le_bytes([r, g, b, 0])
