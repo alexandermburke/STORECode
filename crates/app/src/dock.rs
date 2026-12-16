@@ -298,6 +298,8 @@ impl Workspace {
                                 Some(Team::editor(window, cx, String::new(), team_panel::MESSAGE));
                             dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
+                                #[cfg(any(windows, target_os = "macos"))]
+                                id: getrandom::u64().expect("Team identity requires OS randomness"),
                                 owned: true,
                                 goal,
                                 members: sessions.iter().map(|s| s.name.clone()).collect(),
@@ -672,19 +674,24 @@ impl Workspace {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-impl Dock {
+impl Workspace {
     pub(super) fn phone_snapshot(&self, cx: &App) -> serde_json::Value {
         use serde_json::json;
-        let tabs:Vec<_>=self.tabs.iter().map(|tab|{
-            let panel=tab.panel.read(cx);
+        let dock = &self.current().dock;
+        let tabs: Vec<_> = dock.tabs.iter().map(|tab| {
+            let panel = tab.panel.read(cx);
             json!({"name":tab.name,"program":tab.program.name(),"title":panel.title(),"exited":panel.exited(),
                 "screen":panel.phone_screen()})
         }).collect();
-        let messages = &self.snapshot.messages;
-        json!({"tabs":tabs,"goal":self.team_goal(),"statuses":self.snapshot.statuses,
-            "messages":&messages[messages.len().saturating_sub(80)..],"error":self.error,"starting":self.starting})
+        let messages = &dock.snapshot.messages;
+        json!({"tabs":tabs,"goal":dock.team_goal(),"statuses":dock.snapshot.statuses,
+            "outlook":self.phone_outlook(),"team":self.phone_team_state(),
+            "messages":&messages[messages.len().saturating_sub(80)..],"error":dock.error,"starting":dock.starting})
     }
+}
 
+#[cfg(any(windows, target_os = "macos"))]
+impl Dock {
     pub(super) fn phone_message(&self, name: String, body: String) -> anyhow::Result<()> {
         let Some(Ok(relay)) = self.relay.get() else {
             anyhow::bail!("Start an agent first")

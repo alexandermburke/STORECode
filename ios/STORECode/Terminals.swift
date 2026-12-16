@@ -115,8 +115,19 @@ struct AgentsView: View {
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
+      if let outlook = snapshot.dock.outlook {
+        Section("Status") { AgentSummary(outlook: outlook, teamGoal: snapshot.dock.goal) }
+      }
       if let running = snapshot.dock.goal {
-        Section("Team goal") { Text(running) }
+        if snapshot.dock.outlook == nil {
+          Section("Working toward") { Text(running) }
+        }
+        if let team = snapshot.dock.team {
+          TeamActions(project: snapshot.active, team: team).id(team.id)
+        } else {
+          Text("Update STORE Code on the computer to manage this team from iPhone.")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
       } else {
         Section("New team") {
           Picker("Lead", selection: $lead) {
@@ -229,5 +240,111 @@ struct AgentDetail: View {
         }
       }
     }.navigationTitle(name)
+  }
+}
+
+private struct AgentSummary: View {
+  let outlook: AgentOutlook
+  let teamGoal: String?
+
+  private var color: Color {
+    switch outlook.phase {
+    case "working": .green
+    case "waiting": .orange
+    case "finished": .accentColor
+    default: .secondary
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Circle().fill(color).frame(width: 9, height: 9).accessibilityHidden(true)
+        Text(outlook.headline).font(.headline)
+      }
+      Text(outlook.eta).font(.subheadline).foregroundStyle(.secondary)
+      if let steps = outlook.progress, steps.total > 0 {
+        ProgressView(value: Double(steps.done), total: Double(steps.total)) {
+          Text("\(steps.done) of \(steps.total) steps").font(.caption.monospacedDigit())
+        }.tint(color)
+      }
+      if let goal = outlook.goal ?? teamGoal {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Working toward").font(.caption.bold()).foregroundStyle(.secondary)
+          Text(goal).font(.subheadline).textSelection(.enabled)
+        }
+      }
+      if !outlook.now.isEmpty {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("Right now").font(.caption.bold()).foregroundStyle(.secondary)
+          ForEach(outlook.now, id: \.name) { activity in
+            HStack(alignment: .firstTextBaseline) {
+              Text(activity.name).font(.caption.monospaced()).foregroundStyle(.secondary)
+              Text(activity.task).font(.subheadline).lineLimit(3)
+            }
+          }
+          if outlook.more > 0 { Text("and \(outlook.more) more").font(.caption) }
+        }
+      }
+      Text(outlook.updated ?? "Waiting for the first update").font(.caption)
+        .foregroundStyle(.secondary)
+    }.padding(.vertical, 4)
+  }
+}
+
+private struct TeamActions: View {
+  let project: UInt64
+  let team: TeamControls
+  @EnvironmentObject private var session: Session
+  @State private var sending = false
+  @State private var force = false
+
+  private func send(_ intent: TeamIntent) {
+    guard !sending else { return }
+    sending = true
+    let command = Command(op: "team", project: project, control: team.id, intent: intent)
+    Task {
+      await session.send(command)
+      sending = false
+    }
+  }
+
+  var body: some View {
+    Section {
+      switch team.phase {
+      case .running:
+        Button("End team", role: .destructive) { send(.ask) }
+      case .attached:
+        Button("Detach team") { send(.detach) }
+        Text("The existing terminals will stay open.").font(.footnote).foregroundStyle(.secondary)
+      case .busy, .asking:
+        HStack {
+          ProgressView()
+          Text(team.phase == .asking ? "Asking agents to save…" : "Sending message…")
+        }
+      case .waiting, .overdue, .ready:
+        if team.phase == .ready {
+          Text("All agents are ready. Ending the team closes their terminals.")
+          Button("Are you sure? End team", role: .destructive) { send(.confirm) }
+        } else {
+          Text("Waiting for \(team.waiting.joined(separator: ", ")) to save.")
+            .foregroundStyle(.orange)
+        }
+        Button("Keep team") { send(.keep) }
+        if team.phase == .overdue {
+          Button("End without saving", role: .destructive) { force = true }
+            .confirmationDialog(
+              "End without saving?", isPresented: $force, titleVisibility: .visible
+            ) {
+              Button("End without saving", role: .destructive) { send(.force) }
+              Button("Cancel", role: .cancel) {}
+            } message: {
+              Text(
+                "Closing the team’s terminals now may lose work from agents that haven’t confirmed."
+              )
+            }
+        }
+      }
+    }.disabled(sending || session.reconnecting)
   }
 }

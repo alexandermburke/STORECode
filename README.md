@@ -160,6 +160,13 @@ relay is involved.
 - Pairings from earlier desktop versions used temporary certificates. Pair
   each updated desktop once to enable Resume across restarts.
 
+On iPhone, **Agents** shows the desktop’s progress, current work, goal and
+latest update. The progress bar appears when agents report plan steps.
+**End team** asks the team to save. Choose **Keep team** to resume work or
+**Are you sure? End team** to close the team’s terminals once agents confirm.
+**End without saving** can lose unfinished work. **Detach team** leaves
+independently started terminals running.
+
 The phone follows the selected computer’s active project. Switch between
 open projects, review focused steps or full file diffs, send line comments,
 mark versions, browse files, compare images, save text, start shells or teams,

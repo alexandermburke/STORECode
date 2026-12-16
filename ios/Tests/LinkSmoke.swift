@@ -113,6 +113,22 @@ enum LinkSmoke {
     precondition(restored.current?.name == "Work laptop")
     precondition(restored.state?.review?.pending.first?.status == "Changed")
     precondition(restored.state?.review?.pendingFocus.count == 2)
+    let summary = restored.state?.dock.outlook
+    precondition(summary?.goal == "Test release" && summary?.progress?.done == 1)
+    precondition(summary?.progress?.total == 4 && summary?.now.first?.name == "worker")
+    precondition(summary?.updated == "Last update just now")
+    guard let team = restored.state?.dock.team, team.phase == .running else {
+      fatalError("Missing team")
+    }
+    let asked = await restored.send(Command(op: "team", project: 1, control: team.id, intent: .ask))
+    guard asked, let saving = restored.state?.dock.team, saving.phase == .ready,
+      saving.id != team.id
+    else {
+      fatalError("Missing confirmation")
+    }
+    let ended = await restored.send(
+      Command(op: "team", project: 1, control: saving.id, intent: .confirm))
+    precondition(ended && restored.state?.dock.team == nil)
     restored.forget(pair.id)
     precondition(store.item?.saved.count == 1 && restored.state == nil)
     restored.select(second.id)

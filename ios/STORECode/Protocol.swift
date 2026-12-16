@@ -82,6 +82,8 @@ struct Command: Encodable {
   var body: String?
   var programs: [String]?
   var goal: String?
+  var control: UInt64?
+  var intent: TeamIntent?
 }
 
 struct Reply<T: Decodable>: Decodable {
@@ -172,7 +174,35 @@ struct Source: Decodable {
   let image, before: Data?
 }
 struct Saved: Decodable { let version: String }
+enum TeamIntent: String, Encodable {
+  case ask, keep, confirm, force, detach
+}
+struct TeamControls: Decodable {
+  enum Phase: String, Decodable {
+    case running, attached, asking, busy, waiting, overdue, ready
+  }
+  let id: UInt64
+  let phase: Phase
+  let waiting: [String]
+}
+
+struct AgentOutlook: Decodable {
+  struct Progress: Decodable {
+    let done, total: Int
+  }
+  struct Activity: Decodable {
+    let name, task: String
+  }
+  let headline, eta, phase: String
+  let goal, updated: String?
+  let progress: Progress?
+  let now: [Activity]
+  let more: Int
+}
+
 struct Dock: Decodable {
+  let outlook: AgentOutlook?
+  let team: TeamControls?
   let tabs: [Terminal]
   let goal, error: String?
   let starting: Bool

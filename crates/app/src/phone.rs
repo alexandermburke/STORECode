@@ -46,6 +46,16 @@ pub struct Request {
     action: Action,
 }
 
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TeamIntent {
+    Ask,
+    Keep,
+    Confirm,
+    Force,
+    Detach,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
@@ -79,6 +89,10 @@ enum Action {
     Launch {
         programs: Vec<String>,
         goal: Option<String>,
+    },
+    Team {
+        control: u64,
+        intent: TeamIntent,
     },
     Terminal {
         name: String,
@@ -379,7 +393,7 @@ impl Workspace {
             let mut state = json!({"projects":projects,"active":current.phone_id,"revision":current.mark_generation,
                 "base":current.changes.base,"loading":current.loading(),
                 "warning":current.error.as_ref().or(current.save_error.as_ref()).or(current.changes.storage_error.as_ref()),
-                "dock":current.dock.phone_snapshot(cx)});
+                "dock":self.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
             // Terminal polls are frequent. Only copy the checkout when its revision changes.
@@ -492,6 +506,7 @@ impl Workspace {
                 );
                 self.phone_launch(programs, goal, window, cx)?;
             }
+            Action::Team { control, intent } => self.phone_team(control, intent, window, cx)?,
             Action::Terminal { name, text, key } => {
                 current.dock.phone_input(&name, text, key, cx)?
             }
@@ -668,6 +683,19 @@ mod tests {
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default())
             });
+            if matches!(revision, 7 | 71) {
+                data["dock"]["goal"] = json!("Test release");
+                data["dock"]["outlook"] = json!({
+                    "headline":"1 agent working","eta":"Estimating","phase":"working",
+                    "progress":{"done":1,"total":4},"goal":"Test release","updated":"Last update just now",
+                    "now":[{"name":"worker","task":"Run tests"}],"more":0
+                });
+                data["dock"]["team"] = if revision == 7 {
+                    json!({"id":41,"phase":"running","waiting":[]})
+                } else {
+                    json!({"id":42,"phase":"ready","waiting":[]})
+                };
+            }
             if revision == 5 || revision == 7 {
                 let status = if revision == 5 { "Pending" } else { "Changed" };
                 data["review"] = json!({
@@ -723,6 +751,35 @@ mod tests {
             .context("Client quit")?;
         respond(&rx2, 2, 6)?;
         respond(&rx, 1, 7)?;
+        for (id, revision) in [(41, 71), (42, 72)] {
+            let action = receive(&rx)?;
+            ensure!(action.request.project == Some(1), "Wrong team project");
+            ensure!(
+                matches!(
+                    (id, action.request.action),
+                    (
+                        41,
+                        Action::Team {
+                            control: 41,
+                            intent: super::TeamIntent::Ask
+                        }
+                    ) | (
+                        42,
+                        Action::Team {
+                            control: 42,
+                            intent: super::TeamIntent::Confirm
+                        }
+                    )
+                ),
+                "Expected a separate team save and confirmation"
+            );
+            action
+                .reply
+                .send(Ok(ready(serde_json::Value::Null)))
+                .ok()
+                .context("Client quit")?;
+            respond(&rx, 1, revision)?;
+        }
         respond(&rx2, 2, 8)?;
         ensure!(client.wait()?.success(), "Swift client failed");
         for _ in 0..30 {

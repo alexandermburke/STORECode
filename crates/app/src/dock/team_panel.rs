@@ -9,6 +9,8 @@ const SAVE_WAIT: Duration = Duration::from_secs(5);
 
 /// The reviewer pressed End team and agents are saving.
 pub(super) struct Ending {
+    #[cfg(any(windows, target_os = "macos"))]
+    id: u64,
     wrap: WrapUp,
     since: Instant,
     /// The request is still on its way.
@@ -40,6 +42,8 @@ pub(super) struct Team {
 }
 
 pub(super) struct TeamRun {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub id: u64,
     pub owned: bool,
     pub goal: String,
     pub members: Vec<String>,
@@ -196,6 +200,8 @@ impl Workspace {
                     .coordinate(&text, &members[0], &members[1..])
                     .map_err(|e| e.to_string())?;
                 Ok(TeamRun {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    id: getrandom::u64().expect("Team identity requires OS randomness"),
                     owned: false,
                     goal: text,
                     members,
@@ -256,6 +262,8 @@ impl Workspace {
         }
         d.team.notice = None;
         d.team.ending = Some(Ending {
+            #[cfg(any(windows, target_os = "macos"))]
+            id: getrandom::u64().expect("Save request identity requires OS randomness"),
             wrap: WrapUp::default(),
             since: Instant::now(),
             asking: true,
@@ -938,6 +946,151 @@ impl Workspace {
                     .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
         }
         body.into_any_element()
+    }
+}
+
+// Every save request gets a new identity. A confirmation from a stale screen
+// cannot close a replacement team or a later attempt to end the same team.
+#[cfg(any(windows, target_os = "macos"))]
+mod phone {
+    use super::{Context, Team, Window, Workspace};
+    #[cfg(test)]
+    use super::{Ending, Instant, TeamRun, WrapUp};
+    use crate::phone::TeamIntent;
+    use anyhow::{ensure, Context as _};
+    use serde::Serialize;
+
+    #[derive(Serialize, PartialEq, Debug)]
+    #[serde(rename_all = "camelCase")]
+    enum Phase {
+        Running,
+        Attached,
+        Busy,
+        Asking,
+        Waiting,
+        Overdue,
+        Ready,
+    }
+
+    #[derive(Serialize)]
+    pub(crate) struct Controls<'a> {
+        id: u64,
+        phase: Phase,
+        waiting: Vec<&'a str>,
+    }
+
+    impl Team {
+        fn controls<'a>(&self, live: &[&'a str]) -> Option<Controls<'a>> {
+            let run = self.running.as_ref()?;
+            let mut controls = Controls {
+                id: run.id,
+                phase: if run.owned {
+                    Phase::Running
+                } else {
+                    Phase::Attached
+                },
+                waiting: Vec::new(),
+            };
+            if self.sending {
+                controls.phase = Phase::Busy;
+            } else if let Some(end) = &self.ending {
+                controls.id = end.id;
+                controls.waiting = end.wrap.waiting(live);
+                controls.phase = if end.asking {
+                    Phase::Asking
+                } else if controls.waiting.is_empty() {
+                    Phase::Ready
+                } else if end.overdue {
+                    Phase::Overdue
+                } else {
+                    Phase::Waiting
+                };
+            }
+            Some(controls)
+        }
+    }
+
+    impl Controls<'_> {
+        fn permits(&self, id: u64, intent: TeamIntent) -> bool {
+            use Phase::*;
+            id == self.id
+                && match intent {
+                    TeamIntent::Ask => self.phase == Running,
+                    TeamIntent::Keep => matches!(self.phase, Waiting | Overdue | Ready),
+                    TeamIntent::Confirm => self.phase == Ready,
+                    TeamIntent::Force => self.phase == Overdue,
+                    TeamIntent::Detach => self.phase == Attached,
+                }
+        }
+    }
+
+    impl Workspace {
+        pub(crate) fn phone_team_state(&self) -> Option<Controls<'_>> {
+            self.current().dock.team.controls(&self.live_members())
+        }
+
+        pub(crate) fn phone_team(
+            &mut self,
+            id: u64,
+            intent: TeamIntent,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> anyhow::Result<()> {
+            let state = self.phone_team_state().context("The team has ended.")?;
+            ensure!(
+                state.permits(id, intent),
+                "The team status changed. Check it again."
+            );
+            match intent {
+                TeamIntent::Ask | TeamIntent::Detach => self.ask_to_end(window, cx),
+                TeamIntent::Keep => self.keep_team(cx),
+                TeamIntent::Confirm => self.stop_team(false, window, cx),
+                TeamIntent::Force => self.stop_team(true, window, cx),
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn end_requires_current_save_request_and_matching_phase() {
+        use TeamIntent::*;
+        let mut team = Team {
+            running: Some(TeamRun {
+                id: 1,
+                owned: true,
+                goal: String::new(),
+                members: vec!["agent".to_owned()],
+            }),
+            ..Default::default()
+        };
+        let live = ["agent"];
+        let idle = team.controls(&live).unwrap();
+        assert!(idle.permits(1, Ask));
+        assert!(!idle.permits(1, Confirm) && !idle.permits(1, Force));
+        team.ending = Some(Ending {
+            id: 2,
+            wrap: WrapUp::default(),
+            since: Instant::now(),
+            asking: true,
+            overdue: false,
+        });
+        assert!(!team.controls(&live).unwrap().permits(2, Keep));
+        team.ending.as_mut().unwrap().asking = false;
+        let waiting = team.controls(&live).unwrap();
+        assert!(waiting.permits(2, Keep));
+        assert!(!waiting.permits(2, Confirm) && !waiting.permits(2, Force));
+        team.ending.as_mut().unwrap().overdue = true;
+        assert!(team.controls(&live).unwrap().permits(2, Force));
+        let ready = team.controls(&[]).unwrap();
+        assert!(ready.permits(2, Confirm));
+        assert!(!ready.permits(1, Confirm) && !ready.permits(2, Force));
+        team.ending = None;
+        team.running.as_mut().unwrap().owned = false;
+        let attached = team.controls(&live).unwrap();
+        assert!(attached.permits(1, Detach));
+        assert!(!attached.permits(1, Ask) && !attached.permits(2, Confirm));
+        team.running = None;
+        assert!(team.controls(&live).is_none());
     }
 }
 

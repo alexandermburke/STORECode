@@ -490,6 +490,38 @@ impl Workspace {
         (!goal.is_empty()).then(|| goal.to_owned())
     }
 
+    fn last_update(&self, rows: &[Row]) -> Option<String> {
+        let dock = &self.current().dock;
+        rows.iter()
+            .filter_map(|r| dock.last_active.get(&r.name))
+            .max()
+            .map(|at| format!("Last update {}", plan::ago(at.elapsed())))
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn phone_outlook(&self) -> Option<serde_json::Value> {
+        use serde_json::json;
+        let rows = self.agent_rows();
+        let look = outlook::outlook(&rows, &self.current().dock.paces, std::time::Instant::now())?;
+        let now: Vec<_> = look
+            .now
+            .iter()
+            .map(|(name, task)| json!({"name":name,"task":task}))
+            .collect();
+        let phase = match look.phase {
+            Phase::Working => "working",
+            Phase::Waiting => "waiting",
+            Phase::Finished => "finished",
+            Phase::Stopped => "stopped",
+        };
+        Some(json!({
+            "headline":look.headline, "eta":look.eta, "phase":phase,
+            "progress":look.steps.map(|(done,total)| json!({"done":done, "total":total})),
+            "goal":self.working_toward(&rows), "updated":self.last_update(&rows),
+            "now":now, "more":look.more,
+        }))
+    }
+
     /// The running summary: who is working, the time left, the shared goal
     /// and what each agent is on.
     fn outlook_card(&self, rows: &[Row]) -> Option<Div> {
@@ -501,11 +533,7 @@ impl Workspace {
             Phase::Finished => theme::ACCENT,
             Phase::Stopped => theme::TEXT_FAINT,
         };
-        let updated = rows
-            .iter()
-            .filter_map(|r| d.last_active.get(&r.name))
-            .max()
-            .map(|at| format!("Last update {}", plan::ago(at.elapsed())));
+        let updated = self.last_update(rows);
         let fact = |label: &'static str, body: Div| {
             div()
                 .flex()
