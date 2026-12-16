@@ -40,6 +40,26 @@ impl Scene {
         Scene::Ask,
         Scene::Done,
     ];
+
+    /// What the picture means, for its caption.
+    pub fn label(self) -> &'static str {
+        match self {
+            Scene::Lotus => "working",
+            Scene::Read => "reading",
+            Scene::Search => "searching",
+            Scene::Plan => "planning",
+            Scene::Code => "coding",
+            Scene::Debug => "fixing",
+            Scene::Test => "testing",
+            Scene::Build => "building",
+            Scene::Paint => "artwork",
+            Scene::Write => "writing",
+            Scene::Data => "data",
+            Scene::Team => "coordinating",
+            Scene::Ask => "needs you",
+            Scene::Done => "done",
+        }
+    }
 }
 
 /// One agent's picture and how much of its plan is finished, from 0 to 1.

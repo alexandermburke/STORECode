@@ -1,6 +1,21 @@
 //! A project owns one coordinated group alongside its independent terminals.
 use super::*;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Textarea, TextareaState};
+use std::time::{Duration, Instant};
+use store_code_agents::wrap_up::{WrapUp, RESUME};
+
+/// How long to wait before offering to end without every confirmation.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
+/// The reviewer pressed End team and agents are saving.
+pub(super) struct Ending {
+    wrap: WrapUp,
+    since: Instant,
+    /// The request is still on its way.
+    asking: bool,
+    /// Offer a way out, so a stuck agent cannot hold the team open.
+    overdue: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Team {
@@ -13,7 +28,7 @@ pub(super) struct Team {
     lead_claude: bool,
     codex: usize,
     claude: usize,
-    pub stopping: bool,
+    pub(super) ending: Option<Ending>,
     pub(super) recipient: Option<String>,
     sending: bool,
     notice: Option<String>,
@@ -27,6 +42,16 @@ pub(super) struct TeamRun {
 }
 
 impl Team {
+    /// Follow save confirmations. Returns true when the panel should redraw.
+    pub(super) fn follow_ending(&mut self, messages: &[Message]) -> bool {
+        let Some(ending) = &mut self.ending else {
+            return false;
+        };
+        ending.wrap.observe(messages);
+        let overdue = ending.overdue || ending.since.elapsed() >= SAVE_WAIT;
+        std::mem::replace(&mut ending.overdue, overdue) != overdue
+    }
+
     fn programs(&self) -> Vec<Program> {
         let mut group = vec![if self.lead_claude {
             Program::Claude
@@ -57,7 +82,9 @@ impl Team {
     ) -> Entity<TextareaState> {
         cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Describe the goal, constraints and what to verify")
+                .placeholder(
+                    "Describe the goal, constraints and what to verify. Shift+Enter adds a line",
+                )
                 .default_value(initial)
         })
     }
@@ -82,7 +109,6 @@ impl Workspace {
         d.open = show || !d.tabs.is_empty();
         d.feed = false;
         d.confirm = false;
-        d.team.stopping = false;
         if show {
             if d.team.goal.is_none() {
                 d.team.claude = 1;
@@ -194,17 +220,119 @@ impl Workspace {
         self.launch_group(programs, Some(text), window, cx);
     }
 
-    fn stop_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Team members whose terminals are still running.
+    fn live_members(&self) -> Vec<&str> {
+        let d = &self.current().dock;
+        let members = d.team.running.as_ref().map(|group| &group.members);
+        d.tabs
+            .iter()
+            .filter(|t| !t.exited && members.is_some_and(|m| m.contains(&t.name)))
+            .map(|t| t.name.as_str())
+            .collect()
+    }
+
+    /// Ask the team to save. The terminals close only after a second click.
+    fn ask_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
+        let d = &mut self.projects[index].dock;
+        let owned = d.team.running.as_ref().is_some_and(|group| group.owned);
+        if d.team.sending || d.team.ending.is_some() {
+            return;
+        }
+        if !owned {
+            // Detaching leaves every terminal open, so nothing needs saving.
+            self.stop_team(false, window, cx);
+            return;
+        }
+        d.team.notice = None;
+        d.team.ending = Some(Ending {
+            wrap: WrapUp::default(),
+            since: Instant::now(),
+            asking: true,
+            overdue: false,
+        });
+        let relay = d.relay.clone();
+        let job = cx.background_spawn(async move {
+            match relay.get() {
+                Some(Ok(relay)) => relay.ask_to_save(&live).map_err(|e| e.to_string()),
+                _ => Err("Relay unavailable".to_owned()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let d = &mut this.projects[index].dock;
+                let Some(ending) = &mut d.team.ending else {
+                    return;
+                };
+                ending.asking = false;
+                match result {
+                    Ok(asked) => ending.wrap = WrapUp::new(asked),
+                    Err(error) => {
+                        ending.overdue = true;
+                        d.error = Some(format!("Could not ask agents to save. {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Cancel End team and tell the agents to carry on.
+    fn keep_team(&mut self, cx: &mut Context<Self>) {
+        let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
+        let index = self.active;
+        let d = &mut self.projects[index].dock;
+        if d.team.ending.as_ref().is_none_or(|ending| ending.asking) {
+            return;
+        }
+        let Some(ending) = d.team.ending.take() else {
+            return;
+        };
+        let mut told = ending.wrap.asked();
+        told.retain(|name| live.contains(name));
+        cx.notify();
+        if told.is_empty() {
+            return;
+        }
+        let relay = d.relay.clone();
+        let job = cx.background_spawn(async move {
+            match relay.get() {
+                Some(Ok(relay)) => relay
+                    .send_review_each(&told, RESUME)
+                    .map_err(|e| e.to_string()),
+                _ => Err("Relay unavailable".to_owned()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.projects[index].dock.team.notice = Some(match result {
+                    Ok(()) => "Team kept. Agents were told to continue.".into(),
+                    Err(error) => format!("Team kept, but agents were not told. {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Close the team's terminals. `force` skips missing confirmations.
+    fn stop_team(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.goal().to_owned();
+        let live = self.live_members();
+        let team = &self.current().dock.team;
+        let owned = team.running.as_ref().is_some_and(|group| group.owned);
+        let ready = team.ending.as_ref().is_some_and(|ending| {
+            !ending.asking && (force || ending.wrap.waiting(&live).is_empty())
+        });
+        if team.sending || (owned && !ready) {
+            return;
+        }
         let d = &mut self.projects[self.active].dock;
-        if d.team.sending {
-            return;
-        }
-        if !d.team.stopping && d.team.running.as_ref().is_some_and(|group| group.owned) {
-            d.team.stopping = true;
-            cx.notify();
-            return;
-        }
         let Some(group) = d.team.running.take() else {
             return;
         };
@@ -223,7 +351,7 @@ impl Workspace {
             .iter()
             .position(|tab| Some(&tab.name) == current.as_ref())
             .unwrap_or(0);
-        d.team.stopping = false;
+        d.team.ending = None;
         d.team.recipient = None;
         d.team.notice = None;
         d.team.goal = Some(Team::editor(window, cx, goal.clone()));
@@ -321,32 +449,90 @@ impl Workspace {
                 .gap_2()
                 .pb_2()
                 .child(div().flex_1().min_w_0().child(self.goal().to_owned()));
-            if t.stopping {
-                title = title.child(
-                    icon_button("keep-team", IconName::Close, "Keep team running").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.projects[this.active].dock.team.stopping = false;
-                            cx.notify();
-                        }),
-                    ),
-                );
+            let waiting = t
+                .ending
+                .as_ref()
+                .map(|ending| ending.wrap.waiting(&self.live_members()));
+            match (&t.ending, &waiting) {
+                (Some(ending), Some(waiting)) => {
+                    let ready = !ending.asking && waiting.is_empty();
+                    title = title
+                        .child(
+                            button("Keep team", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.keep_team(cx))),
+                        )
+                        .when(ending.overdue && !ready, |d| {
+                            d.child(
+                                button("End without saving", false)
+                                    .text_color(rgb(theme::DANGER))
+                                    .tooltip(|w, cx| {
+                                        Tooltip::new(
+                                            "Close now. Agents that have not confirmed may lose work.",
+                                        )
+                                        .build(w, cx)
+                                    })
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.stop_team(true, w, cx)),
+                                    ),
+                            )
+                        })
+                        .child(
+                            button("Are you sure? End team", false)
+                                .map(|b| {
+                                    if ready {
+                                        b.bg(rgb(theme::DANGER_BG)).text_color(rgb(theme::DANGER))
+                                    } else {
+                                        b.bg(rgb(theme::SURFACE))
+                                            .text_color(rgb(theme::TEXT_FAINT))
+                                            .cursor_not_allowed()
+                                    }
+                                })
+                                .tooltip(move |w, cx| {
+                                    Tooltip::new(if ready {
+                                        "Close the team's terminals"
+                                    } else {
+                                        "Available when every agent has saved"
+                                    })
+                                    .build(w, cx)
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.stop_team(false, w, cx)),
+                                ),
+                        );
+                    let text = if ready {
+                        "All agents are ready. Ending the team closes their terminals.".to_owned()
+                    } else if ending.asking {
+                        "Asking agents to save...".to_owned()
+                    } else {
+                        format!("Waiting for {} to save.", waiting.join(", "))
+                    };
+                    body = body.child(title).child(
+                        div()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(rgb(if ready {
+                                theme::SUCCESS
+                            } else {
+                                theme::WARNING
+                            }))
+                            .child(text),
+                    );
+                }
+                _ => {
+                    let label = if group.owned {
+                        "End team"
+                    } else {
+                        "Detach team"
+                    };
+                    body = body.child(
+                        title.child(
+                            button(label, false)
+                                .text_color(rgb(theme::DANGER))
+                                .on_click(cx.listener(|this, _, w, cx| this.ask_to_end(w, cx))),
+                        ),
+                    );
+                }
             }
-            body = body.child(
-                title.child(
-                    button(
-                        if !group.owned {
-                            "Detach team"
-                        } else if t.stopping {
-                            "End team sessions?"
-                        } else {
-                            "End team"
-                        },
-                        false,
-                    )
-                    .text_color(rgb(theme::DANGER))
-                    .on_click(cx.listener(|this, _, w, cx| this.stop_team(w, cx))),
-                ),
-            );
             for (i, name) in group.members.iter().enumerate() {
                 let tab = d.tabs.iter().position(|t| t.name == *name);
                 let alive = tab.is_some_and(|index| !d.tabs[index].exited);
@@ -398,12 +584,19 @@ impl Workspace {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(if alive {
-                                    theme::SUCCESS
-                                } else {
-                                    theme::TEXT_MUTED
+                                .text_color(rgb(match &t.ending {
+                                    _ if !alive => theme::TEXT_MUTED,
+                                    Some(ending) if !ending.wrap.saved(name) => theme::WARNING,
+                                    _ => theme::SUCCESS,
                                 }))
-                                .child(if alive { "Open" } else { "Closed" }),
+                                .w(px(44.))
+                                .flex_none()
+                                .child(match &t.ending {
+                                    _ if !alive => "Closed",
+                                    Some(ending) if ending.wrap.saved(name) => "Saved",
+                                    Some(_) => "Saving",
+                                    None => "Open",
+                                }),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(text))
                         .when_some(tab, |b, index| {
@@ -437,6 +630,13 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .capture_action(cx.listener(|this, key: &Enter, w, cx| {
+                                    // Shift+Enter still adds a line.
+                                    if !key.shift {
+                                        cx.stop_propagation();
+                                        this.send_direction(w, cx);
+                                    }
+                                }))
                                 .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
                         )
                         .child(
@@ -571,15 +771,26 @@ impl Workspace {
             body = body
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Goal"))
                 .child(choices);
-            if let Some(input) = &t.goal {
-                body = body.child(Textarea::new(input).h(px(74.)).disabled(d.starting));
-            }
             let valid_count = if let Some(lead) = &t.existing_lead {
                 (2..=5).contains(&available.len()) && available.contains(lead)
             } else {
                 t.codex + t.claude > 0
             };
             let ready = !d.starting && !p.loading() && p.error.is_none() && valid_count;
+            if let Some(input) = &t.goal {
+                body = body.child(
+                    div()
+                        .capture_action(cx.listener(move |this, key: &Enter, w, cx| {
+                            if !key.shift {
+                                cx.stop_propagation();
+                                if ready {
+                                    this.start_team(w, cx);
+                                }
+                            }
+                        }))
+                        .child(Textarea::new(input).h(px(74.)).disabled(d.starting)),
+                );
+            }
             body=body.child(div().flex().items_center().gap_3().py_2()
                 .child(div().flex_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
                     if use_existing && !valid_count {"Choose a lead from two to five open agent sessions."}

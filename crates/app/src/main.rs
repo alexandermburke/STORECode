@@ -12,6 +12,7 @@ mod lotus;
 mod measure;
 mod motion;
 mod navigation;
+mod pictures;
 mod project;
 mod reader;
 mod review_notes;
@@ -49,6 +50,8 @@ use std::collections::BTreeMap;
 use store_code_git::session::{project_key, Session, Settings};
 
 struct Workspace {
+    /// Decoded images on screen, freed once they leave it.
+    pictures: Vec<std::sync::Arc<Image>>,
     probe: Option<measure::Probe>,
     measuring: bool,
     projects: Vec<Project>,
@@ -102,6 +105,7 @@ impl Workspace {
             marking_all: None,
             settings: last.settings,
             settings_open: false,
+            pictures: Vec::new(),
             lotus_tick: 0,
             stage: Default::default(),
             window_active: true,

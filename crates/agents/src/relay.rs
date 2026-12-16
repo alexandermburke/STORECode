@@ -439,6 +439,32 @@ impl Relay {
         Ok(())
     }
 
+    /// Ask connected agents to save before their terminals close. Returns the
+    /// request's message ID for each one. An agent that just left is skipped.
+    pub fn ask_to_save(&self, agents: &[String]) -> Result<BTreeMap<String, u64>> {
+        let token = self.reviewer.as_ref().context("Missing reviewer")?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?;
+        let mut asked = BTreeMap::new();
+        for to in agents {
+            if !state.peers.contains_key(to) {
+                continue;
+            }
+            state.handle(Request {
+                token: token.clone(),
+                command: Command::Send {
+                    to: to.clone(),
+                    body: crate::wrap_up::REQUEST.to_owned(),
+                    reply_to: None,
+                },
+            })?;
+            asked.insert(to.clone(), state.last_id);
+        }
+        Ok(asked)
+    }
+
     /// Assign existing sessions through their inboxes. No terminal input is
     /// injected. Check the entire group before delivering the first assignment.
     pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<()> {
@@ -766,6 +792,25 @@ mod tests {
         b(Command::Inbox { after: 999 })?;
         assert_eq!(relay.try_snapshot().unwrap().read["b"], 2);
         assert!(a(Command::List)?.read.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn agents_are_asked_to_save_and_confirm_by_reply() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let a = client(&relay, "a")?;
+        let _b = client(&relay, "b")?;
+        let names = ["a", "b", "gone"].map(String::from);
+        let asked = relay.ask_to_save(&names)?;
+        assert_eq!(asked.keys().collect::<Vec<_>>(), ["a", "b"]);
+        let inbox = a(Command::Inbox { after: 0 })?.messages;
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].id, asked["a"]);
+        assert!(inbox[0].body.contains("SAVED"));
+        let mut wrap = crate::wrap_up::WrapUp::new(asked);
+        a(send("reviewer", "SAVED. Nothing left.", Some(inbox[0].id)))?;
+        wrap.observe(&relay.try_snapshot().context("Busy")?.messages);
+        assert_eq!(wrap.waiting(&["a", "b"]), ["b"]);
         Ok(())
     }
 

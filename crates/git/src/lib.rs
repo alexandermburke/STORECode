@@ -12,6 +12,7 @@ pub mod focus;
 mod guidance;
 mod inventory;
 pub mod line_anchor;
+pub mod picture;
 pub mod plan;
 mod priority;
 mod review;

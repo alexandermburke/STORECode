@@ -29,6 +29,8 @@ pub struct SourcePreview {
     pub editing: bool,
     /// Show Markdown as a formatted page instead of the editor.
     pub reading: bool,
+    /// Show the file as an image. Empty while it loads.
+    pub pictures: Option<Vec<crate::pictures::Picture>>,
     pub message: Option<String>,
 }
 

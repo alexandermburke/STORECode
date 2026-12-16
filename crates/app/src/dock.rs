@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use std::sync::{Arc, OnceLock};
 use store_code_agents::{
     launch::Program,
-    relay::{Relay, Snapshot},
+    relay::{Message, Relay, Snapshot},
 };
 use team_panel::{Team, TeamRun};
 
@@ -91,6 +91,7 @@ impl Dock {
             self.snapshot = next;
             notify = true;
         }
+        notify |= self.team.follow_ending(&self.snapshot.messages);
         self.notify_agents(cx);
         notify
     }
@@ -421,7 +422,6 @@ impl Workspace {
                         dock.active = i;
                         dock.feed = false;
                         dock.team.visible = false;
-                        dock.team.stopping = false;
                         dock.confirm = false;
                         dock.focus(window, cx);
                         cx.notify();

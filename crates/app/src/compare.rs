@@ -271,7 +271,10 @@ impl Workspace {
                 p.selected
                     .as_ref()
                     .filter(|_| step.is_some())
-                    .and_then(|path| self.read_button(path, cx)),
+                    .and_then(|path| {
+                        self.read_button(path, cx)
+                            .or_else(|| self.preview_button(path, cx))
+                    }),
             )
             .when(step.is_some(), |d| {
                 d.child(
@@ -417,6 +420,20 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Open an image file as a picture.
+    pub fn preview_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        crate::pictures::format(path)?;
+        let path = path.to_owned();
+        Some(
+            button("Preview", false)
+                .tooltip(|w, cx| Tooltip::new("Show the image").build(w, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_source(path.clone(), None, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Open a changed Markdown file as a formatted page.
     pub fn read_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         store_code_core::document::document(path)?;
@@ -439,6 +456,9 @@ impl Workspace {
     }
 
     pub fn source_view(&self, source: &SourcePreview, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(pictures) = &source.pictures {
+            return self.pictures_view(&source.path, pictures, source.message.as_deref(), cx);
+        }
         if source.editing {
             if let Some(editor) = self.editor_view(&source.path, cx) {
                 return editor;

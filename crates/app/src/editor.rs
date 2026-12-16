@@ -96,8 +96,18 @@ impl Workspace {
             spans: Vec::new(),
             editing: true,
             reading: line.is_none() && document(&name).is_some(),
+            pictures: None,
             message: None,
         };
+        let unsaved = project.buffers.get(&name).is_some_and(|b| b.dirty);
+        let picture = crate::pictures::format(&name).is_some() && line.is_none() && !unsaved;
+        if picture || crate::pictures::raster(&name) {
+            preview.pictures = Some(Vec::new());
+            project.source = Some(preview);
+            self.load_pictures(name, cx);
+            cx.notify();
+            return;
+        }
         if let Some(buffer) = project.buffers.get(&name) {
             let state = buffer.state.clone();
             preview.reading &= !buffer.dirty;
@@ -339,6 +349,10 @@ impl Workspace {
             return;
         };
         let path = source.path.clone();
+        if source.pictures.is_some() {
+            self.load_pictures(path, cx);
+            return;
+        }
         let Some(buffer) = project.buffers.get(&path).filter(|b| !b.saving) else {
             return;
         };
@@ -536,6 +550,7 @@ impl Workspace {
                     .child(status),
             )
             .child(div().flex_1())
+            .when(!buffer.dirty, |d| d.children(self.preview_button(path, cx)))
             .when(kind.is_some(), |d| {
                 d.child(
                     segment()

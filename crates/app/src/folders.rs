@@ -128,6 +128,7 @@ impl Workspace {
                     spans,
                     editing: false,
                     reading: false,
+                    pictures: None,
                     message: None,
                 });
                 cx.notify();

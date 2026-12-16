@@ -8,6 +8,57 @@ use crate::{
 };
 use store_code_core::review::ReviewStatus;
 
+/// How soon a change deserves attention. Sorts with the most urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    High,
+    Medium,
+    Low,
+}
+
+impl Level {
+    fn from_rank(rank: u8) -> Self {
+        match rank {
+            0 => Level::High,
+            1 => Level::Medium,
+            _ => Level::Low,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::High => "High",
+            Level::Medium => "Medium",
+            Level::Low => "Low",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Level::High => "Sensitive code, or an agent asked for a decision",
+            Level::Medium => "Changes how the program behaves",
+            Level::Low => "Tests, settings, docs or generated files",
+        }
+    }
+}
+
+/// The most urgent level among a file's changes.
+pub fn file_level(path: &str, steps: &[Step]) -> Level {
+    let steps = steps.iter().map(Step::level).min();
+    steps.unwrap_or_else(|| Level::from_rank(classify(path, &[]).rank))
+}
+
+impl Step {
+    /// A line an agent picked for a decision is always high.
+    pub fn level(&self) -> Level {
+        if self.notes.is_empty() {
+            Level::from_rank(self.rank)
+        } else {
+            Level::High
+        }
+    }
+}
+
 pub struct Step {
     pub spotlight: std::ops::Range<usize>,
     pub rows: Vec<FocusRow>,
@@ -188,6 +239,7 @@ pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
         }
     }
     required.sort_by_key(|(key, _)| *key);
+    let noted = required.partition_point(|(independent, _)| !independent);
     let mut picks: Vec<_> = required.into_iter().map(|(_, pick)| pick).collect();
     if !guided {
         candidates.sort_by_key(|(key, _)| *key);
@@ -198,5 +250,39 @@ pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
                 .map(|(_, p)| p),
         );
     }
+    // Agent notes stay first, then the most urgent change leads.
+    picks[noted..].sort_by_key(|pick| {
+        let steps = &changes.diff(&pick.path, since).blocks;
+        let step = steps.get(pick.block).map(Step::level);
+        step.unwrap_or_else(|| file_level(&pick.path, steps))
+    });
     picks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_steps, file_level, Level};
+    use crate::diff::DiffLine;
+
+    #[test]
+    fn levels_follow_risk_and_agent_notes() {
+        let level = |path: &str, text: &str, notes: &[(usize, &str)]| {
+            let lines = [
+                DiffLine::Header("@@ -0,0 +1 @@".into()),
+                DiffLine::Added {
+                    new: 0,
+                    text: text.into(),
+                },
+            ];
+            file_level(path, &build_steps(path, &lines, &[0], notes, (None, None)))
+        };
+        let code = "let total = a + b;";
+        assert_eq!(level("src/sum.rs", code, &[]), Level::Medium);
+        assert_eq!(level("src/sum.rs", code, &[(1, "why")]), Level::High);
+        assert_eq!(level("migrations/1.sql", "select 1", &[]), Level::High);
+        assert_eq!(level("tests/sum.rs", code, &[]), Level::Low);
+        assert_eq!(file_level(".env", &[]), Level::High);
+        assert_eq!(file_level("Cargo.lock", &[]), Level::Low);
+        assert!(Level::High < Level::Medium && Level::Medium < Level::Low);
+    }
 }

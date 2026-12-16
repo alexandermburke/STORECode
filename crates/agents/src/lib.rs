@@ -19,6 +19,7 @@ pub mod relay;
 pub mod scene;
 pub mod team;
 pub mod usage;
+pub mod wrap_up;
 
 use store_code_core::AgentKind;
 

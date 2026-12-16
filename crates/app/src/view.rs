@@ -6,6 +6,7 @@ use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
 use store_code_git::diff::DiffLine;
+use store_code_git::plan::{file_level, Level};
 
 pub(super) fn button(label: &'static str, active: bool) -> Hover {
     hover(label)
@@ -116,7 +117,24 @@ impl Workspace {
             _ if document => "Document, not tracked for review",
             _ => "Unchanged",
         };
-        let hint = format!("{path}   ·   {description}");
+        // Only work that still needs a look gets a priority.
+        let level = matches!(mark, "•" | "↻").then(|| {
+            let steps = &p.changes.diff(&path, p.since).blocks;
+            let step = in_focus.then(|| steps.get(p.picks()[i].block)).flatten();
+            step.map_or_else(|| file_level(&path, steps), |step| step.level())
+        });
+        let mut hint = format!("{path}   ·   {kind}   ·   {description}");
+        if let Some(level) = level {
+            hint += &format!("\n{} priority. {}.", level.label(), level.reason());
+        }
+        // The color still shows the kind of change. Its name is in the hint.
+        let letter = match kind {
+            "Added" => "A",
+            "Modified" => "M",
+            "Deleted" => "D",
+            "Back to base" => "R",
+            _ => "",
+        };
         let index = self.active;
         hover(("path", i))
             .radius(px(6.))
@@ -163,12 +181,27 @@ impl Workspace {
                             .child(suffix),
                     ),
             )
+            .children(level.map(|level| {
+                let (color, back) = match level {
+                    Level::High => (theme::DANGER, theme::DANGER_BG),
+                    Level::Medium => (theme::WARNING, theme::WARNING_BG),
+                    Level::Low => (theme::TEXT_MUTED, theme::SURFACE),
+                };
+                div()
+                    .flex_none()
+                    .px_1()
+                    .rounded(px(4.))
+                    .text_xs()
+                    .bg(rgb(back))
+                    .text_color(rgb(color))
+                    .child(level.label())
+            }))
             .child(
                 div()
                     .text_xs()
                     .flex_none()
                     .text_color(rgb(kind_color(kind)))
-                    .child(kind),
+                    .child(if letter.is_empty() { kind } else { letter }),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.active != index {
@@ -178,6 +211,8 @@ impl Workspace {
                 if in_focus && version == p.mark_generation {
                     p.open_pick(i);
                     cx.notify();
+                } else if crate::pictures::raster(&path) {
+                    this.show_source(path.clone(), None, window, cx);
                 } else if p.changes.has_change(&path) {
                     p.open_change(&path);
                     cx.notify();
@@ -324,7 +359,8 @@ impl Workspace {
                         let p = &mut this.projects[index];
                         // Documents open to read. Their edits are in All changes.
                         let read = store_code_core::document::untracked(&path)
-                            && !matches!(kind, "Deleted" | "Unavailable");
+                            && !matches!(kind, "Deleted" | "Unavailable")
+                            || crate::pictures::raster(&path);
                         if p.changes.has_change(&path) && !read {
                             p.open_change(&path);
                             cx.notify();
@@ -873,6 +909,7 @@ impl Workspace {
                         .child("Changed again"),
                 );
             }
+            header = header.children(self.preview_button(path, cx));
             if !matches!(diff.kind, "Deleted" | "Unavailable") {
                 header = header.children(self.read_button(path, cx));
                 let path = path.clone();
@@ -1015,6 +1052,7 @@ impl Render for Workspace {
         if self.current().reload {
             self.reload_source(false, window, cx);
         }
+        self.track_pictures(window, cx);
         let p = self.current();
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
