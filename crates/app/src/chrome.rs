@@ -47,6 +47,22 @@ pub fn match_title_bar(window: &Window) {
     let _ = window;
 }
 
+/// Close the console that Windows opens when the app starts from Explorer.
+/// A console shared with a shell or `cargo run` stays, and so do the
+/// command-line tools, which never reach this call.
+#[cfg(windows)]
+pub fn drop_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut ids = [0u32; 2];
+    // SAFETY: the pointer and length describe the same array. FreeConsole
+    // takes no arguments and only detaches this process.
+    unsafe {
+        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::colorref;

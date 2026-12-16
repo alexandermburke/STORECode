@@ -2,8 +2,34 @@
 //! marks in local app data. Paths only: no review content or secrets.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+
+/// Display preferences shared by every project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Color code by language in diffs and the editor.
+    pub syntax: bool,
+    /// Wrap long lines in the editor.
+    pub wrap: bool,
+    /// Save edited files after a pause in typing.
+    pub auto_save: bool,
+    /// Animate the lotus behind Orchestrate.
+    pub lotus: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            syntax: true,
+            wrap: false,
+            auto_save: true,
+            lotus: true,
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -11,6 +37,23 @@ pub struct Session {
     pub projects: Vec<PathBuf>,
     /// Index into `projects` of the project in view.
     pub active: usize,
+    /// Open folders in the Folder view, keyed by [`project_key`]. Removed
+    /// projects keep theirs so adding one again restores it.
+    #[serde(default)]
+    pub folders: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// One key per checkout, however Windows spells its path.
+pub fn project_key(root: &Path) -> String {
+    let path = root.to_string_lossy().replace('\\', "/");
+    let path = path.trim_end_matches('/');
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
+    }
 }
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -53,7 +96,15 @@ pub fn save(path: &Path, session: &Session) -> Result<()> {
     let dir = path.parent().context("Invalid session path")?;
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(&serde_json::to_vec_pretty(session)?)?;
+    let mut bytes = serde_json::to_vec_pretty(session)?;
+    if bytes.len() > MAX_BYTES {
+        // Never write a file that the next launch would refuse to read.
+        bytes = serde_json::to_vec_pretty(&Session {
+            folders: BTreeMap::new(),
+            ..session.clone()
+        })?;
+    }
+    file.write_all(&bytes)?;
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -73,6 +124,13 @@ mod tests {
         let session = Session {
             projects: vec![gone.clone(), keep.clone()],
             active: 1,
+            folders: [(project_key(&keep), vec!["src/lib".to_owned()])].into(),
+            settings: Settings {
+                syntax: false,
+                wrap: true,
+                auto_save: false,
+                lotus: false,
+            },
         };
         save(&path, &session)?;
         save(&path, &session)?;
@@ -83,10 +141,24 @@ mod tests {
         assert_eq!(kept.active, 0);
         let fallback = Session {
             projects: vec![gone],
-            active: 0,
+            ..Default::default()
         }
         .existing();
         assert!(fallback.projects.is_empty());
+        // Files from before folders and settings existed still load.
+        std::fs::write(&path, br#"{"projects":[],"active":0}"#)?;
+        assert_eq!(load(&path)?, Some(Session::default()));
+        let huge = Session {
+            folders: [("a".to_owned(), vec!["x".repeat(MAX_BYTES)])].into(),
+            ..Default::default()
+        };
+        save(&path, &huge)?;
+        assert_eq!(load(&path)?, Some(Session::default()));
+        #[cfg(windows)]
+        assert_eq!(
+            project_key(Path::new(r"C:\Work\Repo")),
+            project_key(Path::new("c:/work/repo/"))
+        );
         std::fs::write(&path, b"{not json")?;
         assert!(load(&path).is_err());
         Ok(())

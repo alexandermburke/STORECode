@@ -1,0 +1,631 @@
+//! Edit working-copy files in place. Unsaved text belongs to the project, so
+//! navigation never drops it. Saves never replace a newer version silently.
+use super::*;
+use crate::controls::icon_button;
+use crate::icons::extra;
+use crate::project::SourcePreview;
+use crate::view::{button, segment, segment_button};
+use gpui_kit::assets::IconName as Asset;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Redo, Undo};
+use gpui_kit::component::{IconName, RopeExt};
+use gpui_kit::prelude::FluentBuilder;
+use store_code_core::{document::document, tree::language};
+use store_code_git::source_text::{SaveOutcome, SourceText};
+use store_code_git::Repo;
+
+/// Auto save waits for a pause in typing, so it writes whole thoughts.
+const AUTO_SAVE: Duration = Duration::from_millis(1000);
+
+/// Who asked for a write.
+#[derive(Clone, Copy, PartialEq)]
+enum Save {
+    Manual,
+    Auto,
+    /// Replace a newer version on disk. Only follows an explicit choice.
+    Overwrite,
+}
+
+pub struct Buffer {
+    state: Entity<EditorState>,
+    disk: SourceText,
+    /// Counts writes, so a read that started before one is ignored.
+    writes: u64,
+    dirty: bool,
+    saving: bool,
+    /// The last finished save, until the next edit.
+    saved: Option<Save>,
+    /// Counts edits, so auto save only follows the latest one.
+    edits: u64,
+    conflict: bool,
+    error: Option<String>,
+    _changes: Subscription,
+}
+
+impl Buffer {
+    /// Whether dropping this editor could lose text.
+    pub fn keep(&self) -> bool {
+        self.dirty || self.saving
+    }
+}
+
+fn grammar(path: &str, syntax: bool) -> &'static str {
+    language(path).filter(|_| syntax).unwrap_or("text")
+}
+
+fn go_to(
+    state: &Entity<EditorState>,
+    line: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    state.update(cx, |state, cx| match line {
+        Some(line) => {
+            let line = line.saturating_sub(1) as u32;
+            state.set_cursor_position(Position { line, character: 0 }, window, cx);
+        }
+        None => state.focus(window, cx),
+    });
+}
+
+impl Workspace {
+    /// Files with unsaved edits across open projects.
+    pub fn unsaved(&self) -> usize {
+        let open = self.projects.iter().filter(|p| !p.closed);
+        open.map(Project::unsaved).sum()
+    }
+
+    /// Open the working copy for editing, at a line when one is given. A
+    /// Markdown file without a line opens as a formatted page.
+    pub fn show_source(
+        &mut self,
+        name: String,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self.active;
+        let project = &mut self.projects[index];
+        project.buffers.retain(|_, buffer| buffer.keep());
+        let mut preview = SourcePreview {
+            start: 1,
+            target: None,
+            label: "Working copy",
+            scroll: UniformListScrollHandle::new(),
+            path: name.clone(),
+            lines: Vec::new(),
+            spans: Vec::new(),
+            editing: true,
+            reading: line.is_none() && document(&name).is_some(),
+            message: None,
+        };
+        if let Some(buffer) = project.buffers.get(&name) {
+            let state = buffer.state.clone();
+            preview.reading &= !buffer.dirty;
+            let reading = preview.reading;
+            project.source = Some(preview);
+            project.reload = true;
+            if !reading {
+                go_to(&state, line, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        preview.message = Some("Opening file...".into());
+        project.source = Some(preview);
+        let root = project.path.clone();
+        let path = name.clone();
+        let job = cx.background_spawn(async move {
+            Repo::discover(root)?
+                .read_source(&name)
+                .map(SourceText::parse)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let wanted = this.projects[index]
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.editing && s.path == path);
+                if !wanted || this.projects[index].buffers.contains_key(&path) {
+                    return;
+                }
+                match result {
+                    Ok(disk) => {
+                        let buffer = this.buffer(index, &path, disk, window, cx);
+                        let state = buffer.state.clone();
+                        let project = &mut this.projects[index];
+                        project.buffers.insert(path, buffer);
+                        let mut reading = false;
+                        if let Some(source) = &mut project.source {
+                            source.message = None;
+                            reading = source.reading;
+                        }
+                        if this.active == index && !reading {
+                            go_to(&state, line, window, cx);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(source) = &mut this.projects[index].source {
+                            source.message = Some(format!("Preview unavailable. {error:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn buffer(
+        &self,
+        index: usize,
+        path: &str,
+        disk: SourceText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Buffer {
+        let language = grammar(path, self.settings.syntax);
+        let wrap = self.settings.wrap;
+        let text = disk.text.clone();
+        let state = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language)
+                .soft_wrap(wrap)
+                .default_value(text)
+        });
+        let path = path.to_owned();
+        let changes = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            if let Some(buffer) = this.projects[index].buffers.get_mut(&path) {
+                let dirty = buffer.disk.encode(&state.read(cx).value()) != buffer.disk.raw;
+                buffer.edits += 1;
+                if buffer.dirty != dirty {
+                    buffer.dirty = dirty;
+                    buffer.saved = None;
+                    cx.notify();
+                }
+                if dirty {
+                    this.auto_save(index, path.clone(), cx);
+                }
+            }
+        });
+        Buffer {
+            state,
+            disk,
+            writes: 0,
+            dirty: false,
+            saving: false,
+            saved: None,
+            edits: 0,
+            conflict: false,
+            error: None,
+            _changes: changes,
+        }
+    }
+
+    pub fn save_file(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_source(Save::Manual, cx);
+    }
+
+    /// Save the file in view.
+    fn save_source(&mut self, how: Save, cx: &mut Context<Self>) {
+        let index = self.active;
+        let source = self.projects[index].source.as_ref();
+        if let Some(path) = source.filter(|s| s.editing).map(|s| s.path.clone()) {
+            self.write_buffer(index, path, how, cx);
+        }
+    }
+
+    /// Keep the cursor in the text after a toolbar click.
+    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.current();
+        let source = project.source.as_ref().filter(|s| s.editing && !s.reading);
+        if let Some(buffer) = source.and_then(|s| project.buffers.get(&s.path)) {
+            buffer.state.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    /// Save after a pause in typing. A conflict always waits for a choice.
+    fn auto_save(&self, index: usize, path: String, cx: &mut Context<Self>) {
+        let Some(buffer) = self.projects[index].buffers.get(&path) else {
+            return;
+        };
+        if !self.settings.auto_save {
+            return;
+        }
+        let edits = buffer.edits;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTO_SAVE).await;
+            let _ = this.update(cx, |this, cx| {
+                let buffer = this.projects[index].buffers.get(&path);
+                let idle = buffer.is_some_and(|b| b.edits == edits && !b.conflict);
+                if idle && this.settings.auto_save {
+                    this.write_buffer(index, path, Save::Auto, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Run the editor's own undo or redo from a button.
+    fn replay(&mut self, path: &str, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(buffer) = self.current().buffers.get(path) else {
+            return;
+        };
+        buffer.state.update(cx, |state, cx| state.focus(window, cx));
+        let action: Box<dyn Action> = if undo { Box::new(Undo) } else { Box::new(Redo) };
+        window.dispatch_action(action, cx);
+    }
+
+    /// Switch a Markdown file between the formatted page and the editor.
+    fn set_reading(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let project = &mut self.projects[self.active];
+        let Some(source) = project.source.as_mut().filter(|s| s.editing) else {
+            return;
+        };
+        source.reading = reading;
+        if reading {
+            window.focus(&self.focus, cx);
+        } else if let Some(buffer) = project.buffers.get(&source.path) {
+            go_to(&buffer.state.clone(), None, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn write_buffer(&mut self, index: usize, path: String, how: Save, cx: &mut Context<Self>) {
+        let overwrite = how == Save::Overwrite;
+        let project = &mut self.projects[index];
+        let Some(buffer) = project.buffers.get_mut(&path) else {
+            return;
+        };
+        if buffer.saving || !(buffer.dirty || overwrite) {
+            return;
+        }
+        buffer.saving = true;
+        buffer.writes += 1;
+        buffer.error = None;
+        let raw = buffer.disk.encode(&buffer.state.read(cx).value());
+        let expected = (!overwrite).then(|| buffer.disk.raw.clone());
+        let root = project.path.clone();
+        let name = path.clone();
+        let job = cx.background_spawn(async move {
+            let repo = Repo::discover(root)?;
+            let outcome = repo.write_source(&name, expected.as_deref(), &raw)?;
+            Ok::<_, anyhow::Error>((outcome, raw))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let project = &mut this.projects[index];
+                let Some(buffer) = project.buffers.get_mut(&path) else {
+                    return;
+                };
+                buffer.saving = false;
+                let mut again = false;
+                match result {
+                    Ok((SaveOutcome::Saved, raw)) => {
+                        buffer.disk = SourceText::parse(raw);
+                        buffer.conflict = false;
+                        // Typing may have continued during the write.
+                        let text = buffer.state.read(cx).value();
+                        buffer.dirty = buffer.disk.encode(&text) != buffer.disk.raw;
+                        buffer.saved = (!buffer.dirty).then_some(how);
+                        again = buffer.dirty;
+                        project.pending.store(true, Ordering::Release);
+                    }
+                    Ok((SaveOutcome::Conflict, _)) => buffer.conflict = true,
+                    Err(error) => buffer.error = Some(format!("Not saved. {error:#}")),
+                }
+                if again {
+                    this.auto_save(index, path, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Follow edits made outside the app. Keep unsaved text and flag the
+    /// conflict unless `discard` is set.
+    pub fn reload_source(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let project = &mut self.projects[index];
+        project.reload = false;
+        let Some(source) = project.source.as_ref().filter(|s| s.editing) else {
+            return;
+        };
+        let path = source.path.clone();
+        let Some(buffer) = project.buffers.get(&path).filter(|b| !b.saving) else {
+            return;
+        };
+        let writes = buffer.writes;
+        let root = project.path.clone();
+        let name = path.clone();
+        let job = cx.background_spawn(async move { Repo::discover(root)?.read_source(&name) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(buffer) = this.projects[index].buffers.get_mut(&path) else {
+                    return;
+                };
+                if buffer.writes != writes {
+                    return;
+                }
+                let raw = match result {
+                    Ok(raw) => raw,
+                    Err(error) => {
+                        buffer.error = Some(format!("Cannot read the file on disk. {error:#}"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                buffer.error = None;
+                cx.notify();
+                if raw == buffer.disk.raw && !discard {
+                    return;
+                }
+                if buffer.dirty && !discard {
+                    buffer.conflict = true;
+                    return;
+                }
+                buffer.disk = SourceText::parse(raw);
+                buffer.dirty = false;
+                buffer.saved = None;
+                buffer.conflict = false;
+                let text = buffer.disk.text.clone();
+                buffer.state.update(cx, |state, cx| {
+                    let cursor = state.cursor_position();
+                    let scroll = state.scroll_offset();
+                    state.set_value(text, window, cx);
+                    let offset = state.text().position_to_offset(&cursor);
+                    state.set_selected_range(offset..offset, cx);
+                    state.set_scroll_offset(scroll, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Apply display settings to files that are already open.
+    pub fn restyle_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for project in &self.projects {
+            for (path, buffer) in &project.buffers {
+                let language = grammar(path, self.settings.syntax);
+                let wrap = self.settings.wrap;
+                buffer.state.update(cx, |state, cx| {
+                    state.set_highlighter(language, cx);
+                    state.set_soft_wrap(wrap, window, cx);
+                });
+            }
+        }
+    }
+
+    /// Ask before quitting with unsaved edits. Return whether to close now.
+    pub fn confirm_quit(&self, window: &mut Window, cx: &mut App) -> bool {
+        let count = self.unsaved();
+        if count == 0 {
+            return true;
+        }
+        let detail = format!(
+            "{count} file{} unsaved edits.",
+            if count == 1 { " has" } else { "s have" }
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Quit and discard unsaved edits?",
+            Some(&detail),
+            &["Keep editing", "Discard and quit"],
+            cx,
+        );
+        cx.spawn(async move |cx| {
+            if answer.await == Ok(1) {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        false
+    }
+
+    /// Return to an unsaved file that is not in view.
+    pub fn unsaved_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.current();
+        let shown = p.source.as_ref().filter(|s| s.editing).map(|s| &s.path);
+        let path = p
+            .buffers
+            .iter()
+            .filter(|(path, buffer)| buffer.dirty && Some(*path) != shown)
+            .map(|(path, _)| path)
+            .min()?
+            .clone();
+        Some(
+            button("Unsaved edits", false)
+                .text_color(rgb(theme::WARNING))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.projects[this.active].dock.orchestrate = false;
+                    this.show_source(path.clone(), None, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub fn editor_view(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let buffer = self.current().buffers.get(path)?;
+        let locked = !buffer.disk.editable();
+        let kind = document(path);
+        let source = self.current().source.as_ref();
+        let reading = kind.is_some() && source.is_some_and(|s| s.reading);
+        let body = if reading {
+            crate::reader::reader(path, buffer.state.read(cx).value(), cx)
+        } else {
+            Editor::new(&buffer.state)
+                .readonly(locked)
+                .bordered(false)
+                .appearance(false)
+                .font_family(theme::MONO_FONT)
+                .text_sm()
+                .size_full()
+                .into_any_element()
+        };
+        let status = if locked {
+            "Read only. This file mixes line endings"
+        } else if buffer.saving {
+            "Saving..."
+        } else if buffer.dirty {
+            "Unsaved"
+        } else {
+            match buffer.saved {
+                Some(Save::Auto) => "Auto saved",
+                Some(_) => "Saved",
+                None => "Working copy",
+            }
+        };
+        let cloud = if buffer.saving {
+            Some((Asset::CloudUpload, theme::TEXT_MUTED))
+        } else {
+            let auto = buffer.saved == Some(Save::Auto) && !buffer.dirty;
+            auto.then_some((Asset::CloudCheck, theme::SUCCESS))
+        };
+        let savable = buffer.dirty && !buffer.saving && !buffer.conflict;
+        let (undo, redo) = (path.to_owned(), path.to_owned());
+        let title = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .bg(rgb(theme::TAB_ACTIVE))
+            .child(
+                icon_button("back-review", IconName::ArrowLeft, "Back to review").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.projects[this.active].source = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(div().text_sm().truncate().child(path.to_owned()))
+            .when_some(kind, |d, kind| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .rounded(px(6.))
+                        .bg(rgb(theme::SELECTION))
+                        .text_xs()
+                        .child(kind),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if buffer.dirty {
+                        theme::WARNING
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(
+                        cloud.map(|(name, color)| extra(name).size(px(14.)).text_color(rgb(color))),
+                    )
+                    .child(status),
+            )
+            .child(div().flex_1())
+            .when(kind.is_some(), |d| {
+                d.child(
+                    segment()
+                        .child(segment_button("Read", reading).on_click(
+                            cx.listener(|this, _, window, cx| this.set_reading(true, window, cx)),
+                        ))
+                        .child(segment_button("Edit", !reading).on_click(
+                            cx.listener(|this, _, window, cx| this.set_reading(false, window, cx)),
+                        )),
+                )
+            })
+            .when(!locked && !reading, |d| {
+                d.child(
+                    icon_button("undo", extra(Asset::Undo2), "Undo (Ctrl+Z)").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.replay(&undo, true, window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    icon_button("redo", extra(Asset::Redo2), "Redo (Ctrl+Y)").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.replay(&redo, false, window, cx)
+                        }),
+                    ),
+                )
+            })
+            .when(buffer.dirty && !buffer.conflict, |d| {
+                d.child(button("Discard edits", false).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.reload_source(true, window, cx);
+                        this.focus_editor(window, cx);
+                    },
+                )))
+            })
+            .when(!locked && (!reading || buffer.dirty), |d| {
+                d.child(
+                    button("Save (Ctrl+S)", false)
+                        .map(|b| {
+                            if savable {
+                                b.bg(rgb(theme::PRIMARY)).text_color(rgb(0xffffff))
+                            } else {
+                                b.text_color(rgb(theme::TEXT_FAINT))
+                            }
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_source(Save::Manual, cx);
+                            this.focus_editor(window, cx);
+                        })),
+                )
+            });
+        let notice = |text: String| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .text_sm()
+                .bg(rgb(theme::WARNING_BG))
+                .child(div().flex_1().child(text))
+        };
+        Some(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(title)
+                .when(buffer.conflict, |d| {
+                    d.child(
+                        notice("This file changed on disk while you were editing.".into())
+                            .child(button("Use disk version", false).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.reload_source(true, window, cx);
+                                    this.focus_editor(window, cx);
+                                },
+                            )))
+                            .child(button("Overwrite with mine", false).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.save_source(Save::Overwrite, cx);
+                                    this.focus_editor(window, cx);
+                                },
+                            ))),
+                    )
+                })
+                .when_some(buffer.error.clone(), |d, error| d.child(notice(error)))
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element(),
+        )
+    }
+}

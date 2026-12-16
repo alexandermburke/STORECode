@@ -136,6 +136,42 @@ impl ReviewSession {
             }
         }
     }
+
+    /// Mark every displayed version that still needs review. Keep existing
+    /// marks, skip unavailable files and acknowledge reversals. Return the
+    /// number of files marked.
+    pub fn mark_all(&mut self) -> usize {
+        let mut count = 0;
+        let mut reverted = false;
+        for file in self.files.iter() {
+            match self.status(&file.path) {
+                ReviewStatus::Unavailable | ReviewStatus::Reviewed => continue,
+                ReviewStatus::Changed if self.marks[&file.path].reverted => {
+                    self.marks.remove(&file.path);
+                    self.statuses.remove(&file.path);
+                    reverted = true;
+                }
+                ReviewStatus::Pending | ReviewStatus::Changed => {
+                    self.marks.insert(
+                        file.path.clone(),
+                        Mark {
+                            base: file.before.as_deref().map(Arc::from),
+                            version: file.after.as_deref().map(Arc::from),
+                            reverted: false,
+                        },
+                    );
+                    self.statuses
+                        .insert(file.path.clone(), ReviewStatus::Reviewed);
+                }
+            }
+            count += 1;
+        }
+        if reverted {
+            let statuses = &self.statuses;
+            Arc::make_mut(&mut self.files).retain(|file| statuses.contains_key(&file.path));
+        }
+        count
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +228,37 @@ mod tests {
         review.toggle("b");
         assert_eq!(review.status("b"), ReviewStatus::Pending);
         assert_eq!(review.reviewed_version("b"), None);
+    }
+
+    #[test]
+    fn mark_all_keeps_marks_skips_unavailable_and_acknowledges_reversals() {
+        let mut review = ReviewSession::default();
+        review.replace(vec![
+            file("again", Some("base"), Some("one")),
+            file("kept", None, Some("kept")),
+            file("reverted", Some("base"), Some("edit")),
+        ]);
+        assert_eq!(review.mark_all(), 3);
+        let mut unreadable = file("broken", None, None);
+        unreadable.issue = Some("Unavailable".into());
+        review.replace(vec![
+            file("again", Some("base"), Some("two")),
+            unreadable,
+            file("deleted", Some("base"), None),
+            file("kept", None, Some("kept")),
+        ]);
+        assert_eq!(review.status("reverted"), ReviewStatus::Changed);
+        assert_eq!(review.mark_all(), 3);
+        for path in ["again", "deleted", "kept"] {
+            assert_eq!(review.status(path), ReviewStatus::Reviewed);
+        }
+        assert_eq!(review.reviewed_version("again"), Some(Some("two")));
+        assert_eq!(review.reviewed_version("deleted"), Some(None));
+        assert_eq!(review.reviewed_version("reverted"), None);
+        assert!(review.files().iter().all(|f| f.path != "reverted"));
+        assert_eq!(review.status("broken"), ReviewStatus::Unavailable);
+        assert_eq!(review.reviewed_version("broken"), None);
+        assert_eq!(review.mark_all(), 0);
     }
 
     #[test]

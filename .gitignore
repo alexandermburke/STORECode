@@ -9,3 +9,8 @@
 .DS_Store
 .vscode/
 .idea/
+
+# Working documents stay local. Only the README is public.
+*.md
+!README.md
+/docs/

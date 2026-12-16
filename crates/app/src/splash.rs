@@ -13,7 +13,7 @@ const RULE: f32 = 200.;
 
 /// The petals of `assets/store-code.svg` from the center outward: fill, path
 /// and whether the petal is mirrored to the other side.
-const PETALS: [(&str, &str, bool); 4] = [
+pub const PETALS: [(&str, &str, bool); 4] = [
     (
         "#ff9b56",
         "M64 7 C59 20 46 33 46 51 C46 69 61 79 64 93 C67 79 82 69 82 51 C82 33 69 20 64 7Z",

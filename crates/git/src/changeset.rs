@@ -275,11 +275,47 @@ impl Changeset {
             self.diffs.remove(path);
         }
     }
+
+    /// Mark every displayed version that still needs review.
+    pub fn mark_all(&mut self) -> usize {
+        let count = self.session.mark_all();
+        if count > 0 {
+            self.generation += 1;
+            let shown: std::collections::HashSet<&str> = self
+                .session
+                .files()
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect();
+            self.diffs.retain(|path, _| shown.contains(path.as_str()));
+        }
+        count
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mark_all_drops_acknowledged_reversals_and_advances_once() {
+        let file = |path: &str| ReviewFile {
+            path: path.into(),
+            before: None,
+            after: Some("text".into()),
+            issue: None,
+        };
+        let mut changes = Changeset::default();
+        changes.replace(vec![file("a"), file("b")]);
+        assert_eq!(changes.mark_all(), 2);
+        assert_eq!(changes.review_generation(), 1);
+        changes.replace(vec![file("a")]);
+        assert_eq!(changes.mark_all(), 1);
+        assert!(changes.has_change("a"));
+        assert!(!changes.has_change("b"));
+        assert_eq!(changes.mark_all(), 0);
+        assert_eq!(changes.review_generation(), 2);
+    }
 
     #[test]
     fn reviewed_diff_is_independent_of_base_and_survives_a_revert() {

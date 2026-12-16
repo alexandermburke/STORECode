@@ -53,6 +53,7 @@ fn card() -> Div {
         .rounded(px(8.))
         .border_1()
         .border_color(rgb(theme::BORDER))
+        .bg(rgb(theme::EDITOR))
         .overflow_hidden()
 }
 
@@ -356,7 +357,7 @@ impl Workspace {
             Some(row) => self.agent_detail(row, cx),
             None => self.team_overview(&rows, cx),
         };
-        div()
+        let page = div()
             .id(("orchestrate", self.active))
             .flex_1()
             .min_h_0()
@@ -364,7 +365,22 @@ impl Workspace {
             .px_6()
             .py_5()
             .text_sm()
-            .child(body.max_w(px(1080.)))
+            .child(body.max_w(px(1080.)));
+        let tick = if cx.reduce_motion() {
+            crate::lotus::STILL
+        } else {
+            self.lotus_tick
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(self.settings.lotus, |d| {
+                d.child(crate::lotus::backdrop(tick, !rows.is_empty()))
+            })
+            .child(page)
             .into_any_element()
     }
 

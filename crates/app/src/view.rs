@@ -168,7 +168,7 @@ impl Workspace {
                     .text_color(rgb(kind_color(kind)))
                     .child(kind),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if this.active != index {
                     return;
                 }
@@ -180,7 +180,7 @@ impl Workspace {
                     p.open_change(&path);
                     cx.notify();
                 } else if p.changes.unchanged.binary_search(&path).is_ok() {
-                    this.show_source(path.clone(), cx);
+                    this.show_source(path.clone(), None, window, cx);
                 }
             }))
             .into_any_element()
@@ -315,7 +315,7 @@ impl Workspace {
                             .text_color(rgb(kind_color(kind)))
                             .child(letter),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.active != index {
                             return;
                         }
@@ -324,7 +324,7 @@ impl Workspace {
                             p.open_change(&path);
                             cx.notify();
                         } else {
-                            this.show_source(path.clone(), cx);
+                            this.show_source(path.clone(), None, window, cx);
                         }
                     }))
                     .into_any_element()
@@ -413,6 +413,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.active = i;
                         this.removing = None;
+                        this.marking_all = None;
                         window.focus(&this.focus, cx);
                         this.current().dock.focus(window, cx);
                         this.save_session(cx);
@@ -433,10 +434,14 @@ impl Workspace {
                         .rounded(px(6.))
                         .text_xs()
                         .bg(rgb(theme::DANGER_BG))
-                        .child(div().flex_1().child(format!(
-                            "Remove and end {running} running session{}?",
-                            if running == 1 { "" } else { "s" }
-                        )))
+                        .child(div().flex_1().child(if p.unsaved() > 0 {
+                            "Remove, discard unsaved edits and end sessions?".to_owned()
+                        } else {
+                            format!(
+                                "Remove and end {running} running session{}?",
+                                if running == 1 { "" } else { "s" }
+                            )
+                        }))
                         .child(
                             button("Remove", false)
                                 .h(px(22.))
@@ -546,20 +551,92 @@ impl Workspace {
                 d.child(self.orchestrate_sidebar(cx))
             })
             .when(!current.dock.orchestrate, |d| {
-                d.child(tabs).child(motion::enter(
-                    ElementId::Name(format!("paths-{}-{}", self.active, current.all_files).into()),
-                    uniform_list(
-                        ("paths", self.active),
-                        n,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|i| this.file_row(i, cx)).collect()
-                        }),
-                    )
-                    .track_scroll(&current.file_scroll)
-                    .px_2()
-                    .size_full(),
-                ))
+                d.child(tabs)
+                    .children(self.mark_all_row(cx))
+                    .child(motion::enter(
+                        ElementId::Name(
+                            format!("paths-{}-{}", self.active, current.all_files).into(),
+                        ),
+                        uniform_list(
+                            ("paths", self.active),
+                            n,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|i| this.file_row(i, cx)).collect()
+                            }),
+                        )
+                        .track_scroll(&current.file_scroll)
+                        .px_2()
+                        .size_full(),
+                    ))
             })
+    }
+
+    /// Clear the queue in one step. Ask first, since it covers unread files.
+    fn mark_all_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let index = self.active;
+        let p = self.current();
+        let count = p.layout.markable;
+        if count == 0 || p.error.is_some() {
+            return None;
+        }
+        let row = div().flex().items_center().gap_2().mx_2().mb_1();
+        if self.marking_all != Some(index) {
+            return Some(
+                row.child(
+                    button("Mark all files reviewed", false)
+                        .h(px(24.))
+                        .text_xs()
+                        .tooltip(|w, cx| {
+                            Tooltip::new("Start fresh. Only later edits will need review")
+                                .build(w, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.active == index {
+                                this.marking_all = Some(index);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        let version = p.mark_generation;
+        Some(
+            row.px_2()
+                .py_1()
+                .rounded(px(6.))
+                .text_xs()
+                .bg(rgb(theme::SURFACE))
+                .child(div().flex_1().child(format!(
+                    "Mark {count} file{} reviewed?",
+                    if count == 1 { "" } else { "s" }
+                )))
+                .child(
+                    button("Mark all", false)
+                        .h(px(22.))
+                        .bg(rgb(theme::PRIMARY))
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Only mark the versions counted in this prompt.
+                            if this.active != index
+                                || this.projects[index].mark_generation != version
+                            {
+                                return;
+                            }
+                            this.marking_all = None;
+                            this.projects[index].mark_all();
+                            this.save_marks(index, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(button("Cancel", false).h(px(22.)).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.marking_all = None;
+                        cx.notify();
+                    },
+                )))
+                .into_any_element(),
+        )
     }
 
     fn toolbar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -692,7 +769,10 @@ impl Workspace {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.set_orchestrate(true, cx))),
         );
-        bar = bar.child(modes);
+        bar = bar
+            .children(self.unsaved_button(cx))
+            .child(modes)
+            .child(self.settings_button(cx));
         div().flex_none().child(bar).children(secondary)
     }
 
@@ -785,6 +865,17 @@ impl Workspace {
                         .child("Changed again"),
                 );
             }
+            if !matches!(diff.kind, "Deleted" | "Unavailable") {
+                header = header.children(self.read_button(path, cx));
+                let path = path.clone();
+                header = header.child(
+                    icon_button(("edit-file", row), crate::icons::pencil(), "Edit file")
+                        .size(px(22.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_source(path.clone(), Some(1), window, cx);
+                        })),
+                );
+            }
             header = header.child(
                 div()
                     .id(("header-action", row))
@@ -806,6 +897,12 @@ impl Workspace {
             DiffLine::Removed { .. } => theme::DIFF_REMOVED,
         };
         let (numbers, marker, code) = continuous_cells(diff_line);
+        // Code cells start with one space after the marker.
+        let spans: Vec<_> = self
+            .code_spans(path, diff_line)
+            .into_iter()
+            .map(|(range, style)| (range.start + 1..range.end + 1, style))
+            .collect();
         let marker_color = match diff_line {
             DiffLine::Added { .. } => theme::SUCCESS,
             DiffLine::Removed { .. } => theme::DANGER,
@@ -832,7 +929,7 @@ impl Workspace {
             .when(matches!(diff_line, DiffLine::Header(_)), |d| {
                 d.text_color(rgb(theme::TEXT_MUTED))
             })
-            .child(code)
+            .child(StyledText::new(code).with_highlights(spans))
             .into_any_element()
     }
 
@@ -843,6 +940,11 @@ impl Workspace {
         }
         let message = if p.loading() {
             Some("Reading changes...".to_owned())
+        } else if p.error.as_deref().is_some_and(outside_git) && p.changes.files().is_empty() {
+            Some(
+                "This folder is not a Git project. Choose Add project or press Ctrl+O to open one."
+                    .into(),
+            )
         } else if p.error.is_some() && p.changes.files().is_empty() {
             Some("Waiting for the repository to become available.".to_owned())
         } else if p.changes.files().is_empty() {
@@ -894,6 +996,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.measure(window, cx);
+        if self.current().reload {
+            self.reload_source(false, window, cx);
+        }
         let p = self.current();
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
@@ -989,6 +1094,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::new_shell)).on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::save_file))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let Some(drag) = this.drag else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
@@ -1058,11 +1164,12 @@ impl Render for Workspace {
                                 .child(error.clone())))
                             .when_some(p.changes.guide_error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::WARNING))
                                 .child(format!("Agent suggestions unavailable. Showing local priorities. {error}"))))
-                            .when_some(p.error.as_ref(), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::DANGER))
+                            .when_some(p.error.as_ref().filter(|e| !outside_git(e) || !p.changes.files().is_empty()), |d,error|d.child(div().px_3().py_1().text_sm().text_color(rgb(theme::DANGER))
                                 .child(format!("Review unavailable or stale. Retrying automatically. {error}"))))
                             .child(if orchestrating { self.orchestrate_view(cx) } else { motion::enter(review_key, self.review(cx)).into_any_element() }))
                             .child(self.terminal_view(compact,cx)),
                     )
+                    .children(self.settings_panel(cx))
                     .with_animation("intro-reveal", Animation::new(motion::INTRO), move |d, t| {
                         if !intro {
                             return d;
@@ -1161,8 +1268,24 @@ pub(super) fn resize_handle(
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
 
+/// Whether a scan failed only because the folder has no Git repository, as on
+/// a first launch from a download folder.
+fn outside_git(error: &str) -> bool {
+    error.contains("not a git repository")
+}
+
 #[cfg(test)]
 mod resize_tests {
+    #[test]
+    fn only_a_missing_repository_gets_the_welcome_text() {
+        assert!(super::outside_git(
+            "git rev-parse --show-toplevel failed: fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(!super::outside_git(
+            "git failed: fatal: bad revision 'nope'"
+        ));
+    }
+
     use super::{
         continuous_cells, resize_dock, resize_sidebar, DiffLine, DOCK_MIN, FOOTER, SIDEBAR_MIN,
     };

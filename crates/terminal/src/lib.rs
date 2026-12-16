@@ -8,6 +8,8 @@
 
 mod input;
 mod interactive;
+#[cfg(windows)]
+mod program;
 mod screen;
 
 pub use input::{MouseAction, MouseButton, TerminalKey};
@@ -152,6 +154,13 @@ impl TerminalSession {
         cmd.env("COLORTERM", "truecolor");
         for (key, value) in env {
             cmd.env(key, value);
+        }
+        #[cfg(windows)]
+        if let Some(exe) = cmd
+            .get_env("PATH")
+            .and_then(|path| program::find(&argv[0], path))
+        {
+            cmd.get_argv_mut()[0] = exe.into_os_string();
         }
 
         let child = pair.slave.spawn_command(cmd).context("spawn command")?;

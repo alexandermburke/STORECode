@@ -3,7 +3,7 @@ use super::{review::read_working_file, Repo};
 use anyhow::{ensure, Result};
 use std::path::{Component, Path};
 
-const SOURCE_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const SOURCE_LIMIT: usize = 2 * 1024 * 1024;
 /// Caps for ignored listings, so a huge build folder cannot stall the UI.
 const IGNORED_LIMIT: usize = 5000;
 const FOLDER_LIMIT: usize = 2000;

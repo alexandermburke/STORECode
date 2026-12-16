@@ -1,6 +1,6 @@
 //! Agent integrations for STORE Code.
 //!
-//! Three layers, from simplest to deepest (see docs/research/tech-stack.md, section 7):
+//! Three layers, from simplest to deepest:
 //! 1. **Terminal**: run the real CLI (`claude`, `codex`) in a PTY tab. Always works.
 //! 2. **Structured**: Claude Code `--output-format stream-json`, Codex `app-server`
 //!    (JSON-RPC over stdio). Gives events for the status line and review panel.

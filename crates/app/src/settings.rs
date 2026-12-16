@@ -1,0 +1,121 @@
+//! Display settings. Saved with the open projects.
+use super::*;
+use crate::controls::icon_button;
+use gpui_kit::component::{switch::Switch, IconName};
+use gpui_kit::prelude::FluentBuilder;
+
+impl Workspace {
+    pub fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        icon_button("settings", IconName::Settings, "Settings")
+            .when(self.settings_open, |d| d.bg(rgb(theme::SELECTION)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_open = !this.settings_open;
+                cx.notify();
+            }))
+    }
+
+    fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restyle_editors(window, cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub fn settings_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.settings_open {
+            return None;
+        }
+        let row = |label: &'static str, detail: &'static str, control: Switch| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div().flex_1().child(label).child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(detail),
+                    ),
+                )
+                .child(control)
+        };
+        let syntax = Switch::new("syntax-colors")
+            .checked(self.settings.syntax)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                this.settings.syntax = *on;
+                this.apply_settings(window, cx);
+            }));
+        let wrap = Switch::new("wrap-lines")
+            .checked(self.settings.wrap)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                this.settings.wrap = *on;
+                this.apply_settings(window, cx);
+            }));
+        let auto_save = Switch::new("auto-save")
+            .checked(self.settings.auto_save)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                this.settings.auto_save = *on;
+                this.apply_settings(window, cx);
+            }));
+        let lotus = Switch::new("lotus")
+            .checked(self.settings.lotus)
+            .on_click(cx.listener(|this, on: &bool, window, cx| {
+                this.settings.lotus = *on;
+                this.apply_settings(window, cx);
+            }));
+        Some(
+            div()
+                .absolute()
+                .top(px(48.))
+                .right(px(12.))
+                .w(px(320.))
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .bg(rgb(theme::SURFACE))
+                .shadow_lg()
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings")
+                        .child(
+                            icon_button("close-settings", IconName::Close, "Close settings")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_open = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(row(
+                    "Syntax colors",
+                    "Color code by language in diffs and files",
+                    syntax,
+                ))
+                .child(row(
+                    "Wrap long lines",
+                    "Applies to files open for editing",
+                    wrap,
+                ))
+                .child(row(
+                    "Auto save",
+                    "Save edits one second after you stop typing",
+                    auto_save,
+                ))
+                .child(row(
+                    "Lotus backdrop",
+                    "Animated text art behind Orchestrate",
+                    lotus,
+                ))
+                .into_any_element(),
+        )
+    }
+}

@@ -3,6 +3,7 @@
 //! Everything the app shows (tasks, agents, review state) is modeled here so
 //! the UI layer stays a thin shell and can be swapped if needed.
 
+pub mod document;
 pub mod review;
 pub mod tree;
 

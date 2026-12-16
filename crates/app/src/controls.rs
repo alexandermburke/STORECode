@@ -2,15 +2,15 @@
 use crate::motion::{hover, Hover};
 use crate::theme;
 use gpui_kit::{
-    component::{tooltip::Tooltip, Icon, IconName},
+    component::{tooltip::Tooltip, Icon},
     *,
 };
 
-pub fn glyph(name: IconName) -> Icon {
-    Icon::new(name).size(px(16.))
+pub fn glyph(name: impl Into<Icon>) -> Icon {
+    name.into().size(px(16.))
 }
 
-pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: &'static str) -> Hover {
+pub fn icon_button(id: impl Into<ElementId>, name: impl Into<Icon>, label: &'static str) -> Hover {
     hover(id)
         .tint(0xffffff, 0.08)
         .aria_label(label)

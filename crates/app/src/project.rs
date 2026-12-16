@@ -9,6 +9,13 @@ use store_code_core::review::ReviewStatus;
 use store_code_git::plan::{shortlist, Pick};
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 
+use crate::{
+    editor::Buffer,
+    syntax::{FileSyntax, Spans},
+};
+use std::{cell::RefCell, collections::HashMap};
+use store_code_git::diff::DiffLine;
+
 pub struct SourcePreview {
     pub label: &'static str,
     pub start: usize,
@@ -16,6 +23,12 @@ pub struct SourcePreview {
     pub scroll: UniformListScrollHandle,
     pub path: String,
     pub lines: Vec<String>,
+    /// Syntax colors for each line.
+    pub spans: Vec<Spans>,
+    /// Show the project's edit buffer for this path.
+    pub editing: bool,
+    /// Show Markdown as a formatted page instead of the editor.
+    pub reading: bool,
     pub message: Option<String>,
 }
 
@@ -51,7 +64,17 @@ pub struct Project {
     /// Visible rows of the Folder view.
     pub tree: Vec<store_code_core::tree::Row>,
     /// Folders the user opened or closed, flipping their default.
-    pub toggled: HashSet<String>,
+    pub opened: HashSet<String>,
+    /// Open folders were restored from the last session.
+    pub restored: bool,
+    /// Open editors by path. Unsaved ones stay until saved or discarded.
+    pub buffers: HashMap<String, Buffer>,
+    /// The open file may have changed on disk.
+    pub reload: bool,
+    pub syntax: HashMap<String, FileSyntax>,
+    /// Paths on screen that need fresh syntax colors.
+    pub uncolored: RefCell<HashSet<String>>,
+    pub coloring: bool,
     /// Git-ignored entries shown greyed out, folders with a trailing slash.
     pub ignored: Vec<String>,
     /// Ignored folders whose children are already listed.
@@ -89,7 +112,13 @@ impl Project {
             notes_edit: None,
             closed: false,
             tree: Vec::new(),
-            toggled: HashSet::new(),
+            opened: HashSet::new(),
+            restored: false,
+            buffers: HashMap::new(),
+            reload: false,
+            syntax: HashMap::new(),
+            uncolored: RefCell::default(),
+            coloring: false,
             ignored: Vec::new(),
             loaded: HashSet::new(),
         }
@@ -99,7 +128,31 @@ impl Project {
         self.changes.base.is_empty() && self.error.is_none()
     }
 
+    pub fn unsaved(&self) -> usize {
+        self.buffers.values().filter(|b| b.keep()).count()
+    }
+
+    /// Syntax colors for one diff line. Ask for fresh ones when they are
+    /// missing or stale.
+    pub fn code_spans(&self, path: &str, line: &DiffLine) -> Spans {
+        let file = self.syntax.get(path);
+        if file.is_none_or(|f| f.version != (self.mark_generation, self.since)) {
+            self.uncolored.borrow_mut().insert(path.to_owned());
+        }
+        file.map(|f| f.spans(line)).unwrap_or_default()
+    }
+
     pub fn publish(&mut self, changes: Changeset) {
+        // An open editor stays in view while the review updates behind it.
+        let editing = self.source.take_if(|s| s.editing);
+        self.publish_review(changes);
+        if editing.is_some() {
+            self.source = editing;
+            self.reload = true;
+        }
+    }
+
+    fn publish_review(&mut self, changes: Changeset) {
         self.mark_generation += 1;
         let previous = self.selected.clone();
         let current_block = self.active_block();
@@ -362,6 +415,24 @@ impl Project {
         self.rebuild();
     }
 
+    /// Mark every file that still needs review at its displayed version.
+    pub fn mark_all(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        let before = self.changes.files().len();
+        if self.changes.mark_all() == 0 {
+            return;
+        }
+        self.mark_generation += 1;
+        if self.changes.files().len() != before {
+            self.pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.rebuild();
+        self.rebuild_tree();
+    }
+
     /// Lay out the Folder view from changed and unchanged files.
     pub fn rebuild_tree(&mut self) {
         let changes = &self.changes;
@@ -373,15 +444,15 @@ impl Project {
         self.tree = store_code_core::tree::rows(
             paths,
             |path| changes.has_change(path),
-            &self.toggled,
+            &self.opened,
             &self.ignored,
         );
     }
 
     /// Open or close a folder in the Folder view.
     pub fn toggle_folder(&mut self, path: &str) {
-        if !self.toggled.remove(path) {
-            self.toggled.insert(path.to_owned());
+        if !self.opened.remove(path) {
+            self.opened.insert(path.to_owned());
         }
         self.rebuild_tree();
     }
@@ -420,6 +491,8 @@ pub struct ReviewLayout {
     pub sections: Vec<Section>,
     pub rows: usize,
     pub reviewed: usize,
+    /// Files a reviewer can still mark. Excludes unavailable files.
+    pub markable: usize,
     pub widest: usize,
     pub added: usize,
     pub removed: usize,
@@ -455,7 +528,11 @@ impl ReviewLayout {
         });
         let mut width = 0;
         for file in changes.files() {
-            if changes.status(&file.path) == ReviewStatus::Reviewed {
+            let status = changes.status(&file.path);
+            if matches!(status, ReviewStatus::Pending | ReviewStatus::Changed) {
+                layout.markable += 1;
+            }
+            if status == ReviewStatus::Reviewed {
                 layout.reviewed += 1;
                 if since {
                     continue;

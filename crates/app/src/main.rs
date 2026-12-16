@@ -4,15 +4,20 @@ mod chrome;
 mod compare;
 mod controls;
 mod dock;
+mod editor;
 mod feedback;
 mod folders;
 mod icons;
+mod lotus;
 mod measure;
 mod motion;
 mod navigation;
 mod project;
+mod reader;
 mod review_notes;
+mod settings;
 mod splash;
+mod syntax;
 mod terminal_panel;
 mod theme;
 mod view;
@@ -34,9 +39,13 @@ actions!(
         NextChange,
         PreviousChange,
         TerminalTab,
-        TerminalBackTab
+        TerminalBackTab,
+        SaveFile
     ]
 );
+
+use std::collections::BTreeMap;
+use store_code_git::session::{project_key, Session, Settings};
 
 struct Workspace {
     probe: Option<measure::Probe>,
@@ -55,10 +64,24 @@ struct Workspace {
     intro: bool,
     /// Project whose running sessions the next remove click will end.
     removing: Option<usize>,
+    /// Project waiting for a second click to mark every file reviewed.
+    marking_all: Option<usize>,
+    settings: Settings,
+    settings_open: bool,
+    lotus_tick: usize,
+    window_active: bool,
+    /// Open folders by project, including projects that are not open now.
+    folders: BTreeMap<String, Vec<String>>,
 }
 
 impl Workspace {
-    fn new(paths: Vec<PathBuf>, active: usize, revision: String, cx: &mut Context<Self>) -> Self {
+    fn new(
+        paths: Vec<PathBuf>,
+        active: usize,
+        revision: String,
+        last: Session,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let active = active.min(paths.len().saturating_sub(1));
         let mut workspace = Self {
             probe: None,
@@ -74,6 +97,12 @@ impl Workspace {
             focus: cx.focus_handle(),
             intro: true,
             removing: None,
+            marking_all: None,
+            settings: last.settings,
+            settings_open: false,
+            lotus_tick: 0,
+            window_active: true,
+            folders: last.folders,
         };
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -117,6 +146,15 @@ impl Workspace {
                 tick = (tick + 1) % 240;
                 if this
                     .update(cx, |this, cx| {
+                        // Draw the lotus only while someone can see it move.
+                        if this.window_active
+                            && this.settings.lotus
+                            && this.current().dock.orchestrate
+                            && !cx.reduce_motion()
+                        {
+                            this.lotus_tick = this.lotus_tick.wrapping_add(1);
+                            cx.notify();
+                        }
                         for index in 0..this.projects.len() {
                             if this.projects[index].closed {
                                 continue;
@@ -124,6 +162,7 @@ impl Workspace {
                             if this.projects[index].dock.update(cx) {
                                 cx.notify();
                             }
+                            this.color_code(index, cx);
                             let p = &this.projects[index];
                             let retry = (p.watch.is_none() || p.error.is_some()) && tick % 15 == 0;
                             if !p.scanning
@@ -144,14 +183,23 @@ impl Workspace {
     }
 
     /// Open projects in sidebar order and the position of the one in view.
-    fn session(&self) -> store_code_git::session::Session {
+    fn session(&self) -> Session {
         let open: Vec<_> = self
             .projects
             .iter()
             .enumerate()
             .filter(|(_, p)| !p.closed)
             .collect();
-        store_code_git::session::Session {
+        let mut folders = self.folders.clone();
+        // A project that never loaded keeps the folders saved for it.
+        for (_, p) in open.iter().filter(|(_, p)| p.restored) {
+            let mut opened: Vec<_> = p.opened.iter().cloned().collect();
+            opened.sort_unstable();
+            folders.insert(project_key(&p.path), opened);
+        }
+        Session {
+            folders,
+            settings: self.settings.clone(),
             active: open
                 .iter()
                 .position(|(i, _)| *i == self.active)
@@ -161,10 +209,56 @@ impl Workspace {
     }
 
     /// Remember the open projects for the next launch. Runs off the UI thread.
-    fn save_session(&self, cx: &mut Context<Self>) {
+    fn save_session(&mut self, cx: &mut Context<Self>) {
         let session = self.session();
+        self.folders = session.folders.clone();
         cx.background_spawn(async move { write_session(&session) })
             .detach();
+    }
+
+    /// Parse visible files on a worker, one batch per project at a time.
+    fn color_code(&mut self, index: usize, cx: &mut Context<Self>) {
+        let project = &mut self.projects[index];
+        if project.coloring || project.uncolored.borrow().is_empty() {
+            return;
+        }
+        project.coloring = true;
+        let paths = std::mem::take(&mut *project.uncolored.borrow_mut());
+        let changes = project.changes.clone();
+        let since = project.since;
+        let version = (project.mark_generation, since);
+        let theme = component::Theme::global(cx).highlight_theme.clone();
+        let job = cx.background_spawn(async move {
+            paths
+                .into_iter()
+                .map(|path| {
+                    let color = |text: Option<&str>| {
+                        text.map(|text| syntax::highlight(&path, text, &theme))
+                            .unwrap_or_default()
+                    };
+                    let file = changes.files().iter().find(|f| f.path == path);
+                    let colors = syntax::FileSyntax {
+                        version,
+                        before: color(changes.before(&path, since)),
+                        after: color(file.and_then(|f| f.after.as_deref())),
+                    };
+                    (path, colors)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let files = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let project = &mut this.projects[index];
+                project.coloring = false;
+                project.syntax.extend(files);
+                if project.syntax.len() > syntax::CACHED_FILES {
+                    project.syntax.retain(|_, file| file.version == version);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn current(&self) -> &Project {
@@ -207,6 +301,14 @@ impl Workspace {
                         let recovered = project.error.take().is_some();
                         if changed {
                             project.publish(changes);
+                            if !project.restored {
+                                project.restored = true;
+                                let key = project_key(&project.path);
+                                if let Some(opened) = this.folders.get(&key) {
+                                    project.opened.extend(opened.iter().cloned());
+                                    project.rebuild_tree();
+                                }
+                            }
                         } else if !recovered && !watch_started {
                             return;
                         }
@@ -292,7 +394,7 @@ fn options(args: impl IntoIterator<Item = String>) -> anyhow::Result<(Vec<PathBu
     Ok((paths, base))
 }
 
-fn write_session(session: &store_code_git::session::Session) {
+fn write_session(session: &Session) {
     let result = store_code_git::session::default_path()
         .and_then(|path| store_code_git::session::save(&path, session));
     if let Err(error) = result {
@@ -302,10 +404,7 @@ fn write_session(session: &store_code_git::session::Session) {
 
 /// Projects named on the command line win. Otherwise reopen the last session,
 /// then fall back to the current folder.
-fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize)> {
-    if !paths.is_empty() {
-        return Ok((paths, 0));
-    }
+fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize, Session)> {
     let last = store_code_git::session::default_path()
         .and_then(|path| store_code_git::session::load(&path))
         .unwrap_or_else(|error| {
@@ -314,10 +413,13 @@ fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize)
         })
         .unwrap_or_default()
         .existing();
-    if last.projects.is_empty() {
-        return Ok((vec![std::env::current_dir()?], 0));
+    if !paths.is_empty() {
+        return Ok((paths, 0, last));
     }
-    Ok((last.projects, last.active))
+    if last.projects.is_empty() {
+        return Ok((vec![std::env::current_dir()?], 0, last));
+    }
+    Ok((last.projects.clone(), last.active, last))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -351,12 +453,22 @@ fn main() -> anyhow::Result<()> {
         None
     };
     let (paths, revision) = options(args)?;
-    let (paths, active) = startup_projects(paths)?;
+    let (paths, active, last) = startup_projects(paths)?;
+    #[cfg(windows)]
+    chrome::drop_own_console();
     gpui_kit::application()
         .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             component::Theme::change(component::ThemeMode::Dark, None, cx);
+            // The code editor sits on the same surface as the diffs.
+            component::Theme::update(cx, |kit| {
+                let mut code = (*kit.highlight_theme).clone();
+                code.style.editor_background = Some(rgb(theme::EDITOR).into());
+                code.style.editor_gutter_background = Some(rgb(theme::EDITOR).into());
+                code.style.editor_active_line = Some(rgb(theme::SURFACE).into());
+                kit.highlight_theme = std::sync::Arc::new(code);
+            });
             cx.bind_keys([
                 KeyBinding::new("ctrl-o", AddProject, Some("!Terminal")),
                 KeyBinding::new("f7", NextChange, Some("!Terminal")),
@@ -365,13 +477,13 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("ctrl-`", ToggleTerminal, None),
                 KeyBinding::new("ctrl-shift-`", NewShell, None),
                 KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
+                KeyBinding::new("ctrl-s", SaveFile, Some("!Terminal")),
                 KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
                 // The UI kit binds Tab to focus traversal at the root. In a
                 // terminal, Tab and Shift+Tab belong to the program.
                 KeyBinding::new("tab", TerminalTab, Some("Terminal")),
                 KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
             ]);
-            cx.on_action(|_: &Quit, cx| cx.quit());
 
             let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
             gpui_kit::open_window(
@@ -387,12 +499,38 @@ fn main() -> anyhow::Result<()> {
                 move |window, cx| {
                     chrome::match_title_bar(window);
                     let view = cx.new(|cx| {
-                        let mut ws = Workspace::new(paths, active, revision, cx);
+                        let mut ws = Workspace::new(paths, active, revision, last, cx);
                         ws.probe = probe;
+                        cx.observe_window_activation(window, |this: &mut Workspace, window, _| {
+                            this.window_active = window.is_window_active();
+                        })
+                        .detach();
                         ws
                     });
                     let focus = view.read(cx).focus.clone();
                     window.focus(&focus, cx);
+                    let workspace = view.downgrade();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        workspace
+                            .update(cx, |this, cx| this.confirm_quit(window, cx))
+                            .unwrap_or(true)
+                    });
+                    let workspace = view.downgrade();
+                    let handle = window.window_handle();
+                    cx.on_action(move |_: &Quit, cx| {
+                        let workspace = workspace.clone();
+                        // Wait for the window to finish dispatching the key.
+                        cx.defer(move |cx| {
+                            let quit = handle.update(cx, |_, window, cx| {
+                                workspace
+                                    .update(cx, |this, cx| this.confirm_quit(window, cx))
+                                    .unwrap_or(true)
+                            });
+                            if quit.unwrap_or(true) {
+                                cx.quit();
+                            }
+                        });
+                    });
                     view
                 },
             )

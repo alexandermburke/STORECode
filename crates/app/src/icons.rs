@@ -19,7 +19,13 @@ icon_assets!(
         FileLock,
         FileTerminal,
         Database,
-        GitBranch
+        GitBranch,
+        Pencil,
+        Settings,
+        Undo2,
+        Redo2,
+        CloudCheck,
+        CloudUpload
     ]
 );
 
@@ -67,6 +73,16 @@ pub fn file_icon(kind: FileKind) -> (IconName, u32) {
     }
 }
 
+/// An icon the component set does not name.
+pub fn extra(name: IconName) -> gpui_kit::component::Icon {
+    gpui_kit::component::Icon::new(name)
+}
+
+/// The edit action. The component icon set has no pencil.
+pub fn pencil() -> gpui_kit::component::Icon {
+    extra(IconName::Pencil)
+}
+
 /// Folder icon for an open or closed folder.
 pub fn folder_icon(open: bool) -> IconName {
     if open {
@@ -105,7 +121,13 @@ mod tests {
         let icons = kinds
             .into_iter()
             .map(|k| file_icon(k).0)
-            .chain([folder_icon(true), folder_icon(false)]);
+            .chain([folder_icon(true), folder_icon(false)])
+            .chain([
+                IconName::Undo2,
+                IconName::Redo2,
+                IconName::CloudCheck,
+                IconName::CloudUpload,
+            ]);
         for icon in icons {
             let path = gpui_kit::assets::IconNamed::path(icon);
             assert!(

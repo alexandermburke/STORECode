@@ -15,7 +15,26 @@ store_code_terminal = { path = "crates/terminal" }
 store_code_agents = { path = "crates/agents" }
 getrandom = "0.3"
 
-gpui-kit = "1"
+gpui-kit = { version = "1", features = [
+    "tree-sitter-rust",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-tsx",
+    "tree-sitter-python",
+    "tree-sitter-markdown",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-bash",
+    "tree-sitter-sql",
+    "tree-sitter-java",
+    "tree-sitter-kotlin",
+    "tree-sitter-go",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-csharp",
+] }
 embed-resource = "3"
 notify = "9"
 sha2 = "0.11"

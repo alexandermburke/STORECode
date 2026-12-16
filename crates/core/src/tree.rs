@@ -38,14 +38,14 @@ struct Node {
     ignored: bool,
 }
 
-/// Visible rows. Folders containing changes start open; `toggled` flips a
-/// folder from its default, keyed by the folder's full path. `ignored` adds
+/// Visible rows. Folders start closed; `opened` lists the open ones by full
+/// path. `ignored` adds
 /// Git-ignored entries, with folders marked by a trailing slash; they start
 /// closed and never compact, so loading their contents keeps their path.
 pub fn rows<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     is_changed: impl Fn(&str) -> bool,
-    toggled: &HashSet<String>,
+    opened: &HashSet<String>,
     ignored: &[String],
 ) -> Vec<Row> {
     let mut root = Node::default();
@@ -90,11 +90,11 @@ pub fn rows<'a>(
             .push((name.to_lowercase(), path.to_owned(), false));
     }
     let mut out = Vec::new();
-    emit(&root, "", 0, toggled, &mut out);
+    emit(&root, "", 0, opened, &mut out);
     out
 }
 
-fn emit(node: &Node, prefix: &str, depth: usize, toggled: &HashSet<String>, out: &mut Vec<Row>) {
+fn emit(node: &Node, prefix: &str, depth: usize, opened: &HashSet<String>, out: &mut Vec<Row>) {
     for ((_, name), child) in &node.folders {
         let mut path = format!("{prefix}{name}");
         let mut label = name.clone();
@@ -108,7 +108,7 @@ fn emit(node: &Node, prefix: &str, depth: usize, toggled: &HashSet<String>, out:
             label = format!("{label}/{next}");
             folder = inner;
         }
-        let open = (folder.changed > 0) != toggled.contains(&path);
+        let open = opened.contains(&path);
         out.push(Row {
             depth,
             entry: Entry::Folder {
@@ -120,7 +120,7 @@ fn emit(node: &Node, prefix: &str, depth: usize, toggled: &HashSet<String>, out:
             },
         });
         if open {
-            emit(folder, &format!("{path}/"), depth + 1, toggled, out);
+            emit(folder, &format!("{path}/"), depth + 1, opened, out);
         }
     }
     let mut files: Vec<_> = node.files.iter().collect();
@@ -200,6 +200,38 @@ pub fn file_kind(name: &str) -> FileKind {
     }
 }
 
+/// The syntax grammar for a file name, or `None` for plain text.
+pub fn language(name: &str) -> Option<&'static str> {
+    let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    match name.as_str() {
+        "cargo.lock" | "poetry.lock" | "uv.lock" => return Some("toml"),
+        ".bashrc" | ".profile" | ".zshrc" => return Some("bash"),
+        _ => {}
+    }
+    Some(match name.rsplit_once('.')?.1 {
+        "rs" => "rust",
+        "js" | "mjs" | "cjs" => "javascript",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" | "jsx" => "tsx",
+        "py" | "pyi" => "python",
+        "json" | "jsonc" | "mcmeta" | "geojson" => "json",
+        "md" | "mdx" => "markdown",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "css" | "scss" => "css",
+        "html" | "htm" | "xml" | "svg" => "html",
+        "sh" | "bash" | "zsh" => "bash",
+        "sql" => "sql",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "go" => "go",
+        "c" | "h" => "c",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => "cpp",
+        "cs" => "csharp",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,16 +265,16 @@ mod tests {
         let paths = ["app/src/main.ts"];
         let mut ignored = vec!["app/node_modules/".to_owned(), "debug.log".to_owned()];
         let none = |_: &str| false;
-        let mut toggled = HashSet::new();
+        let mut opened = HashSet::new();
         assert_eq!(
-            show(&rows(paths, none, &toggled, &ignored)),
+            show(&rows(paths, none, &opened, &ignored)),
             ["> app (0)", "debug.log ignored",]
         );
-        toggled.insert("app".to_owned());
-        toggled.insert("app/node_modules".to_owned());
+        opened.insert("app".to_owned());
+        opened.insert("app/node_modules".to_owned());
         // Opened but not loaded yet: the folder shows open with no children.
         assert_eq!(
-            show(&rows(paths, none, &toggled, &ignored)),
+            show(&rows(paths, none, &opened, &ignored)),
             [
                 "v app (0)",
                 "  v node_modules (0) ignored",
@@ -253,7 +285,7 @@ mod tests {
         // A single loaded child folder must not compact the ignored folder.
         ignored.push("app/node_modules/react/".to_owned());
         assert_eq!(
-            show(&rows(paths, none, &toggled, &ignored)),
+            show(&rows(paths, none, &opened, &ignored)),
             [
                 "v app (0)",
                 "  v node_modules (0) ignored",
@@ -294,7 +326,21 @@ mod tests {
     }
 
     #[test]
-    fn folders_first_sorted_compacted_and_open_where_changed() {
+    fn languages_follow_names_then_extensions() {
+        for (name, expected) in [
+            ("src/Main.JAVA", Some("java")),
+            ("a/page.jsx", Some("tsx")),
+            ("Cargo.lock", Some("toml")),
+            ("pack.mcmeta", Some("json")),
+            ("run.ps1", None),
+            ("LICENSE", None),
+        ] {
+            assert_eq!(language(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn folders_first_sorted_compacted_and_closed_until_opened() {
         let paths = [
             "README.md",
             "storeinsight/src/lib/workflow.ts",
@@ -306,26 +352,21 @@ mod tests {
             "build.rs",
         ];
         let changed = |p: &str| p == "storeinsight/src/lib/workflow.ts";
-        let mut toggled = HashSet::new();
+        let mut opened = HashSet::new();
         assert_eq!(
-            show(&rows(paths, changed, &toggled, &[])),
+            show(&rows(paths, changed, &opened, &[])),
             [
                 "> docs (0)",
-                "v storeinsight (1)",
-                "  v src/lib (1)",
-                "    a.ts",
-                "    workflow.ts",
-                "  package.json",
+                "> storeinsight (1)",
                 "build.rs",
                 "Cargo.toml",
                 "README.md",
             ]
         );
-        // Toggling flips the default: open an unchanged folder, close a changed one.
-        toggled.insert("docs".to_owned());
-        toggled.insert("storeinsight/src/lib".to_owned());
+        opened.insert("docs".to_owned());
+        opened.insert("storeinsight".to_owned());
         assert_eq!(
-            show(&rows(paths, changed, &toggled, &[])),
+            show(&rows(paths, changed, &opened, &[])),
             [
                 "v docs (0)",
                 "  > api (0)",
@@ -338,7 +379,8 @@ mod tests {
                 "README.md",
             ]
         );
-        let file = rows(paths, changed, &HashSet::new(), &[])
+        opened.insert("storeinsight/src/lib".to_owned());
+        let file = rows(paths, changed, &opened, &[])
             .into_iter()
             .find(|r| matches!(&r.entry, Entry::File { name, .. } if name == "workflow.ts"))
             .unwrap();

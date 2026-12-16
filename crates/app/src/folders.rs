@@ -13,7 +13,7 @@ fn same_checkout(a: &Path, b: &Path) -> bool {
 }
 
 impl Workspace {
-    pub fn jump(&mut self, context_only: bool, cx: &mut Context<Self>) {
+    pub fn jump(&mut self, context_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let p = &mut self.projects[index];
         let Some(path) = p.selected.clone() else {
@@ -24,6 +24,10 @@ impl Workspace {
         let block = p.block;
         let version = p.mark_generation;
         let expanded = p.expanded;
+        let colors = self
+            .settings
+            .syntax
+            .then(|| component::Theme::global(cx).highlight_theme.clone());
         let job = cx.background_spawn(async move {
             let file = changes.files().iter().find(|f| f.path == path)?;
             let diff = changes.diff(&path, since);
@@ -64,7 +68,16 @@ impl Workspace {
                     },
                 )
             };
-            let (start, lines) = if context_only {
+            if current.is_some() && !context_only {
+                return Some((path, None, target));
+            }
+            let mut spans: Vec<_> = colors
+                .map(|theme| crate::syntax::highlight(&path, source, &theme))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|line| line.spans)
+                .collect();
+            let (start, lines): (usize, Vec<String>) = if context_only {
                 let rows = store_code_git::context::context_lines(
                     None,
                     Some(source),
@@ -82,20 +95,27 @@ impl Workspace {
             } else {
                 (1, source.lines().map(str::to_owned).collect())
             };
-            Some((path, lines, start, target, label))
+            spans.drain(..(start - 1).min(spans.len()));
+            Some((path, Some((lines, spans, start, label)), target))
         });
-        cx.spawn(async move |this, cx| {
-            let Some((path, lines, start, target, label)) = job.await else {
+        cx.spawn_in(window, async move |this, cx| {
+            let Some((path, preview, target)) = job.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let active = this.active == index;
                 let p = &mut this.projects[index];
-                if version != p.mark_generation
+                if !active
+                    || version != p.mark_generation
                     || p.selected.as_ref() != Some(&path)
                     || block != p.block
                 {
                     return;
                 }
+                let Some((lines, spans, start, label)) = preview else {
+                    this.show_source(path, Some(target), window, cx);
+                    return;
+                };
                 let scroll = UniformListScrollHandle::new();
                 scroll.scroll_to_item_strict(target - start, ScrollStrategy::Center);
                 p.source = Some(SourcePreview {
@@ -105,6 +125,9 @@ impl Workspace {
                     scroll,
                     path,
                     lines,
+                    spans,
+                    editing: false,
+                    reading: false,
                     message: None,
                 });
                 cx.notify();
@@ -197,7 +220,7 @@ impl Workspace {
             return;
         }
         let running = project.dock.running();
-        if running > 0 && self.removing != Some(index) {
+        if (running > 0 || project.unsaved() > 0) && self.removing != Some(index) {
             self.removing = Some(index);
             cx.notify();
             return;
@@ -208,6 +231,8 @@ impl Workspace {
         }
         let p = &mut self.projects[index];
         p.closed = true;
+        p.source = None;
+        p.buffers.clear();
         p.watch = None;
         // Dropping the dock ends its terminals and the project relay.
         p.dock = Default::default();
@@ -221,15 +246,31 @@ impl Workspace {
     /// List Git-ignored entries for the Folder view, off the UI thread.
     pub fn load_ignored(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.projects[index].path.clone();
-        let job = cx.background_spawn(async move { Repo::discover(root)?.ignored_entries() });
+        let mut opened: Vec<_> = self.projects[index].opened.iter().cloned().collect();
+        // Parents before children, so nested ignored folders resolve in order.
+        opened.sort_unstable();
+        let job = cx.background_spawn(async move {
+            let repo = Repo::discover(root)?;
+            let mut entries = repo.ignored_entries()?;
+            let mut loaded = std::collections::HashSet::new();
+            for folder in opened {
+                if entries.contains(&format!("{folder}/")) {
+                    if let Ok(children) = repo.list_folder(&folder) {
+                        entries.extend(children);
+                        loaded.insert(folder);
+                    }
+                }
+            }
+            Ok::<_, anyhow::Error>((entries, loaded))
+        });
         cx.spawn(async move |this, cx| {
-            let Ok(entries) = job.await else {
+            let Ok((entries, loaded)) = job.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 let p = &mut this.projects[index];
                 p.ignored = entries;
-                p.loaded.clear();
+                p.loaded = loaded;
                 p.rebuild_tree();
                 cx.notify();
             });
@@ -248,7 +289,9 @@ impl Workspace {
     ) {
         let p = &mut self.projects[index];
         p.toggle_folder(&path);
+        self.save_session(cx);
         cx.notify();
+        let p = &mut self.projects[index];
         if !ignored || p.loaded.contains(&path) {
             return;
         }
@@ -275,49 +318,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    pub fn show_source(&mut self, name: String, cx: &mut Context<Self>) {
-        let index = self.active;
-        let project = &mut self.projects[index];
-        let root = project.path.clone();
-        project.source = Some(SourcePreview {
-            start: 1,
-            target: None,
-            label: "Unchanged",
-            scroll: UniformListScrollHandle::new(),
-            path: name.clone(),
-            lines: Vec::new(),
-            message: Some("Opening file...".into()),
-        });
-        let job = cx.background_spawn(async move {
-            let text = Repo::discover(root)?.read_source(&name)?;
-            let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-            Ok::<_, anyhow::Error>(lines)
-        });
-        let path = project.source.as_ref().unwrap().path.clone();
-        cx.spawn(async move |this, cx| {
-            let result = job.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(source) = this.projects[index]
-                    .source
-                    .as_mut()
-                    .filter(|s| s.path == path)
-                else {
-                    return;
-                };
-                match result {
-                    Ok(lines) => {
-                        source.message = lines.is_empty().then(|| "Empty file".to_owned());
-                        source.lines = lines;
-                    }
-                    Err(err) => source.message = Some(format!("Preview unavailable. {err:#}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 }
 

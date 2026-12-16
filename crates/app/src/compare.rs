@@ -1,11 +1,12 @@
 //! One change at a time. Both sides share a vertical scroll position.
 use super::*;
 use crate::controls::{icon_button, separator};
-use gpui_kit::component::IconName;
+use gpui_kit::component::{tooltip::Tooltip, IconName};
 
 const COMMENT_WIDTH: f32 = 28.;
 use crate::{
     project::SourcePreview,
+    syntax::Spans,
     view::{button, kind_color},
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -13,7 +14,12 @@ use std::ops::Range;
 use store_code_core::review::ReviewStatus;
 use store_code_git::{changeset::FileDiff, diff::DiffLine};
 
-fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) -> Div {
+fn code_cell(
+    line: Option<&DiffLine>,
+    before: bool,
+    span: Option<Range<usize>>,
+    syntax: Spans,
+) -> Div {
     let cell = div()
         .flex()
         .flex_1()
@@ -33,9 +39,9 @@ fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) 
         Some(DiffLine::Added { new, text }) => (*new, text, Some(theme::SUCCESS)),
         _ => return cell.bg(rgb(theme::PANEL)),
     };
-    let mut styled = StyledText::new(text.clone());
-    if let Some(range) = span.filter(|s| !s.is_empty()) {
-        styled = styled.with_highlights([(
+    let plain = syntax.is_empty();
+    let word = span.filter(|s| !s.is_empty()).map(|range| {
+        (
             range,
             HighlightStyle {
                 background_color: Some(
@@ -46,11 +52,13 @@ fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) 
                     })
                     .into(),
                 ),
-                color: Some(rgb(0xffffff).into()),
+                // Keep syntax colors readable inside a changed word.
+                color: plain.then(|| rgb(0xffffff).into()),
                 ..Default::default()
             },
-        )]);
-    }
+        )
+    });
+    let styled = StyledText::new(text.clone()).with_highlights(combine_highlights(syntax, word));
     cell.when_some(accent, |d, c| {
         d.border_color(rgb(c)).bg(rgb(if before {
             theme::DIFF_REMOVED
@@ -77,7 +85,8 @@ fn code_cell(line: Option<&DiffLine>, before: bool, span: Option<Range<usize>>) 
     )
 }
 
-fn pair_row(diff: &FileDiff, block: usize, i: usize) -> Div {
+fn pair_row(diff: &FileDiff, block: usize, i: usize, syntax: impl Fn(&DiffLine) -> Spans) -> Div {
+    let colors = |line: Option<&DiffLine>| line.map(&syntax).unwrap_or_default();
     let line = |i: usize| &diff.lines[diff.blocks[block].header + i];
     let pair = &diff.blocks[block].rows[i];
     let flagged = matches!(pair.after.map(line),Some(DiffLine::Added{new,..}) if diff.blocks[block].notes.iter().any(|(n,_)|*n==*new as usize+1));
@@ -91,6 +100,7 @@ fn pair_row(diff: &FileDiff, block: usize, i: usize) -> Div {
                 pair.before.map(line),
                 true,
                 pair.before_span.clone(),
+                colors(pair.before.map(line)),
             ))
         })
         .when(!matches!(diff.kind, "Added" | "Deleted"), |d| {
@@ -101,6 +111,7 @@ fn pair_row(diff: &FileDiff, block: usize, i: usize) -> Div {
                 pair.after.map(line),
                 false,
                 pair.after_span.clone(),
+                colors(pair.after.map(line)),
             ))
         })
 }
@@ -256,14 +267,20 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
+            .children(
+                p.selected
+                    .as_ref()
+                    .filter(|_| step.is_some())
+                    .and_then(|path| self.read_button(path, cx)),
+            )
             .when(step.is_some(), |d| {
                 d.child(
                     icon_button("context", IconName::BookOpen, "Show surrounding lines")
-                        .on_click(cx.listener(|this, _, _, cx| this.jump(true, cx))),
+                        .on_click(cx.listener(|this, _, w, cx| this.jump(true, w, cx))),
                 )
                 .child(
-                    icon_button("source", IconName::FileText, "Open source at this line")
-                        .on_click(cx.listener(|this, _, _, cx| this.jump(false, cx))),
+                    icon_button("source", crate::icons::pencil(), "Edit file at this line")
+                        .on_click(cx.listener(|this, _, w, cx| this.jump(false, w, cx))),
                 )
             })
             .child(separator())
@@ -342,7 +359,9 @@ impl Workspace {
                     diff.blocks[p.block].spotlight.start
                 };
                 let step = &diff.blocks[p.block];
-                let row = pair_row(diff, p.block, i + start);
+                let row = pair_row(diff, p.block, i + start, |line| {
+                    this.code_spans(&s.path, line)
+                });
                 let line =
                     step.rows[i + start]
                         .after
@@ -398,7 +417,33 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Open a changed Markdown file as a formatted page.
+    pub fn read_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        store_code_core::document::document(path)?;
+        let path = path.to_owned();
+        Some(
+            button("Read", false)
+                .tooltip(|w, cx| Tooltip::new("Read as a formatted page").build(w, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_source(path.clone(), None, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    pub fn code_spans(&self, path: &str, line: &DiffLine) -> Spans {
+        if !self.settings.syntax {
+            return Vec::new();
+        }
+        self.current().code_spans(path, line)
+    }
+
     pub fn source_view(&self, source: &SourcePreview, cx: &mut Context<Self>) -> AnyElement {
+        if source.editing {
+            if let Some(editor) = self.editor_view(&source.path, cx) {
+                return editor;
+            }
+        }
         let title = div()
             .flex()
             .items_center()
@@ -439,7 +484,16 @@ impl Workspace {
                             .when(source.target == Some(i + source.start), |d| {
                                 d.bg(rgb(theme::SELECTION))
                             })
-                            .child(format!("{:>5}   {}", i + source.start, source.lines[i]))
+                            .child({
+                                let prefix = format!("{:>5}   ", i + source.start);
+                                let shift = prefix.len();
+                                let spans = source.spans.get(i).cloned().unwrap_or_default();
+                                StyledText::new(prefix + &source.lines[i]).with_highlights(
+                                    spans.into_iter().map(move |(range, style)| {
+                                        (range.start + shift..range.end + shift, style)
+                                    }),
+                                )
+                            })
                     })
                     .collect()
             }),
