@@ -97,8 +97,7 @@ RTX 5080, 2 TB Micron 3500 NVMe SSD, 3440 x 1440 at 143 Hz, Windows 11 Home.
 These runs are from one PC on December 15, 2026, so expect your numbers to
 differ. Idle CPU covers two minutes, starting 30 seconds after launch. VS Code
 had a new profile with extensions off. Neither app had a terminal or agent
-running. VS Code also includes many features STORE Code does not. To repeat the
-test, build the release app and run
+running. To repeat the test, build the release app and run
 [Compare-Editors.ps1](scripts/Compare-Editors.ps1).
 
 ## Get started
@@ -242,7 +241,7 @@ interrupts a command.
 
 ## How it compares
 
-All three of these do more than STORE Code does, and on more platforms.
+Each tool has its own focus, and STORE Code runs alongside any of them.
 
 | Tool | What it is | Choose it when you want |
 |---|---|---|
@@ -251,15 +250,14 @@ All three of these do more than STORE Code does, and on more platforms.
 | [Zed](https://github.com/zed-industries/zed) | "A high-performance, multiplayer code editor" | Fast everyday editing and live collaboration |
 | [T3 Code](https://github.com/pingdotgg/t3code) | "The open-source control plane for coding agents" | To run many kinds of agents from a computer or phone |
 
-STORE Code has no extensions, debugger or language server. The quotes are from
-each project's own page, as of December 2026.
+The quotes are from each project's own page, as of December 2026.
 
 ## FAQ
 
 ### Can it replace VS Code?
 
-For reading agent changes and making small edits, yes. If you rely on extensions
-or a debugger, keep VS Code open too.
+For reading agent changes and making edits, yes. You can also run both side by
+side and keep your VS Code extensions and debugger.
 
 ### Do I need an API key?
 
