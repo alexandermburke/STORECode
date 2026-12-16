@@ -5,6 +5,7 @@ struct ReviewView: View {
   @EnvironmentObject private var session: Session
   @State private var mode = 0
   @State private var markingAll = false
+  @State private var confirmedRevision: UInt64 = 0
   var body: some View {
     List {
       Picker("Scope", selection: $mode) {
@@ -56,7 +57,11 @@ struct ReviewView: View {
     .navigationTitle("Review")
     .toolbar {
       Menu {
-        Button("Mark all files reviewed") { markingAll = true }
+        Button("Mark all files reviewed") {
+          confirmedRevision = snapshot.revision
+          markingAll = true
+        }.disabled(
+          snapshot.loading || snapshot.review?.files.contains(where: { $0.queued }) != true)
       } label: {
         Image(systemName: "ellipsis.circle")
       }
@@ -65,7 +70,7 @@ struct ReviewView: View {
       Button("Mark all reviewed") {
         Task {
           await session.send(
-            Command(op: "markAll", project: snapshot.active, revision: snapshot.revision))
+            Command(op: "markAll", project: snapshot.active, revision: confirmedRevision))
         }
       }
     }

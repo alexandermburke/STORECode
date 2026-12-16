@@ -124,6 +124,7 @@ impl Workspace {
             }) else {
                 return;
             };
+            let mut first = true;
             while let Ok(call) = rx.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
                     if !this
@@ -132,6 +133,10 @@ impl Workspace {
                         .is_some_and(|h| Arc::ptr_eq(&h.connected, &session))
                     {
                         return false;
+                    }
+                    if first {
+                        first = false;
+                        cx.notify();
                     }
                     let result = this.phone_call(call.request, window, cx);
                     let _ = call.reply.send(result);
@@ -174,11 +179,13 @@ impl Workspace {
                 "dock":current.dock.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
+            // Terminal polls are frequent. Only copy the checkout when its revision changes.
+            if !changed {
+                return Ok(ready(state));
+            }
             let changes = current.changes.clone();
             return Ok(Box::new(move || {
-                if changed {
-                    state["review"] = review(&changes);
-                }
+                state["review"] = review(&changes);
                 Ok(state)
             }));
         }
