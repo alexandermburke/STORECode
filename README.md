@@ -2,11 +2,11 @@
 
 <img src="crates/app/assets/store-code.png" width="112" alt="STORE Code lotus icon">
 
-# STORE Code: AI code review editor for Claude Code and Codex
+# STORE Code
 
-**A free, open source, review-first code editor designed around LLM workflows.**
+**A free, open source code editor for reviewing what Claude Code and Codex wrote.**
 
-Built in Rust. No telemetry. By STORE Management LLC.
+Built in Rust by STORE Management LLC. No telemetry.
 
 ![Built in Rust](https://img.shields.io/badge/built%20in-Rust-dea584?style=flat-square&logo=rust&logoColor=white)
 ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-3b8eea?style=flat-square)
@@ -20,57 +20,57 @@ Built in Rust. No telemetry. By STORE Management LLC.
 
 ![A team of four agents in Orchestrate. One has a question, one is ready for review and one has a failing test.](.github/images/orchestrate.png)
 
-STORE Code is a free desktop code editor for Windows that helps you review code
-written by AI coding agents such as Claude Code and OpenAI Codex. If you want an
-alternative to VS Code, Zed or T3 Code that starts from the review, this is it.
+STORE Code is a Windows code editor built around code review. Claude Code and
+Codex run in its terminals, their edits show up as diffs while they work, and it
+remembers which files you have already read. When an agent touches one of those
+files again, it goes back in the queue.
 
-Agents write code faster than anyone can read it. STORE Code puts the reading
-first. Run your agents in real terminals, see every change as it lands, and
-keep track of what you have and have not reviewed.
+It works as an alternative to VS Code, Zed or T3 Code if most of your day is
+reading agent changes. It also runs fine next to any of them.
 
 ## Features
 
-### Review what matters first
+### Reviewing changes
 
-**Focus** turns a large change into a short list of decisions, side by side,
-with a question for each. **Continuous** shows every change in one scroll. Mark
-a file reviewed and it comes back only if it changes again.
+**Focus** picks out the changes most worth checking and shows them one at a time,
+side by side. **Continuous** is the whole diff in one scroll. Use whichever
+suits the change.
 
 ![A side by side diff of a pricing change with syntax colors and changed words highlighted](.github/images/focus.png)
 
-### Direct a team of agents
+### Running several agents
 
-Give one goal to a lead and up to four workers, using Codex, Claude or both.
-**Orchestrate** shows who needs you, who is ready for review, which checks fail,
-which files two agents both claim and which changes nobody claims. Answer a
-question without leaving the page.
+Give a lead agent a goal and up to four workers. They can be Codex, Claude or a
+mix. The **Orchestrate** page shows who is stuck, who is done and which checks
+failed. It also flags files that two agents are both editing. If an agent has a
+question, you can answer it there.
 
 ![An agent asks how two discounts should combine and the reply is being typed](.github/images/question.png)
 
-### Edit in place
+### Editing
 
-Fix a line yourself with syntax colors, undo, redo and auto save. If an agent
-changes the same file while you type, STORE Code keeps both versions and asks
-which one to use.
+You can fix things yourself without switching apps. Files save automatically. If
+an agent changes a file while you are typing in it, you choose which version to
+keep.
 
 ![The editor with a saved comment and the auto save indicator](.github/images/editor.png)
 
-### Read plans like documents
+### Markdown
 
-`AGENTS.md`, `CLAUDE.md`, roadmaps and other Markdown files open as a formatted
-page. Switch to **Edit** for the source.
+`AGENTS.md`, `CLAUDE.md`, plans and other Markdown files open as formatted pages
+instead of source. Click **Edit** to change them.
 
 ![A planning document with a table, a task list and a code sample](.github/images/markdown.png)
 
-### And more
+### Also included
 
-- Real terminals for PowerShell, Codex and Claude, with separate tabs for each project.
+- PowerShell, Codex and Claude terminals, with separate tabs per project.
 - Live updates for staged, unstaged and untracked files.
 - Syntax colors for Rust, TypeScript, JavaScript, Python, Java, Kotlin, Go, C, C++, C#, SQL, HTML, CSS and more.
-- Comments on changed lines, sent to an agent as one batch.
-- Several projects open at once, each with its own review, agents and messages.
+- Comments on changed lines that you send to an agent in one go.
+- Several projects open at once.
 
-Screenshots show a demo project with scripted agents.
+The screenshots use a demo project with scripted agents.
 
 ## Get started
 
@@ -124,54 +124,44 @@ Each project is compared with the commit it had when you opened it. Use
 
 ## How it compares
 
-VS Code, Zed and T3 Code are good tools with more features and more platforms.
-STORE Code does one job: it helps you understand and approve what agents changed.
+All three of these do more than STORE Code does, and on more platforms.
 
 | Tool | What it is | Choose it when you want |
 |---|---|---|
-| **STORE Code** | A review-first editor for agent changes | To track which agent changes you have read, on Windows |
+| **STORE Code** | A code editor built around review | To keep track of which agent changes you have read |
 | [VS Code](https://code.visualstudio.com) | A general code editor with a large extension library | Extensions, debugging and support for almost any language |
 | [Zed](https://github.com/zed-industries/zed) | "A high-performance, multiplayer code editor" | Fast everyday editing and live collaboration |
 | [T3 Code](https://github.com/pingdotgg/t3code) | "The open-source control plane for coding agents" | To run many kinds of agents from a computer or phone |
 
-STORE Code has no extensions, debugger or language server. You can keep your
-current editor and use STORE Code beside it on the same project. Quotes come
-from each project's own page, read in December 2026.
+STORE Code has no extensions, debugger or language server. The quotes are from
+each project's own page, as of December 2026.
 
 ## FAQ
 
-### What is STORE Code?
+### Can it replace VS Code?
 
-A free, open source code editor for reviewing changes made by AI coding agents.
-It is written in Rust with GPUI, the UI framework from Zed, and runs on Windows 11.
-
-### Is STORE Code a VS Code alternative?
-
-Yes, for reviewing agent changes and making quick edits. For extensions or
-debugging, keep VS Code and run both.
+For reading agent changes and making small edits, yes. If you rely on extensions
+or a debugger, keep VS Code open too.
 
 ### How is it different from Zed?
 
-Zed is a full editor for writing code. STORE Code is built around review: it
-remembers the version of each file you reviewed and shows only what changed since.
+Zed is made for writing code. STORE Code is made for reading it: it remembers the
+version of each file you reviewed and shows what changed since. It uses GPUI, the
+UI framework the Zed team wrote.
 
 ### How is it different from T3 Code?
 
-T3 Code focuses on controlling agents across many providers and devices. STORE
-Code focuses on reading their changes, and runs Codex and Claude in real terminals.
+T3 Code supports more agents and can be used from your phone. STORE Code only runs
+Codex and Claude, on Windows, and spends its effort on the review side.
 
-### Does it work with Claude Code and Codex?
+### Do I need an API key?
 
-Yes. It starts the Claude Code and Codex CLIs you already have, with your own
-sign-in. One agent can lead a team of up to four workers.
-
-### Does STORE Code collect telemetry?
-
-No. See [Privacy](#privacy).
+STORE Code does not ask for one. It starts the Claude Code and Codex CLIs you
+already have, with whatever sign-in they use.
 
 ### Does it run on macOS or Linux?
 
-Not yet. Windows 11 is the only supported platform today.
+Not yet. Only Windows 11 is supported.
 
 ## Privacy
 
