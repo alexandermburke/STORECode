@@ -27,6 +27,8 @@ struct Tab {
 
 /// How long unread mail may sit before the agent's terminal gets a notice.
 const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often Orchestrate redraws its estimate and activity times.
+const CLOCK: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Dock {
@@ -55,6 +57,10 @@ pub struct Dock {
     stop_confirm: bool,
     /// When each agent last sent a message, reported status or read its inbox.
     last_active: std::collections::HashMap<String, std::time::Instant>,
+    /// How fast each agent finishes plan steps, for Orchestrate's estimate.
+    paces: std::collections::HashMap<String, store_code_agents::outlook::Pace>,
+    /// When Orchestrate's clock-based text was last redrawn.
+    clock: Option<std::time::Instant>,
     /// Orchestrate's reply box for the selected agent.
     reply: Option<Entity<gpui_kit::component::input::TextareaState>>,
     reply_sending: bool,
@@ -72,11 +78,13 @@ impl Dock {
             return false;
         };
         let mut notify = false;
+        let mut reported = false;
         for tab in &mut self.tabs {
             if !tab.exited && tab.panel.read(cx).exited() {
                 tab.exited = true;
                 relay.unregister(&tab.name);
                 notify = true;
+                reported = true;
             }
         }
         if let Some(next) = relay.snapshot_if_changed(&self.snapshot) {
@@ -96,6 +104,22 @@ impl Dock {
                 }
             }
             self.snapshot = next;
+            notify = true;
+            reported = true;
+        }
+        let now = std::time::Instant::now();
+        if reported {
+            let running = |name: &str| self.tabs.iter().any(|t| t.name == name && !t.exited);
+            let reports = self.snapshot.statuses.iter();
+            store_code_agents::outlook::observe(
+                &mut self.paces,
+                reports.map(|(name, status)| (name.as_str(), status, running(name))),
+                now,
+            );
+        }
+        // Keep the estimate and "4m ago" moving between reports.
+        if self.orchestrate && self.clock.is_none_or(|at| now - at >= CLOCK) {
+            self.clock = Some(now);
             notify = true;
         }
         notify |= self.team.follow_ending(&self.snapshot.messages);

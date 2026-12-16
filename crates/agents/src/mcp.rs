@@ -233,7 +233,7 @@ fn tools() -> Value {
                 "state":{"type":"string","enum":["working","needs_input","blocked","done"]},
                 "activity":{"type":"string","minLength":1,"maxLength":300,"description":"One line about the current step"},
                 "question":{"type":"string","maxLength":2000,"description":"Required for needs_input. What you need the reviewer to decide"},
-                "plan":{"type":"array","maxItems":30,"items":{"type":"object","properties":{
+                "plan":{"type":"array","maxItems":30,"description":"Every step of the work, 3 to 10 of similar size. The reviewer sees progress and a time estimate based on how fast steps finish","items":{"type":"object","properties":{
                     "text":{"type":"string","minLength":1,"maxLength":200},
                     "state":{"type":"string","enum":["pending","active","done"]}
                 },"required":["text","state"],"additionalProperties":false}},
