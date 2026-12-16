@@ -600,6 +600,18 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .child(
+                div().flex().child(
+                    icon_button("back-overview", IconName::ArrowLeft, "Back to all agents")
+                        .w_auto()
+                        .px_2()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("Team overview")
+                        .on_click(cx.listener(|this, _, w, cx| this.select_agent(None, w, cx))),
+                ),
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()
