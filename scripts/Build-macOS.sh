@@ -24,7 +24,7 @@ for size in 16 32 128 256 512; do
         pixels=$((size * scale))
         suffix=""
         if [[ "$scale" == 2 ]]; then suffix="@2x"; fi
-        sips -z "$pixels" "$pixels" crates/app/assets/store-code.png \
+        sips -z "$pixels" "$pixels" crates/app/assets/store-code-macos.png \
             --out "$icons/icon_${size}x${size}${suffix}.png" >/dev/null
     done
 done
