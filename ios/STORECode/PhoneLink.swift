@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Security
 
-/// Pin the certificate from the original Mac code on every TLS connection.
+/// Pin the certificate from the original pairing code on every TLS connection.
 /// Only the initial exchange sends the single-use code.
 @MainActor
 final class PhoneLink {
@@ -45,6 +45,8 @@ final class PhoneLink {
   private struct Welcome: Decodable {
     let ok: Bool
     let resume: String?
+    let computer: String?
+    let platform: String?
   }
 
   /// Only initial pairing can return a new credential.
@@ -71,13 +73,14 @@ final class PhoneLink {
     let data = try await exchange(JSONEncoder().encode(hello))
     let welcome = try JSONDecoder().decode(Welcome.self, from: data)
     guard welcome.ok else {
-      throw LinkError("The code expired or was already used. Pair again on your Mac.")
+      throw LinkError("The code expired or was already used. Pair again on your computer.")
     }
     if resuming { return nil }
     guard let token = welcome.resume, token.count == 43, token != pair.token else {
-      throw LinkError("Update STORE Code on your Mac to enable automatic reconnection.")
+      throw LinkError("Update STORE Code on your computer to enable automatic reconnection.")
     }
-    return Pairing(resuming: pair, token: token)
+    return Pairing(
+      resuming: pair, token: token, computer: welcome.computer, platform: welcome.platform)
   }
 
   private func finishConnecting(_ ready: Bool) {
@@ -90,7 +93,8 @@ final class PhoneLink {
       close()
       result.resume(
         throwing: LinkError(
-          "Unable to verify the Mac. Check Wi-Fi, local network access and your pairing code."))
+          "Unable to verify the computer. Check Wi-Fi, local network access and your pairing code.")
+      )
     }
   }
 
@@ -107,7 +111,7 @@ final class PhoneLink {
   func request<T: Decodable>(_ command: Command, as: T.Type) async throws -> T? {
     let response = try await exchange(JSONEncoder().encode(command))
     let reply = try JSONDecoder().decode(Reply<T>.self, from: response)
-    guard reply.ok else { throw LinkError(reply.error ?? "Request declined by Mac.") }
+    guard reply.ok else { throw LinkError(reply.error ?? "Request declined by the computer.") }
     return reply.data
   }
 
@@ -139,14 +143,15 @@ final class PhoneLink {
       let header = try await receive(4)
       let count = header.reduce(0) { ($0 << 8) | Int($1) }
       guard (1...16 * 1024 * 1024).contains(count) else {
-        throw LinkError("Invalid message from Mac.")
+        throw LinkError("Invalid message from the computer.")
       }
       return try await receive(count)
     }
     pending = work
     do { return try await work.value } catch {
       close()
-      throw LinkError("Connection interrupted. Check the Mac before repeating the last action.")
+      throw LinkError(
+        "Connection interrupted. Check the computer before repeating the last action.")
     }
   }
 

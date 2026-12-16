@@ -102,16 +102,18 @@ running. To repeat the test, build the release app and run
 
 ## Get started
 
-### iPhone development build
+### iPhone control for Windows and macOS
 
-Use the `ios` branch for **both** the iPhone client and its paired Mac host.
-The standalone macOS preview uses a separate branch and lacks the iPhone menu.
-This branch has a native SwiftUI client for iOS 17 and later. You can open
-and edit UTF-8 text and Markdown from Files on the phone. The paired Mac runs
-Git, review storage, terminal processes and agent CLIs.
+Use the same revision for the desktop and iPhone apps. The native SwiftUI
+client requires iOS 17 or later. You can open and edit UTF-8 text and Markdown
+from Files on the phone. The selected desktop runs Git, terminals and agent
+CLIs.
 
-1. On the Mac, build this checkout with `./scripts/Build-macOS.sh`. Quit any
-   earlier STORE Code instance, then open `target/macos/STORE Code.app`.
+1. Build the desktop from this checkout. On Windows use
+   `cargo build --locked --release -p store_code` and open
+   `target/release/store-code.exe`. On Mac use `./scripts/Build-macOS.sh`
+   and open `target/macos/STORE Code.app`. The `ios` workflow also produces
+   a Windows x64 companion ZIP with a SHA-256 checksum.
 2. Open [ios/STORECode.xcodeproj](ios/STORECode.xcodeproj) in Xcode with
    iOS support. Select your Apple account and signing team, give the app a
    unique bundle ID if needed, and choose your paired iPhone. Enable Developer
@@ -121,37 +123,47 @@ Git, review storage, terminal processes and agent CLIs.
    `TEAM_ID=yourTeam DEVICE_ID=yourUDID ./scripts/Install-iPhone.sh`.
    Set `BUNDLE_ID` to override the default. The script requests development
    provisioning and installs directly on that device.
-3. Join the same trusted private Wi-Fi network. On the Mac select
-   **iPhone → Pair iPhone** and approve copying a code. Paste it into the
-   phone app within three minutes using Universal Clipboard. Allow local
-   network access when prompted.
+3. Connect your computer and phone to the same trusted private network.
+   Ethernet works too. In desktop **Settings → Pair iPhone**, approve access
+   and select the network shared with the phone if prompted. Allow local
+   network traffic on that private network only.
+4. On the phone, tap **Scan QR code**, grant camera access, and scan the
+   desktop code. Confirm the displayed address. You can also select **Copy
+   code** on the desktop and **Enter code manually** on the iPhone. Each
+   code works once and expires after three minutes.
 
-**Treat the code like a password.** Its first successful use grants full
-terminal control with your Mac account's privileges. Keep it private. The
-phone verifies the Mac certificate from the code on every TLS 1.3 connection.
-The Mac replaces the single-use code with a separate reconnect key. Only
-that phone can reconnect, using its device-only Keychain entry. The local
-agent relay stays on loopback.
+**Keep the QR code private.** A paired phone can edit open projects and run
+commands with your desktop account’s privileges. The phone pins the desktop
+certificate for TLS 1.3 and stores a separate reconnect key per computer in
+its device-only Keychain. The desktop stores the pairing encrypted under the
+current user via Windows DPAPI or a macOS Keychain-backed key. No cloud
+relay is involved.
 
-After sleep, app switching or a temporary Wi-Fi interruption, the phone
-reconnects to the same running Mac app and refreshes the workspace. The Mac
-keeps listening on its private network address. Terminal commands, edits
-and agent messages are never sent again automatically. Check their result
-on the Mac if a connection drops while sending.
+#### Remember and switch computers
 
-**Stop iPhone Control** on the Mac, pairing another phone or quitting the Mac
-app revokes access. Choose **Forget Mac** on a disconnected phone to return
-to pairing. If the Mac's network address changes, start a new pairing.
-The splash runs once on launch. The ASCII lotus on the pairing, Projects
-and Agents screens stays still with Reduce Motion enabled.
+- On the **Projects** tab, choose **Switch or add computer**. Select a saved
+  computer or pair a new one. Use the menu next to a computer to rename or
+  forget it. Switching keeps the other computer’s agents and terminals
+  running. One phone controls one computer at a time.
+- The phone reconnects to the selected computer after sleep or a Wi-Fi
+  interruption. Edits, terminal input and messages are never replayed.
+  Choose another computer from the reconnect screen if the first is offline.
+- Quitting the desktop app closes its listener. After reopening, choose
+  **Settings → Resume** to allow the remembered phone to reconnect. Access
+  stays off until approved. A changed network address or unavailable port
+  requires a fresh pairing. Choose **Stop and forget iPhone** on the desktop
+  to revoke access, or **Forget** while sharing is off. A new pairing
+  replaces the previous phone on that desktop.
+- Pairings from earlier desktop versions used temporary certificates. Pair
+  each updated desktop once to enable Resume across restarts.
 
-The phone follows the Mac's active project. Switch between open projects,
-review focused steps or full file diffs, send line comments, mark versions,
-browse files, compare images, save text, start shells or teams, read terminal
-screens and reply to agents. Changes to tracked text use explicit Save with
-a disk version check. A stale file requires reload. Terminal views show the
-current grid with text and control keys. The Mac retains scrollback, complex
-terminal interactions, full syntax highlighting and project folder selection.
+The phone follows the selected computer’s active project. Switch between
+open projects, review focused steps or full file diffs, send line comments,
+mark versions, browse files, compare images, save text, start shells or teams,
+read terminal screens and reply to agents. Changes use explicit Save with
+a disk version check. A stale file requires reload. The computer retains
+scrollback, complex terminal interactions, full syntax highlighting and
+project folder selection.
 
 The **iPhone simulator** GitHub workflow builds and launches a locally signed
 simulator app and uploads it with a launch screenshot. Physical devices use

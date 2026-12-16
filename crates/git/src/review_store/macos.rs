@@ -35,7 +35,7 @@ fn review_key(chain: &SecKeychain, create: bool) -> Result<LessSafeKey> {
     Ok(LessSafeKey::new(key))
 }
 
-pub(super) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     #[cfg(not(test))]
     let chain = SecKeychain::default()?;
     #[cfg(test)]

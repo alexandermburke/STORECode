@@ -6,7 +6,7 @@ struct TerminalsView: View {
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
-      Section("New on \(snapshot.current?.name ?? "Mac")") {
+      Section("New on \(snapshot.current?.name ?? "computer")") {
         ForEach(["Shell", "Codex", "Claude"], id: \.self) { program in
           Button {
             Task {
@@ -94,7 +94,7 @@ struct Console: View {
     }
     .navigationTitle(name)
     .toolbar { Button("Close", role: .destructive) { closing = true }.disabled(tab == nil) }
-    .confirmationDialog("End this session on the Mac?", isPresented: $closing) {
+    .confirmationDialog("End this session on the computer?", isPresented: $closing) {
       Button("Close \(name)", role: .destructive) {
         Task {
           if await session.send(Command(op: "close", project: project, name: name)) { dismiss() }
@@ -126,7 +126,7 @@ struct AgentsView: View {
           Stepper("Codex workers · \(codex)", value: $codex, in: 0...(4 - claude))
           Stepper("Claude workers · \(claude)", value: $claude, in: 0...(4 - codex))
           TextField("Team goal", text: $goal, axis: .vertical).lineLimit(2...6)
-          Button("Start team on Mac") { starting = true }
+          Button("Start team on computer") { starting = true }
             .disabled(
               goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || codex + claude == 0
                 || snapshot.dock.starting)
@@ -154,7 +154,7 @@ struct AgentsView: View {
     .lotusBackground()
     .navigationTitle("Agents")
     .confirmationDialog(
-      "Start \(1+codex+claude) agent sessions on the Mac?", isPresented: $starting
+      "Start \(1+codex+claude) agent sessions on the computer?", isPresented: $starting
     ) {
       Button("Start team") {
         let programs =

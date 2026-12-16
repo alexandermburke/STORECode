@@ -711,7 +711,7 @@ fn paint_screen(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl TerminalPanel {
     pub(super) fn phone_screen(&self) -> String {
         self.error

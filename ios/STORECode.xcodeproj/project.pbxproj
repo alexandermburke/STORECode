@@ -11,6 +11,7 @@
 		556D6BCEBA7A5EE969193411 /* Lotus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32246C0969ECC3865A650DEC /* Lotus.swift */; };
 		0B976931981E460A11DDEBA7 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A12E58565B11BA5E626CE1 /* Session.swift */; };
 		1574827A63A89A7F44F00B13 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBBCF651B72969714CC70804 /* Protocol.swift */; };
+		01BC112A3A2F9B13128C92CF /* PairScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01BC112A3A2F9B13128C92DF /* PairScanner.swift */; };
 		2059B675F1478E48A02E9717 /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13D3480613E2BE7150F75090 /* PhoneLink.swift */; };
 		229B568F419FD5178925F5A6 /* SourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F93B7AC788B6EE921A02B58 /* SourceView.swift */; };
 		30BA728D1E06E6F5D660BAB8 /* Terminals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 239B4F00E3B4F47CD76F4D48 /* Terminals.swift */; };
@@ -22,6 +23,7 @@
 /* Begin PBXFileReference section */
 		5FEEA127569715B2B1DF36CD /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		32246C0969ECC3865A650DEC /* Lotus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lotus.swift; sourceTree = "<group>"; };
+		01BC112A3A2F9B13128C92DF /* PairScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairScanner.swift; sourceTree = "<group>"; };
 		13D3480613E2BE7150F75090 /* PhoneLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLink.swift; sourceTree = "<group>"; };
 		239B4F00E3B4F47CD76F4D48 /* Terminals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Terminals.swift; sourceTree = "<group>"; };
 		63CCF2C57F43486784036C40 /* StoreCodeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreCodeApp.swift; sourceTree = "<group>"; };
@@ -38,6 +40,7 @@
 			isa = PBXGroup;
 			children = (
 				777BE6480DEE2FCD4592503B /* Assets.xcassets */,
+				01BC112A3A2F9B13128C92DF /* PairScanner.swift */,
 				13D3480613E2BE7150F75090 /* PhoneLink.swift */,
 				32246C0969ECC3865A650DEC /* Lotus.swift */,
 				5FEEA127569715B2B1DF36CD /* LaunchScreen.storyboard */,
@@ -138,6 +141,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				01BC112A3A2F9B13128C92CF /* PairScanner.swift in Sources */,
 				2059B675F1478E48A02E9717 /* PhoneLink.swift in Sources */,
 				1574827A63A89A7F44F00B13 /* Protocol.swift in Sources */,
 				843BE66B63D6394653269E9C /* ReviewView.swift in Sources */,
@@ -160,7 +164,8 @@
 				DEVELOPMENT_TEAM = 38384NZ4KW;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "STORE Code";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Mac you pair to review files, edit code and control terminals.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your paired computers to review files, edit code and control terminals.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the one-time pairing QR code shown in STORE Code on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -211,7 +216,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -277,7 +282,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -309,7 +314,8 @@
 				DEVELOPMENT_TEAM = 38384NZ4KW;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "STORE Code";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Mac you pair to review files, edit code and control terminals.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your paired computers to review files, edit code and control terminals.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the one-time pairing QR code shown in STORE Code on your computer.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

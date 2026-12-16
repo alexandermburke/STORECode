@@ -1,9 +1,35 @@
 import Security
 import SwiftUI
 
+struct Computers: Codable {
+  var saved: [Pairing] = []
+  var selected: String?
+
+  var current: Pairing? { saved.first { $0.id == selected } }
+
+  static func decode(_ data: Data) throws -> Computers {
+    // Build 2 stored a single device in the same device-only Keychain slot.
+    if data.starts(with: "store1 ".utf8) {
+      let legacy = try Pairing(String(decoding: data, as: UTF8.self))
+      return Computers(saved: [legacy], selected: legacy.id)
+    }
+    let list = try JSONDecoder().decode(Computers.self, from: data)
+    guard Set(list.saved.map(\.id)).count == list.saved.count,
+      list.selected == nil || list.current != nil
+    else { throw LinkError("Invalid saved computer list.") }
+    return list
+  }
+
+  mutating func add(_ computer: Pairing) {
+    saved.removeAll { $0.id == computer.id }
+    saved.insert(computer, at: 0)
+    selected = computer.id
+  }
+}
+
 protocol PairingStore {
-  func load() throws -> Pairing?
-  func save(_ credential: Pairing) throws
+  func load() throws -> Computers?
+  func save(_ computers: Computers) throws
   func clear() throws
 }
 
@@ -18,22 +44,22 @@ struct KeychainPairing: PairingStore {
     ]
   }
 
-  func load() throws -> Pairing? {
+  func load() throws -> Computers? {
     var request = query
     request[kSecReturnData as String] = true
     var result: CFTypeRef?
     let status = SecItemCopyMatching(request as CFDictionary, &result)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess, let data = result as? Data else {
-      throw LinkError("Unlock your phone to access the saved Mac pairing.")
+      throw LinkError("Unlock your phone to access the saved computers.")
     }
-    return try Pairing(String(decoding: data, as: UTF8.self))
+    return try Computers.decode(data)
   }
 
-  func save(_ credential: Pairing) throws {
-    let value = "store1 \(credential.host) \(credential.port) \(credential.pin) \(credential.token)"
+  func save(_ computers: Computers) throws {
+    let value = try JSONEncoder().encode(computers)
     let fields: [String: Any] = [
-      kSecValueData as String: Data(value.utf8),
+      kSecValueData as String: value,
       kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
     ]
     var status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
@@ -41,14 +67,14 @@ struct KeychainPairing: PairingStore {
       status = SecItemAdd(query.merging(fields) { _, new in new } as CFDictionary, nil)
     }
     guard status == errSecSuccess else {
-      throw LinkError("Couldn't save the Mac pairing in Keychain.")
+      throw LinkError("Couldn't save computers in Keychain.")
     }
   }
 
   func clear() throws {
     let status = SecItemDelete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw LinkError("Couldn't forget the Mac. Choose Stop iPhone Control on the Mac.")
+      throw LinkError("Couldn't forget the computer. Choose Stop and Forget iPhone on the desktop.")
     }
   }
 }
@@ -61,7 +87,10 @@ final class Session: ObservableObject {
   @Published var problem: String?
   @Published var draft: String?
   private let store: PairingStore
-  private var credential: Pairing?
+  @Published private(set) var computers = Computers()
+  private var loaded = false
+  var current: Pairing? { computers.current }
+  private var credential: Pairing? { current }
   private var link: PhoneLink?
   private var poll: Task<Void, Never>?
   private var active = false
@@ -78,8 +107,14 @@ final class Session: ObservableObject {
       stopTransport()
       return
     }
-    if credential == nil {
-      do { credential = try store.load() } catch { problem = error.localizedDescription }
+    if !loaded {
+      do {
+        computers = try store.load() ?? Computers()
+        loaded = true
+      } catch {
+        problem = error.localizedDescription
+        return
+      }
     }
     if credential != nil { supervise() }
   }
@@ -89,15 +124,19 @@ final class Session: ObservableObject {
   }
 
   func pair(_ pair: Pairing) async throws {
-    guard active, !connecting, credential == nil else { return }
+    guard active, loaded, !connecting, credential == nil else { return }
     connecting = true
     let connection = PhoneLink(pair)
     link = connection
     defer { if link === connection { connecting = false } }
     do {
       guard let key = try await connection.connect(pair), link === connection else { return }
-      credential = key
-      do { try store.save(key) } catch { problem = error.localizedDescription }
+      var updated = computers
+      updated.add(key)
+      do { try persist(updated) } catch {
+        _ = try? await connection.request(Command(op: "unpair"), as: Empty.self)
+        throw error
+      }
       supervise()
     } catch {
       guard link === connection else { return }
@@ -116,17 +155,56 @@ final class Session: ObservableObject {
     reconnecting = false
   }
 
-  func disconnect() {
-    let current = link
+  private func persist(_ updated: Computers) throws {
+    if updated.saved.isEmpty { try store.clear() } else { try store.save(updated) }
+    computers = updated
+  }
+
+  /// Switching or returning to the picker releases just the live connection.
+  /// The previous desktop retains its pairing, terminals and review state.
+  func select(_ id: String?) {
+    guard !connecting, id != computers.selected,
+      id == nil || computers.saved.contains(where: { $0.id == id })
+    else { return }
+    var updated = computers
+    updated.selected = id
+    do { try persist(updated) } catch {
+      problem = error.localizedDescription
+      return
+    }
+    stopTransport()
+    state = nil
+    if active && id != nil { supervise() }
+  }
+
+  func rename(_ id: String, to name: String) {
+    let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !label.isEmpty, let index = computers.saved.firstIndex(where: { $0.id == id }) else {
+      return
+    }
+    var updated = computers
+    updated.saved[index].name = String(label.prefix(64))
+    do { try persist(updated) } catch { problem = error.localizedDescription }
+  }
+
+  func forget(_ id: String) {
+    let wasSelected = id == computers.selected
+    var updated = computers
+    updated.saved.removeAll { $0.id == id }
+    if wasSelected { updated.selected = nil }
+    do { try persist(updated) } catch {
+      problem = error.localizedDescription
+      return
+    }
+    guard wasSelected else { return }
+    let currentLink = link
     link = nil
     stopTransport()
-    credential = nil
     state = nil
-    do { try store.clear() } catch { problem = error.localizedDescription }
-    guard let current else { return }
+    guard let currentLink else { return }
     Task {
-      defer { current.close() }
-      _ = try? await current.request(Command(op: "unpair"), as: Empty.self)
+      defer { currentLink.close() }
+      _ = try? await currentLink.request(Command(op: "unpair"), as: Empty.self)
     }
   }
 
@@ -175,10 +253,11 @@ final class Session: ObservableObject {
   }
 
   func read<T: Decodable>(_ command: Command, as: T.Type) async throws -> T {
-    guard !reconnecting, let link, let value = try await link.request(command, as: T.self),
+    guard !reconnecting, command.project == state?.active, let link,
+      let value = try await link.request(command, as: T.self),
       self.link === link
     else {
-      throw LinkError("Wait for the Mac to reconnect.")
+      throw LinkError("Wait for the computer to reconnect.")
     }
     return value
   }
@@ -186,7 +265,10 @@ final class Session: ObservableObject {
   // Never replay mutations or terminal input after a connection loss.
   @discardableResult
   func send(_ command: Command) async -> Bool {
-    guard !reconnecting, let link else { return false }
+    guard !reconnecting, let link, let project = command.project,
+      command.op == "select"
+        ? state?.projects.contains(where: { $0.id == project }) == true : state?.active == project
+    else { return false }
     do {
       _ = try await link.request(command, as: Empty.self)
       guard self.link === link else { return false }

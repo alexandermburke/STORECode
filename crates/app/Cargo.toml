@@ -28,7 +28,7 @@ embed-resource.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
@@ -38,3 +38,6 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "crypt
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 base64 = "0.22"
 async-channel = "2"
+gethostname = "1"
+qrcode = { version = "0.14", default-features = false }
+png = "0.18"

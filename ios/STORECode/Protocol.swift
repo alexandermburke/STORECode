@@ -5,25 +5,54 @@ struct LinkError: LocalizedError {
   init(_ description: String) { errorDescription = description }
 }
 
-struct Pairing {
+struct Pairing: Codable {
   let host: String
   let port: UInt16
   let pin: String
   let token: String
+  let platform: String
+  var name: String
 
-  init(resuming pair: Pairing, token: String) {
+  var id: String { pin }
+
+  private enum CodingKeys: String, CodingKey { case host, port, pin, token, platform, name }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    let endpoint = try fields.decode(String.self, forKey: .host)
+    let port = try fields.decode(UInt16.self, forKey: .port)
+    let pin = try fields.decode(String.self, forKey: .pin)
+    let token = try fields.decode(String.self, forKey: .token)
+    let raw = try Pairing("store1 \(endpoint) \(port) \(pin) \(token)")
+    self.init(
+      resuming: raw, token: token, computer: try fields.decode(String.self, forKey: .name),
+      platform: try fields.decode(String.self, forKey: .platform))
+  }
+
+  init(resuming pair: Pairing, token: String, computer: String? = nil, platform: String? = nil) {
     host = pair.host
     port = pair.port
     pin = pair.pin
     self.token = token
+    self.platform = platform == "Windows" ? "Windows" : "macOS"
+    let label = (computer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    name = label.isEmpty ? "\(self.platform) · \(pair.host)" : String(label.prefix(64))
   }
 
   init(_ code: String, loopback: Bool = false) throws {
-    let parts = code.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     let invalid = LinkError(
-      "Copy a new pairing code from the iPhone menu in STORE Code on your Mac.")
+      "Use the pairing QR code from STORE Code settings on your computer.")
+    guard code.utf8.count <= 256 else { throw invalid }
+    let parts = code.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    func valid(_ value: String) -> Bool {
+      value.utf8.count == 43
+        && value.utf8.allSatisfy {
+          (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
+            || $0 == 95
+        }
+    }
     guard parts.count == 5, parts[0] == "store1", let port = UInt16(parts[2]), port > 0,
-      parts[3].count == 43, parts[4].count == 43
+      valid(parts[3]), valid(parts[4])
     else { throw invalid }
     let octets = parts[1].split(separator: ".").compactMap { UInt8($0) }
     guard octets.count == 4, octets.map(String.init).joined(separator: ".") == parts[1],
@@ -34,6 +63,8 @@ struct Pairing {
     self.port = port
     pin = parts[3]
     token = parts[4]
+    platform = "macOS"  // A legacy saved code predates Windows support.
+    name = "Mac · \(host)"
   }
 }
 

@@ -14,7 +14,7 @@ mod macos;
 mod measure;
 mod motion;
 mod navigation;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 mod phone;
 mod pictures;
 mod project;
@@ -80,7 +80,7 @@ fn scan_due(since: Duration, failing: bool) -> bool {
 }
 
 struct Workspace {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     phone: Option<phone::Host>,
     /// Decoded images on screen, freed once they leave it.
     pictures: Vec<std::sync::Arc<Image>>,
@@ -124,7 +124,7 @@ impl Workspace {
         let context = last.settings.context;
         let context_slider = Self::context_slider(context, cx);
         let mut workspace = Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             phone: None,
             probe: None,
             measuring: false,

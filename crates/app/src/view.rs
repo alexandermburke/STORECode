@@ -1186,12 +1186,17 @@ impl Render for Workspace {
                         "Polling"
                     }),
             );
+        #[cfg(any(windows, target_os = "macos"))]
+        let phone_overlay = self.phone_overlay(cx);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let phone_overlay = None::<AnyElement>;
         let root = div();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let root = root
             .on_action(cx.listener(Self::pair_phone))
+            .on_action(cx.listener(Self::resume_phone))
             .on_action(cx.listener(Self::stop_phone));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let footer = footer.when_some(self.phone.as_ref(), |d, phone| {
             let status = if phone.paired.load(Ordering::Acquire) {
                 "iPhone paired"
@@ -1201,9 +1206,8 @@ impl Render for Workspace {
             d.child(
                 button("Stop iPhone", false)
                     .text_color(rgb(theme::WARNING))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.phone = None;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.stop_phone(&phone::StopPhone, window, cx);
                     })),
             )
             .child(status)
@@ -1301,6 +1305,7 @@ impl Render for Workspace {
                     }),
             )
             .child(footer)
+            .children(phone_overlay)
             .when(intro, |d| d.child(splash::overlay(cx)))
     }
 }

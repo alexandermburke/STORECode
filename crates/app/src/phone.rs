@@ -1,5 +1,6 @@
 //! One paired phone controls the existing window. Keep all file I/O and JSON
 //! encoding on the transport thread. Only the UI thread may mutate GPUI entities.
+mod qr;
 mod transport;
 use super::*;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -18,7 +19,19 @@ use store_code_git::{
 };
 pub use transport::Host;
 
-actions!(store_code, [PairPhone, StopPhone]);
+actions!(store_code, [PairPhone, ResumePhone, StopPhone]);
+
+pub(super) struct Invitation {
+    code: String,
+    image: Arc<Image>,
+}
+
+impl Invitation {
+    fn new(code: String) -> Result<Self> {
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, qr::png(&code)?));
+        Ok(Self { code, image })
+    }
+}
 
 type Work = Box<dyn FnOnce() -> Result<Value> + Send>;
 struct Call {
@@ -87,28 +100,98 @@ fn ready(value: Value) -> Work {
 }
 
 impl Workspace {
-    pub fn stop_phone(&mut self, _: &StopPhone, _: &mut Window, cx: &mut Context<Self>) {
-        self.phone = None;
+    pub fn stop_phone(&mut self, _: &StopPhone, window: &mut Window, cx: &mut Context<Self>) {
+        let result = if let Some(host) = self.phone.take() {
+            host.revoke()
+        } else {
+            store_code_git::pairing::PairingStore::open().and_then(|store| store.forget())
+        };
+        if let Err(error) = result {
+            let _answer = window.prompt(
+                PromptLevel::Warning,
+                "Couldn't remove the saved pairing",
+                Some(&error.to_string()),
+                &["OK"],
+                cx,
+            );
+        }
         cx.notify();
     }
 
     pub fn pair_phone(&mut self, _: &PairPhone, window: &mut Window, cx: &mut Context<Self>) {
-        let confirm = window.prompt(PromptLevel::Warning, "Allow iPhone control?",
-            Some("The paired phone can read and edit open projects and run commands as you. Pair only on a trusted network. Copy the single-use code to your iPhone within 3 minutes. This phone can reconnect until you stop control, quit STORE Code or pair a new phone."),
-            &["Cancel", "Enable and copy code"],cx);
+        self.start_phone(false, window, cx);
+    }
+
+    pub fn resume_phone(&mut self, _: &ResumePhone, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_phone(true, window, cx);
+    }
+
+    fn start_phone(&mut self, resume: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.phone.is_some() {
+            let _answer = window.prompt(
+                PromptLevel::Info,
+                "iPhone control is already enabled",
+                Some("Stop the current session before pairing a different phone."),
+                &["OK"],
+                cx,
+            );
+            return;
+        }
+        self.settings_open = false;
+        cx.notify();
+        let confirm=window.prompt(PromptLevel::Warning,
+            if resume {"Resume iPhone control?"}else{"Pair an iPhone?"},
+            Some("The paired phone can read and edit open projects and run commands as you. Only enable on a trusted private network. Pairing replaces the saved phone. After restarting this app, choose Resume to allow access again."),
+            &["Cancel",if resume {"Resume"} else {"Show QR code"}],cx);
         cx.spawn_in(window, async move |this, cx| {
             if confirm.await != Ok(1) {
                 return;
             }
             let (tx, rx) = async_channel::bounded(1);
-            let result = cx
-                .background_spawn(async move { transport::start(transport::local_address()?, tx) })
-                .await;
+            let result = if resume {
+                cx.background_spawn(async move { transport::resume(tx) })
+                    .await
+            } else {
+                match cx.background_spawn(async { transport::addresses() }).await {
+                    Err(error) => Err(error),
+                    Ok(choices) => {
+                        let index = if choices.len() == 1 {
+                            0
+                        } else {
+                            let mut answers = vec![PromptButton::cancel("Cancel")];
+                            answers.extend(
+                                choices
+                                    .iter()
+                                    .map(|(name, ip)| PromptButton::new(format!("{name} · {ip}"))),
+                            );
+                            let Ok(selected) = cx
+                                .prompt(
+                                    PromptLevel::Info,
+                                    "Choose the network shared with your iPhone",
+                                    Some("Use Wi-Fi or Ethernet on the same private network."),
+                                    &answers,
+                                )
+                                .await
+                            else {
+                                return;
+                            };
+                            let Some(i) = selected.checked_sub(1) else {
+                                return;
+                            };
+                            i
+                        };
+                        let Some(&(_, ip)) = choices.get(index) else {
+                            return;
+                        };
+                        cx.background_spawn(async move { transport::pair(ip, tx) })
+                            .await
+                    }
+                }
+            };
             let Ok(Some(session)) = this.update_in(cx, |this, window, cx| match result {
-                Ok((host, code)) => {
+                Ok(host) => {
                     let session = host.paired.clone();
                     this.phone = Some(host);
-                    cx.write_to_clipboard(ClipboardItem::new_string(code));
                     cx.notify();
                     Some(session)
                 }
@@ -137,6 +220,9 @@ impl Workspace {
                     }
                     if first {
                         first = false;
+                        if let Some(host) = this.phone.as_mut() {
+                            host.invitation = None;
+                        }
                         cx.notify();
                     }
                     let result = this.phone_call(call.request, window, cx);
@@ -159,6 +245,122 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub fn phone_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::view::button;
+        let header = div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("iPhone control");
+        let actions = div().flex().flex_wrap().items_center().gap_1().text_xs();
+        let controls = if self.phone.is_some() {
+            actions.child(
+                button("Stop and forget iPhone", false)
+                    .text_color(rgb(theme::WARNING))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.stop_phone(&StopPhone, window, cx)),
+                    ),
+            )
+        } else {
+            actions
+                .child(button("Pair iPhone", true).on_click(
+                    cx.listener(|this, _, window, cx| this.pair_phone(&PairPhone, window, cx)),
+                ))
+                .child(button("Resume", false).on_click(
+                    cx.listener(|this, _, window, cx| this.resume_phone(&ResumePhone, window, cx)),
+                ))
+                .child(button("Forget", false).on_click(
+                    cx.listener(|this, _, window, cx| this.stop_phone(&StopPhone, window, cx)),
+                ))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_t_1()
+            .border_color(rgb(theme::BORDER))
+            .pt_2()
+            .child(header)
+            .child(controls)
+            .into_any_element()
+    }
+
+    pub fn phone_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::view::button;
+        let host = self.phone.as_ref()?;
+        if host.paired.load(Ordering::Acquire) {
+            return None;
+        }
+        let offer = host.invitation.as_ref()?;
+        let card = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .p_5()
+            .w(px(328.))
+            .rounded_xl()
+            .bg(rgb(theme::SURFACE))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .shadow_lg()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Pair iPhone"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("In STORE Code on your iPhone, tap Scan QR code."),
+            )
+            .child(img(offer.image.clone()).size(px(252.)).flex_none())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(format!(
+                        "{}  ·  Single use  ·  Valid for 3 minutes",
+                        host.ip
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        button("Copy code", true).on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(offer) =
+                                this.phone.as_ref().and_then(|h| h.invitation.as_ref())
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    offer.code.clone(),
+                                ));
+                            }
+                        })),
+                    )
+                    .child(
+                        button("Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.phone = None;
+                            cx.notify();
+                        })),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000099))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn phone_call(
@@ -211,7 +413,7 @@ impl Workspace {
         let check = |expected| -> Result<()> {
             ensure!(
                 current.error.is_none() && !current.loading() && revision == expected,
-                "The review changed on the Mac. Refresh before continuing."
+                "The review changed on the computer. Refresh before continuing."
             );
             Ok(())
         };
@@ -243,7 +445,7 @@ impl Workspace {
                 ensure!(
                     current.error.is_none()
                         && !current.buffers.get(&path).is_some_and(|b| b.keep()),
-                    "Resolve unsaved edits on the Mac first"
+                    "Resolve unsaved edits on the computer first"
                 );
                 let root = changes.root.clone();
                 let pending = current.pending.clone();
@@ -326,7 +528,10 @@ fn review(changes: &Changeset) -> Value {
 
 fn diff(changes: &Changeset, path: &str, since: bool, revision: u64) -> Result<Value> {
     let diff = changes.diff(path, since);
-    ensure!(diff.lines.len() <= 50000, "Open this large diff on the Mac");
+    ensure!(
+        diff.lines.len() <= 50000,
+        "Open this large diff on the computer"
+    );
     let lines: Vec<_> = diff
         .lines
         .iter()
@@ -348,7 +553,10 @@ fn diff(changes: &Changeset, path: &str, since: bool, revision: u64) -> Result<V
 
 fn checkout(root: &std::path::Path) -> Result<Repo> {
     let repo = Repo::discover(root)?;
-    ensure!(repo.root() == root, "Checkout changed");
+    ensure!(
+        repo.root().canonicalize()? == root.canonicalize()?,
+        "Checkout changed"
+    );
     Ok(repo)
 }
 
@@ -372,7 +580,7 @@ fn source(root: &std::path::Path, base: &str, path: &str) -> Result<Value> {
 fn save(root: &std::path::Path, path: &str, expected: &str, text: &str) -> Result<Value> {
     let repo = checkout(root)?;
     let file = SourceText::parse(repo.read_source(path)?);
-    ensure!(file.editable(), "Mixed line endings. Edit on the Mac.");
+    ensure!(file.editable(), "Mixed line endings. Edit on the computer.");
     let encoded = file.encode(text);
     if digest(&file.raw) != expected
         || repo.write_source(path, Some(&file.raw), &encoded)? != SaveOutcome::Saved
@@ -384,16 +592,19 @@ fn save(root: &std::path::Path, path: &str, expected: &str, text: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::{digest, ready, review, save, source, transport, Action, Changeset};
-    use anyhow::{bail, ensure, Context, Result};
+    use super::{digest, save, source};
+    #[cfg(target_os = "macos")]
+    use super::{ready, review, transport, Action, Changeset};
+    #[cfg(target_os = "macos")]
+    use anyhow::{bail, Context};
+    use anyhow::{ensure, Result};
+    #[cfg(target_os = "macos")]
     use serde_json::json;
-    use std::{
-        io::Write,
-        net::Ipv4Addr,
-        process::{Command, Stdio},
-        time::Duration,
-    };
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    use std::{io::Write, process::Stdio, time::Duration};
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn swift_client_pairs_with_rust_on_loopback() -> Result<()> {
         let ios = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ios");
@@ -417,13 +628,23 @@ mod tests {
             "Swift compile failed"
         );
         let (tx, rx) = async_channel::bounded(1);
-        let (_host, code) = transport::start(Ipv4Addr::LOCALHOST, tx)?;
+        let host = transport::loopback(tx)?;
+        let (tx2, rx2) = async_channel::bounded(1);
+        let second = transport::loopback(tx2)?;
         let mut client = Command::new(exe).stdin(Stdio::piped()).spawn()?;
-        writeln!(client.stdin.take().unwrap(), "{code}")?;
-        let receive = || -> Result<super::Call> {
+        {
+            use base64::Engine;
+            let mut input = client.stdin.take().unwrap();
+            for desktop in [&host, &second] {
+                let offer = desktop.invitation.as_ref().unwrap();
+                let png = super::qr::png(&offer.code)?;
+                writeln!(input, "{}", super::STANDARD.encode(png))?;
+            }
+        }
+        let receive = |channel: &async_channel::Receiver<super::Call>| -> Result<super::Call> {
             let start = std::time::Instant::now();
             loop {
-                if let Ok(call) = rx.try_recv() {
+                if let Ok(call) = channel.try_recv() {
                     return Ok(call);
                 }
                 if start.elapsed() > Duration::from_secs(45) {
@@ -432,22 +653,25 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let respond = |revision: u64| -> Result<()> {
-            let call = receive()?;
+        let respond = |channel: &async_channel::Receiver<super::Call>,
+                       project: u64,
+                       revision: u64|
+         -> Result<()> {
+            let call = receive(channel)?;
             ensure!(
                 matches!(call.request.action, Action::Snapshot { .. }),
                 "Unexpected command after reconnect"
             );
             let data = json!({
-                "projects":[{"id":1,"name":"Test","branch":"main","pending":0}],
-                "revision":revision,"active":1,"base":"test","loading":false,
+                "projects":[{"id":project,"name":"Test","branch":"main","pending":0}],
+                "revision":revision,"active":project,"base":"test","loading":false,
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default())
             });
             call.reply.send(Ok(ready(data))).ok().context("Client quit")
         };
-        respond(1)?;
-        let next = receive()?;
+        respond(&rx, 1, 1)?;
+        let next = receive(&rx)?;
         assert_eq!(next.request.project, Some(1));
         assert!(matches!(next.request.action, Action::Diff{path,since:true} if path=="test.rs"));
         next.reply
@@ -457,19 +681,22 @@ mod tests {
             .ok()
             .context("Client quit")?;
         for revision in 2..=4 {
-            respond(revision)?;
+            respond(&rx, 1, revision)?;
         }
         // Simulate losing Wi-Fi during a foreground poll without revoking access.
-        let lost = receive()?;
+        let lost = receive(&rx)?;
         ensure!(
             matches!(lost.request.action, Action::Snapshot { .. }),
             "Unexpected write"
         );
         drop(lost);
-        respond(5)?;
+        respond(&rx, 1, 5)?;
+        respond(&rx2, 2, 6)?;
+        respond(&rx, 1, 7)?;
+        respond(&rx2, 2, 8)?;
         ensure!(client.wait()?.success(), "Swift client failed");
         for _ in 0..30 {
-            if rx.is_closed() {
+            if rx.is_closed() && rx2.is_closed() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(50));

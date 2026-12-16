@@ -1,10 +1,11 @@
+import CoreImage
 import Foundation
 
 /// In-memory replacement for the device-only Keychain in the macOS CLI test.
 private final class MemoryStore: PairingStore {
-  var item: Pairing?
-  func load() -> Pairing? { item }
-  func save(_ credential: Pairing) { item = credential }
+  var item: Computers?
+  func load() -> Computers? { item }
+  func save(_ credential: Computers) { item = credential }
   func clear() { item = nil }
 }
 
@@ -28,7 +29,32 @@ enum LinkSmoke {
   }
 
   @MainActor static func main() async throws {
-    guard let code = readLine() else { throw LinkError("Missing test code") }
+    // Decode the PNG using Apple's scanner, independent of the Rust QR encoder.
+    func decodeQR() throws -> String {
+      guard let input = readLine(), let bytes = Data(base64Encoded: input),
+        let image = CIImage(data: bytes),
+        let detector = CIDetector(
+          ofType: CIDetectorTypeQRCode, context: nil,
+          options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]),
+        let feature = detector.features(in: image).first as? CIQRCodeFeature,
+        let value = feature.messageString
+      else { throw LinkError("Unreadable QR") }
+      return value
+    }
+    let code = try decodeQR()
+    let second = try Pairing(decodeQR(), loopback: true)
+    let privateCode = code.replacingOccurrences(of: "127.0.0.1", with: "192.168.1.21")
+    let migrated = try Computers.decode(Data(privateCode.utf8))
+    precondition(migrated.current?.platform == "macOS")
+    let manual = try Pairing(privateCode)
+    let other = try Pairing(privateCode.replacingOccurrences(of: manual.pin, with: second.pin))
+    var vault = migrated
+    vault.add(
+      Pairing(resuming: other, token: second.token, computer: "Test PC", platform: "Windows"))
+    let restoredVault = try Computers.decode(JSONEncoder().encode(vault))
+    precondition(restoredVault.saved.count == 2 && restoredVault.current?.platform == "Windows")
+    precondition((try? Pairing(code.replacingOccurrences(of: "127.0.0.1", with: "8.8.8.8"))) == nil)
+    precondition((try? Pairing("https://example.com/")) == nil)
     let pair = try Pairing(code, loopback: true)
     precondition((try? Pairing(code)) == nil)
     for part in [3, 4] {
@@ -42,7 +68,7 @@ enum LinkSmoke {
     try await phone.pair(pair)
     try await waitFor { phone.state?.revision == 1 }
     precondition(phone.state?.current?.name == "Test" && phone.state?.review?.files.count == 0)
-    guard let credential = store.item, credential.token != pair.token else {
+    guard let credential = store.item?.current, credential.token != pair.token else {
       fatalError("No separate resume key")
     }
     let diff = try await phone.read(
@@ -65,7 +91,23 @@ enum LinkSmoke {
     try await waitFor { restored.state?.revision == 4 && !restored.reconnecting }
     // The host breaks this socket. A fresh snapshot must arrive automatically.
     try await waitFor { restored.state?.revision == 5 && !restored.reconnecting }
-    restored.disconnect()
+    restored.select(nil)
+    precondition(restored.state == nil && store.item?.saved.count == 1)
+    try await restored.pair(second)
+    try await waitFor { restored.state?.revision == 6 }
+    precondition(store.item?.saved.count == 2)
+    let staleWrite = await restored.send(
+      Command(op: "terminal", project: 1, name: "shell-1", key: "enter"))
+    precondition(!staleWrite)
+    restored.rename(pair.id, to: "Work laptop")
+    restored.select(pair.id)
+    try await waitFor { restored.state?.revision == 7 }
+    precondition(restored.current?.name == "Work laptop")
+    restored.forget(pair.id)
+    precondition(store.item?.saved.count == 1 && restored.state == nil)
+    restored.select(second.id)
+    try await waitFor { restored.state?.revision == 8 }
+    restored.forget(second.id)
     precondition(store.item == nil && restored.state == nil)
     try await Task.sleep(for: .milliseconds(300))
   }

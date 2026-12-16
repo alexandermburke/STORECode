@@ -36,7 +36,8 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("iPhone").items([
             MenuItem::action("Pair iPhone…", phone::PairPhone),
-            MenuItem::action("Stop iPhone Control", phone::StopPhone),
+            MenuItem::action("Resume iPhone Control", phone::ResumePhone),
+            MenuItem::action("Stop and Forget iPhone", phone::StopPhone),
         ]),
         Menu::new("File").items([
             MenuItem::action("Add Project…", AddProject),

@@ -147,7 +147,7 @@ struct DiffView: View {
     .navigationTitle((path as NSString).lastPathComponent)
     .toolbar {
       NavigationLink {
-        SourceView(location: .mac(project, path))
+        SourceView(location: .computer(project, path))
       } label: {
         Image(systemName: "doc.text")
       }

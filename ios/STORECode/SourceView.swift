@@ -1,11 +1,11 @@
 import SwiftUI
 
 enum Location {
-  case mac(UInt64, String)
+  case computer(UInt64, String)
   case device(URL)
   var name: String {
     switch self {
-    case .mac(_, let path): return (path as NSString).lastPathComponent
+    case .computer(_, let path): return (path as NSString).lastPathComponent
     case .device(let url): return url.lastPathComponent
     }
   }
@@ -62,7 +62,7 @@ struct SourceView: View {
     defer { busy = false }
     do {
       switch location {
-      case .mac(let id, let path):
+      case .computer(let id, let path):
         let file = try await session.read(
           Command(op: "source", project: id, path: path), as: Source.self)
         editable = file.editable
@@ -93,7 +93,7 @@ struct SourceView: View {
     let draft = text
     do {
       switch location {
-      case .mac(let id, let path):
+      case .computer(let id, let path):
         let saved = try await session.read(
           Command(op: "save", project: id, path: path, expected: version, text: draft),
           as: Saved.self)
@@ -120,7 +120,7 @@ struct SourceView: View {
                 if images.count > 1 { Text(index == 0 ? "Base" : "Working copy").font(.caption) }
                 Image(uiImage: image).resizable().scaledToFit().padding()
               } else {
-                Text("Open this image on the Mac.")
+                Text("Open this image on the computer.")
               }
             }
           }

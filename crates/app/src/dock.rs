@@ -671,7 +671,7 @@ impl Workspace {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl Dock {
     pub(super) fn phone_snapshot(&self, cx: &App) -> serde_json::Value {
         use serde_json::json;
@@ -713,7 +713,7 @@ impl Dock {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 impl Workspace {
     pub(super) fn phone_launch(
         &mut self,

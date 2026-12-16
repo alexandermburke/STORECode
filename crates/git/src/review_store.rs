@@ -192,7 +192,7 @@ impl ReviewStore {
 }
 
 #[cfg(windows)]
-fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -242,7 +242,7 @@ fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-use macos::protect;
+pub(crate) use macos::protect;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn protect(_bytes: &[u8], _encrypt: bool) -> Result<Vec<u8>> {
