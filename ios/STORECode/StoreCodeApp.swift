@@ -296,28 +296,6 @@ struct WorkspaceView: View {
   }
 }
 
-struct FilesView: View {
-  let snapshot: Snapshot
-  @State private var query = ""
-  var paths: [String] {
-    guard let review = snapshot.review else { return [] }
-    return (review.unchanged + review.files.map(\.path)).filter {
-      query.isEmpty || $0.localizedCaseInsensitiveContains(query)
-    }.sorted()
-  }
-  var body: some View {
-    List(paths, id: \.self) { path in
-      NavigationLink {
-        SourceView(location: .computer(snapshot.active, path))
-      } label: {
-        FileLabel(path: path)
-      }
-    }
-    .searchable(text: $query, prompt: "Find a file")
-    .navigationTitle(snapshot.current?.name ?? "Files")
-  }
-}
-
 struct FileLabel: View {
   let path: String
   var body: some View {
