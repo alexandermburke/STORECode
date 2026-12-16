@@ -2,6 +2,7 @@
 //! detail in the main area. Status comes from tab state and relay messages only.
 use super::*;
 use store_code_agents::orchestrate::{self as plan, Agent, Group, Row, REVIEWER};
+use store_code_agents::outlook::{self, Phase};
 use store_code_agents::relay::{CheckOutcome, StepState};
 
 const MUTED: u32 = theme::TEXT_MUTED;
@@ -255,8 +256,6 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .border_t_1()
-            .border_color(rgb(theme::BORDER))
             .pb_2();
         list = list.child(
             crate::motion::hover("team-overview")
@@ -403,17 +402,12 @@ impl Workspace {
     /// One list of agents, most urgent first, then only what looks wrong.
     fn team_overview(&self, rows: &[Row], cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
-        let goal = d.team.running.as_ref().map(|_| self.goal().to_owned());
         let mut view = div().flex().flex_col().gap_6().child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(title("Team overview"))
-                .when(!rows.is_empty(), |d| d.child(muted(plan::summary(rows))))
-                .when_some(goal, |d, goal| {
-                    d.child(div().pt_2().line_clamp(4).child(goal))
-                }),
+                .child(title("Team overview")),
         );
         if rows.is_empty() {
             return view.child(
@@ -426,6 +420,7 @@ impl Workspace {
                     )),
             );
         }
+        view = view.children(self.outlook_card(rows));
         let mut agents = card();
         for (i, row) in rows.iter().enumerate() {
             agents = agents.child(self.agent_line(row, i > 0, cx));
@@ -476,6 +471,114 @@ impl Workspace {
             view = view.child(section("Latest messages", None, feed));
         }
         view
+    }
+
+    /// What the agents are working toward: the running team's goal, else the
+    /// first assignment an agent received, else the goal in Review notes.
+    fn working_toward(&self, rows: &[Row]) -> Option<String> {
+        let d = &self.current().dock;
+        let goal = self.goal();
+        if d.team.running.is_none() {
+            let assigned = rows
+                .iter()
+                .filter(|r| r.running)
+                .find_map(|r| plan::assignment(&r.name, None, &d.snapshot.messages));
+            if let Some(m) = assigned {
+                return Some(m.body.clone());
+            }
+        }
+        (!goal.is_empty()).then(|| goal.to_owned())
+    }
+
+    /// The running summary: who is working, the time left, the shared goal
+    /// and what each agent is on.
+    fn outlook_card(&self, rows: &[Row]) -> Option<Div> {
+        let d = &self.current().dock;
+        let look = outlook::outlook(rows, &d.paces, std::time::Instant::now())?;
+        let color = match look.phase {
+            Phase::Waiting => theme::WARNING,
+            Phase::Working => theme::SUCCESS,
+            Phase::Finished => theme::ACCENT,
+            Phase::Stopped => theme::TEXT_FAINT,
+        };
+        let updated = rows
+            .iter()
+            .filter_map(|r| d.last_active.get(&r.name))
+            .max()
+            .map(|at| format!("Last update {}", plan::ago(at.elapsed())));
+        let fact = |label: &'static str, body: Div| {
+            div()
+                .flex()
+                .gap_3()
+                .child(muted(label).flex_none().w(px(112.)).pt(px(2.)))
+                .child(body.flex_1().min_w_0())
+        };
+        let mut view = card().p_4().gap_3().bg(rgb(theme::SURFACE)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(8.))
+                                .rounded(px(4.))
+                                .bg(rgb(color)),
+                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(look.headline)),
+                )
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(look.eta)),
+        );
+        if let Some((done, total)) = look.steps {
+            view = view.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(rgb(theme::SELECTION))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(px(2.))
+                                    .bg(rgb(color))
+                                    .w(relative(done as f32 / total as f32)),
+                            ),
+                    )
+                    .child(muted(format!("{done} of {total} steps")).flex_none()),
+            );
+        }
+        if let Some(goal) = self.working_toward(rows) {
+            view = view.child(fact("Working toward", div().line_clamp(3).child(goal)));
+        }
+        if !look.now.is_empty() {
+            let mut list = div().flex().flex_col().gap_1();
+            for (name, text) in look.now {
+                list = list.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(div().flex_none().text_color(rgb(MUTED)).child(name))
+                        .child(div().flex_1().min_w_0().truncate().child(text)),
+                );
+            }
+            if look.more > 0 {
+                list = list.child(muted(format!("and {} more", look.more)));
+            }
+            view = view.child(fact("Right now", list));
+        }
+        Some(view.children(updated.map(muted)))
     }
 
     /// One agent in the overview: who it is, what matters now, how far along.

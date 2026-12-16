@@ -393,7 +393,12 @@ impl Workspace {
 
     fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
-        let mut projects = div().id("projects").max_h(px(190.)).overflow_y_scroll();
+        // A long list below must not squeeze the projects, or the divider moves.
+        let mut projects = div()
+            .id("projects")
+            .flex_none()
+            .max_h(px(190.))
+            .overflow_y_scroll();
         let open = self.projects.iter().filter(|p| !p.closed).count();
         for (i, p) in self.projects.iter().enumerate() {
             if p.closed {
@@ -551,9 +556,6 @@ impl Workspace {
             .mx_2()
             .mt_2()
             .mb_1()
-            .pt_2()
-            .border_t_1()
-            .border_color(rgb(theme::BORDER))
             .child(views)
             .child(div().flex_1())
             .child(
@@ -606,6 +608,15 @@ impl Workspace {
                 )
             })
             .child(projects)
+            // One divider for every mode, so switching never moves it.
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(1.))
+                    .mx_2()
+                    .mt_2()
+                    .bg(rgb(theme::BORDER)),
+            )
             .when(current.dock.orchestrate, |d| {
                 d.child(self.orchestrate_sidebar(cx))
             })

@@ -93,24 +93,6 @@ impl Row {
     }
 }
 
-/// "3 agents · 1 needs you · 2 working", leaving out empty groups.
-pub fn summary(rows: &[Row]) -> String {
-    let mut parts = vec![match rows.len() {
-        1 => "1 agent".to_owned(),
-        n => format!("{n} agents"),
-    }];
-    for group in Group::ALL {
-        let count = rows.iter().filter(|r| r.group == group).count();
-        if count > 0 {
-            parts.push(match (group, count) {
-                (Group::NeedsYou, 2..) => format!("{count} need you"),
-                _ => format!("{count} {}", group.label().to_lowercase()),
-            });
-        }
-    }
-    parts.join(" · ")
-}
-
 /// Rule-based reasons to look closer at a report. `changed` says whether Git
 /// shows the repository-relative path as changed in the working tree.
 pub fn concerns(status: &Status, running: bool, changed: impl Fn(&str) -> bool) -> Vec<String> {
@@ -394,10 +376,6 @@ mod tests {
         // An unread message to the reviewer outranks newer traffic.
         assert_eq!(rows[0].headline(), "Can I change the public API?");
         assert_eq!(rows[1].headline(), "To all: Status check");
-        assert_eq!(
-            summary(&rows),
-            "3 agents · 1 needs you · 1 working · 1 exited"
-        );
 
         seen.insert(
             "claude-3".into(),
