@@ -13,7 +13,7 @@ Built in Rust by STORE Management LLC. No telemetry.
 ![macOS](https://img.shields.io/badge/platform-macOS-333333?style=flat-square&logo=apple)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-58c98b?style=flat-square)
 
-[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Build for macOS**](#macos)
+[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Download macOS preview**](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
 
 [Features](#features) · [Performance](#performance) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
 
@@ -117,6 +117,13 @@ Press `Ctrl+O` to open a project.
 
 ### macOS
 
+Download the [macOS preview](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
+and extract the ZIP. The arm64 build runs on Apple Silicon. Each ZIP has a
+SHA-256 checksum on the release page. The app uses an ad hoc signature and
+has no Apple notarization, so macOS may block it. You can also build locally.
+
+#### Build from source on macOS
+
 Install the Xcode Command Line Tools with `xcode-select --install` and install
 [stable Rust with rustup](https://rustup.rs/). From the repository root, run
 
@@ -127,8 +134,7 @@ open "target/macos/STORE Code.app"
 
 Choose one or more Git projects on first launch. STORE Code reopens them next
 time. The script builds for the current Mac and writes an app, a ZIP and its
-SHA-256 checksum in `target/macos/`. The app uses a local ad hoc signature.
-This local build has no Developer ID signature or Apple notarization.
+SHA-256 checksum in `target/macos/`.
 
 For development, run `cargo run` or `cargo run -- --base HEAD~1 ~/work/api`.
 The Mac build uses the same Rust workspace and GPUI views with Metal, native
