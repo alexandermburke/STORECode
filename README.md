@@ -10,9 +10,10 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Built in Rust](https://img.shields.io/badge/built%20in-Rust-dea584?style=flat-square&logo=rust&logoColor=white)
 ![Windows 11](https://img.shields.io/badge/platform-Windows%2011-3b8eea?style=flat-square)
+![macOS preview](https://img.shields.io/badge/platform-macOS%20preview-333333?style=flat-square&logo=apple)
 ![No telemetry](https://img.shields.io/badge/telemetry-none-58c98b?style=flat-square)
 
-[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip)
+[**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Download macOS preview**](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
 
 [Features](#features) · [Performance](#performance) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
 
@@ -20,10 +21,10 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 ![Starting a team of four agents, then watching their progress in Orchestrate until one has a question](.github/images/orchestrate.gif)
 
-STORE Code is a Windows code editor built around code review. Claude Code and
-Codex run in its terminals, their edits show up as diffs while they work, and it
-remembers which files you have already read. When an agent touches one of those
-files again, it goes back in the queue.
+STORE Code is a code editor built around code review, for Windows with a macOS
+preview. Claude Code and Codex run in its terminals, their edits show up as diffs
+while they work, and it remembers which files you have already read. When an
+agent touches one of those files again, it goes back in the queue.
 
 It works as an alternative to VS Code, Zed or T3 Code if most of your day is
 reading agent changes. It also runs fine next to any of them.
@@ -65,7 +66,7 @@ queue, and **All changes** still shows their diffs.
 
 ### Also included
 
-- PowerShell, Codex and Claude terminals, with separate tabs per project.
+- Shell, Codex and Claude terminals, with separate tabs per project.
 - Live updates for staged, unstaged and untracked files.
 - Syntax colors for Rust, TypeScript, JavaScript, Python, Java, Kotlin, Go, C, C++, C#, SQL, HTML, CSS and more.
 - Comments on changed lines that you send to an agent in one go.
@@ -96,13 +97,12 @@ RTX 5080, 2 TB Micron 3500 NVMe SSD, 3440 x 1440 at 143 Hz, Windows 11 Home.
 These runs are from one PC on December 15, 2026, so expect your numbers to
 differ. Idle CPU covers two minutes, starting 30 seconds after launch. VS Code
 had a new profile with extensions off. Neither app had a terminal or agent
-running. VS Code also includes many features STORE Code does not. To repeat the
-test, build the release app and run
+running. To repeat the test, build the release app and run
 [Compare-Editors.ps1](scripts/Compare-Editors.ps1).
 
 ## Get started
 
-### Download
+### Windows
 
 1. Download [STORE-Code-windows-x64.zip](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip).
 2. Unzip it and run `store-code.exe`.
@@ -114,7 +114,17 @@ SHA-256 file on the [release page](https://github.com/alexandermburke/STORECode/
 
 Press `Ctrl+O` to open a project.
 
-### Build from source
+### macOS preview
+
+1. Download STORE-Code-macos-arm64.zip from the [macOS preview page](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest).
+2. Unzip it and open STORE Code.
+
+The preview runs on Macs with Apple Silicon. It is not notarized by Apple yet, so
+macOS may block the first launch. The download has a SHA-256 file on the same
+page. Press `⌘O` to open a project. The Mac source and build steps are on the
+[macos branch](https://github.com/alexandermburke/STORECode/tree/macos#build-from-source-on-macos).
+
+### Build from source on Windows
 
 You need Windows 11, Git and:
 
@@ -142,17 +152,17 @@ Each project is compared with the commit it had when you opened it. Use
 
 ## Shortcuts
 
-| Keys | Action |
-|---|---|
-| `F7` / `Shift+F7` | Next or previous change |
-| `Ctrl+S` | Save the open file |
-| `Ctrl+O` | Add a project |
-| `Ctrl+B` | Show or hide the sidebar |
-| `Ctrl+J` | Show or hide the terminal panel |
+| Windows | macOS | Action |
+|---|---|---|
+| `F7` / `Shift+F7` | `F7` / `Shift+F7` | Next or previous change |
+| `Ctrl+S` | `⌘S` | Save the open file |
+| `Ctrl+O` | `⌘O` | Add a project |
+| `Ctrl+B` | `⌘B` | Show or hide the sidebar |
+| `Ctrl+J` | `⌘J` | Show or hide the terminal panel |
 
 ## How it compares
 
-All three of these do more than STORE Code does, and on more platforms.
+Each tool has its own focus, and STORE Code runs alongside any of them.
 
 | Tool | What it is | Choose it when you want |
 |---|---|---|
@@ -161,15 +171,14 @@ All three of these do more than STORE Code does, and on more platforms.
 | [Zed](https://github.com/zed-industries/zed) | "A high-performance, multiplayer code editor" | Fast everyday editing and live collaboration |
 | [T3 Code](https://github.com/pingdotgg/t3code) | "The open-source control plane for coding agents" | To run many kinds of agents from a computer or phone |
 
-STORE Code has no extensions, debugger or language server. The quotes are from
-each project's own page, as of December 2026.
+The quotes are from each project's own page, as of December 2026.
 
 ## FAQ
 
 ### Can it replace VS Code?
 
-For reading agent changes and making small edits, yes. If you rely on extensions
-or a debugger, keep VS Code open too.
+For reading agent changes and making edits, yes. You can also run both side by
+side and keep your VS Code extensions and debugger.
 
 ### Do I need an API key?
 
@@ -178,13 +187,14 @@ already have, with whatever sign-in they use.
 
 ### Does it run on macOS or Linux?
 
-Not yet. Only Windows 11 is supported.
+There is a [macOS preview](#macos-preview) for Apple Silicon. Linux is not
+supported yet.
 
 ## Privacy
 
 - STORE Code sends no telemetry, analytics or crash reports. It needs no account.
 - Agents talk to each other through a relay on your own computer.
-- Reviewed versions stay on your computer, encrypted for your Windows user.
+- Reviewed versions stay on your computer, encrypted for your user account.
 - Codex and Claude are separate programs. When you start one, it contacts its
   own provider under that provider's terms.
 
