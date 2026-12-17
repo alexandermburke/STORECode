@@ -40,7 +40,7 @@ a file reviewed shrinks that list. Routine edits can leave Focus empty.
 **Continuous** shows the full diff. On iPhone, use **Pending** for the rest
 of the queue and **All changes** to revisit reviewed files.
 
-![Stepping through the highest priority changes, marking files reviewed and switching to Continuous](.github/images/focus.gif)
+![Reviewing a checkout transaction in Focus, marking the file reviewed and scrolling through the remaining changes in Continuous](.github/images/focus.gif)
 
 ### Running several agents
 
@@ -57,7 +57,7 @@ You can fix things yourself without switching apps. Files save automatically. If
 an agent changes a file while you are typing in it, you choose which version to
 keep.
 
-![Adding a line in the editor, then leaving a comment on the diff](.github/images/editor.gif)
+![Capping a discount at 25% in the editor and requesting a regression test in a line comment](.github/images/editor.gif)
 
 ### Markdown
 
@@ -65,7 +65,7 @@ keep.
 instead of source. Click **Edit** to change them. They stay out of the review
 queue, and **All changes** still shows their diffs.
 
-![Reading AGENTS.md and a plan as formatted pages](.github/images/markdown.gif)
+![Opening AGENTS.md from the folder tree and switching a pricing plan between its formatted page and Markdown source](.github/images/markdown.gif)
 
 ### Also included
 
@@ -75,7 +75,7 @@ queue, and **All changes** still shows their diffs.
 - Comments on changed lines that you send to an agent in one go.
 - Several projects open at once.
 
-The recordings use a demo project with scripted agents.
+These GIFs were recorded on macOS using a demo project and scripted agents.
 
 ## Performance
 
