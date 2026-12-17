@@ -10,7 +10,6 @@ mod input;
 mod interactive;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(windows)]
 pub mod program;
 mod screen;
 
@@ -162,10 +161,7 @@ impl TerminalSession {
         cmd.env("COLORTERM", "truecolor");
         #[cfg(target_os = "macos")]
         {
-            let path = macos::child_path(
-                cmd.get_env("PATH").unwrap_or_default(),
-                std::env::home_dir().as_deref(),
-            )?;
+            let path = program::search_path(cmd.get_env("PATH").unwrap_or_default());
             cmd.env("PATH", path);
             if cmd.get_env("LANG").is_none() && cmd.get_env("LC_ALL").is_none() {
                 cmd.env("LANG", "en_US.UTF-8");

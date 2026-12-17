@@ -111,6 +111,8 @@ struct Workspace {
     stage: sketch::Stage,
     window_active: bool,
     usage: usage_bar::Usage,
+    /// Last time a paired iPhone asked for updates.
+    phone_seen: Option<std::time::Instant>,
     /// Open folders by project, including projects that are not open now.
     folders: BTreeMap<String, Vec<String>>,
 }
@@ -157,6 +159,7 @@ impl Workspace {
             stage: Default::default(),
             window_active: true,
             usage: Default::default(),
+            phone_seen: None,
             folders: last.folders,
         };
         cx.spawn(async move |this, cx| {

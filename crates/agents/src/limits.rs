@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -130,11 +131,13 @@ pub fn load(path: &Path) -> Option<Limits> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Ask the installed Codex CLI. Blocks for up to 20 seconds.
-pub fn codex(program: &Path) -> Result<Limits> {
+/// Ask the installed Codex CLI. Blocks for up to 20 seconds. `path` lets an
+/// npm install find Node.
+pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
     let mut command = Command::new(program);
     command
         .arg("app-server")
+        .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -252,7 +255,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_codex_reports_limits() -> Result<()> {
-        let limits = codex(Path::new("codex"))?;
+        let limits = codex(Path::new("codex"), &std::env::var_os("PATH").unwrap())?;
         println!("{limits:?}");
         assert!(limits.five_hour.is_some() || limits.weekly.is_some());
         Ok(())

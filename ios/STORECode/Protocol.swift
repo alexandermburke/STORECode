@@ -101,8 +101,22 @@ struct Snapshot: Decodable {
   let loading: Bool
   let warning: String?
   let dock: Dock
+  let usage: [ProviderUsage]?
   var review: Review?
   var current: Project? { projects.first { $0.id == active } }
+}
+/// Account limits for one provider. Older desktops do not send them.
+struct ProviderUsage: Decodable, Identifiable {
+  struct Window: Decodable, Identifiable {
+    let label: String
+    let used: Double
+    let resets: String?
+    var id: String { label }
+  }
+  let name: String
+  let windows: [Window]
+  let note: String?
+  var id: String { name }
 }
 struct Project: Decodable, Identifiable {
   let id: UInt64

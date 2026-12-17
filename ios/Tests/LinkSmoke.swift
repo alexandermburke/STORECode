@@ -113,6 +113,10 @@ enum LinkSmoke {
     precondition(restored.current?.name == "Work laptop")
     precondition(restored.state?.review?.pending.first?.status == "Changed")
     precondition(restored.state?.review?.pendingFocus.count == 2)
+    let usage = restored.state?.usage
+    precondition(usage?.count == 2 && usage?.first?.windows.isEmpty == true)
+    precondition(usage?.last?.windows.first?.used == 21)
+    precondition(usage?.last?.windows.first?.resets == "2h 0m")
     let summary = restored.state?.dock.outlook
     precondition(summary?.goal == "Test release" && summary?.progress?.done == 1)
     precondition(summary?.progress?.total == 4 && summary?.now.first?.name == "worker")

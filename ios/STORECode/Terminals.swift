@@ -266,6 +266,7 @@ struct AgentsView: View {
                 || snapshot.dock.starting || goalImages.loading || launching)
         }
       }
+      UsageSection(usage: snapshot.usage)
       Section("Orchestrate") {
         if snapshot.dock.agents.isEmpty {
           Text("Start a team or open an agent in Terminal.").foregroundStyle(.secondary)

@@ -183,6 +183,11 @@ latest update. The progress bar appears when agents report plan steps.
 **End without saving** can lose unfinished work. **Detach team** leaves
 independently started terminals running.
 
+On Windows and Mac, the status bar shows the five-hour and weekly account
+limits that Claude and Codex report. On iPhone they appear in **Projects** and
+**Agents**. The permissions button beside **Team** sets how much new agent
+sessions may do before they ask.
+
 The phone follows the selected computer’s active project. Switch between
 open projects, review focused steps or full file diffs, send line comments,
 mark versions, browse files, compare images, save text, start shells or teams,

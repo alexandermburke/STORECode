@@ -388,6 +388,7 @@ impl Workspace {
     ) -> Result<Work> {
         let index = self.active;
         if let Action::Snapshot { known } = request.action {
+            self.phone_seen = Some(std::time::Instant::now());
             let current = self.current();
             let projects:Vec<_>=self.projects.iter().filter(|p|!p.closed).map(|p|{
                 json!({"id":p.phone_id, "name":p.path.file_name().unwrap_or_default().to_string_lossy(),
@@ -396,6 +397,7 @@ impl Workspace {
             let mut state = json!({"projects":projects,"active":current.phone_id,"revision":current.mark_generation,
                 "base":current.changes.base,"loading":current.loading(),
                 "warning":current.error.as_ref().or(current.save_error.as_ref()).or(current.changes.storage_error.as_ref()),
+                "usage":usage_bar::phone_usage(self.usage, store_code_agents::limits::now()),
                 "dock":self.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
@@ -686,7 +688,12 @@ mod tests {
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default())
             });
+            // Older desktops send no usage. Cover both.
             if matches!(revision, 7 | 71) {
+                data["usage"] = json!([
+                    {"name":"Claude","windows":[],"note":"Usage appears later"},
+                    {"name":"Codex","windows":[{"label":"Weekly","used":21.0,"resets":"2h 0m"}],"note":null}
+                ]);
                 data["dock"]["goal"] = json!("Test release");
                 data["dock"]["outlook"] = json!({
                     "headline":"1 agent working","eta":"Estimating","phase":"working",
