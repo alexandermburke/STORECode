@@ -170,8 +170,6 @@ your iPhone. Git, terminals and agent CLIs run on the paired computer.
 </picture>
 </p>
 
-*Recorded in iPhone Simulator with a demo project and scripted agents.*
-
 The native SwiftUI app requires iOS 17 or later. Use the same revision for
 the desktop and iPhone apps. You can also open and edit UTF-8 text and
 Markdown directly from Files on your phone.
