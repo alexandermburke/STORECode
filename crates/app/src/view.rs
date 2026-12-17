@@ -2,6 +2,7 @@ use super::*;
 use crate::controls::{glyph, icon_button, separator};
 use crate::motion::{self, hover, Hover};
 use crate::splash;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::input::{Enter, Input};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
@@ -156,7 +157,7 @@ impl Workspace {
             .items_center()
             .gap_2()
             .px_2()
-            .h(px(30.))
+            .h(px(FILE_ROW))
             .border_l_2()
             .border_color(rgba(0))
             .when(relation.is_some(), |d| {
@@ -257,7 +258,7 @@ impl Workspace {
             .gap_1()
             .pl(indent)
             .pr_2()
-            .h(px(26.))
+            .h(px(TREE_ROW))
             .cursor_pointer();
         match &row.entry {
             Entry::Folder {
@@ -557,6 +558,7 @@ impl Workspace {
             ));
         }
         let tabs = div()
+            .flex_none()
             .flex()
             .items_center()
             .gap_1()
@@ -581,6 +583,7 @@ impl Workspace {
             .bg(rgb(theme::SIDEBAR))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -700,22 +703,35 @@ impl Workspace {
             })
             .when(!current.dock.orchestrate, |d| {
                 d.child(tabs)
+                    .child(
+                        // Shrink in short windows so the button below stays visible.
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .min_h_0()
+                            .h(px(list_height(n, current.all_files)))
+                            .child(motion::enter(
+                                ElementId::Name(
+                                    format!("paths-{}-{}", self.active, current.all_files).into(),
+                                ),
+                                uniform_list(
+                                    ("paths", self.active),
+                                    n,
+                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                        range.map(|i| this.file_row(i, cx)).collect()
+                                    }),
+                                )
+                                .track_scroll(&current.file_scroll)
+                                .px_2()
+                                .size_full(),
+                            ))
+                            .child(
+                                Scrollbar::vertical(&current.file_scroll)
+                                    .mode(ScrollbarMode::Always),
+                            ),
+                    )
                     .children(self.mark_all_row(cx))
-                    .child(motion::enter(
-                        ElementId::Name(
-                            format!("paths-{}-{}", self.active, current.all_files).into(),
-                        ),
-                        uniform_list(
-                            ("paths", self.active),
-                            n,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|i| this.file_row(i, cx)).collect()
-                            }),
-                        )
-                        .track_scroll(&current.file_scroll)
-                        .px_2()
-                        .size_full(),
-                    ))
             })
     }
 
@@ -727,13 +743,25 @@ impl Workspace {
         if count == 0 || p.error.is_some() {
             return None;
         }
-        let row = div().flex().items_center().gap_2().mx_2().mb_1();
+        let row = div().flex_none().flex().mx_2().my_2();
         if self.marking_all != Some(index) {
             return Some(
                 row.child(
-                    button("Mark all files reviewed", false)
-                        .h(px(24.))
-                        .text_xs()
+                    hover("mark-all")
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(32.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(theme::SELECTION))
+                        .bg(rgb(theme::SURFACE))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .child(glyph(IconName::CircleCheck))
+                        .child("Mark all files reviewed")
                         .tooltip(|w, cx| {
                             Tooltip::new("Start fresh. Only later edits will need review")
                                 .build(w, cx)
@@ -750,47 +778,57 @@ impl Workspace {
         }
         let version = p.mark_generation;
         Some(
-            row.px_2()
-                .py_1()
+            row.flex_col()
+                .gap_2()
+                .p_2()
                 .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(theme::SELECTION))
                 .text_xs()
                 .bg(rgb(theme::SURFACE))
+                .child(div().child(if p.focused && p.focus_topics.is_some() {
+                    format!("Mark all {count} files, including changes outside Focus?")
+                } else {
+                    format!(
+                        "Mark {count} file{} reviewed?",
+                        if count == 1 { "" } else { "s" }
+                    )
+                }))
                 .child(
                     div()
-                        .flex_1()
-                        .child(if p.focused && p.focus_topics.is_some() {
-                            format!("Mark all {count} files, including changes outside Focus?")
-                        } else {
-                            format!(
-                                "Mark {count} file{} reviewed?",
-                                if count == 1 { "" } else { "s" }
-                            )
-                        }),
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button("Mark all", false)
+                                .flex_1()
+                                .justify_center()
+                                .h(px(26.))
+                                .bg(rgb(theme::PRIMARY))
+                                .text_color(rgb(0xffffff))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // Only mark the versions in this confirmation.
+                                    if this.active != index
+                                        || this.projects[index].mark_generation != version
+                                    {
+                                        return;
+                                    }
+                                    this.marking_all = None;
+                                    this.projects[index].mark_all();
+                                    this.save_marks(index, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button("Cancel", false)
+                                .flex_1()
+                                .justify_center()
+                                .h(px(26.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.marking_all = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .child(
-                    button("Mark all", false)
-                        .h(px(22.))
-                        .bg(rgb(theme::PRIMARY))
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // Only mark the versions in this confirmation.
-                            if this.active != index
-                                || this.projects[index].mark_generation != version
-                            {
-                                return;
-                            }
-                            this.marking_all = None;
-                            this.projects[index].mark_all();
-                            this.save_marks(index, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(button("Cancel", false).h(px(22.)).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.marking_all = None;
-                        cx.notify();
-                    },
-                )))
                 .into_any_element(),
         )
     }
@@ -1413,6 +1451,19 @@ fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
 }
 
 const SIDEBAR_MIN: f32 = 180.;
+const FILE_ROW: f32 = 30.;
+const TREE_ROW: f32 = 26.;
+/// The review queue scrolls past this many rows.
+const QUEUE_ROWS: usize = 15;
+
+/// Fit short lists. Cap the review queue, but let folders use the free space.
+fn list_height(rows: usize, folders: bool) -> f32 {
+    if folders {
+        rows as f32 * TREE_ROW
+    } else {
+        rows.min(QUEUE_ROWS) as f32 * FILE_ROW
+    }
+}
 const DOCK_MIN: f32 = 120.;
 /// Status bar height below the dock.
 const FOOTER: f32 = 25.;
@@ -1496,7 +1547,8 @@ mod resize_tests {
     }
 
     use super::{
-        continuous_cells, resize_dock, resize_sidebar, DiffLine, DOCK_MIN, FOOTER, SIDEBAR_MIN,
+        continuous_cells, list_height, resize_dock, resize_sidebar, DiffLine, DOCK_MIN, FOOTER,
+        SIDEBAR_MIN,
     };
 
     #[test]
@@ -1525,6 +1577,15 @@ mod resize_tests {
         assert_eq!(context.find('x'), added.find('x'));
         assert_eq!(added.find('x'), removed.find('x'));
         assert_eq!(continuous_cells(&DiffLine::Header("@@".into())).0, "");
+    }
+
+    #[test]
+    fn only_the_review_queue_stops_growing() {
+        assert_eq!(list_height(0, false), 0.);
+        assert_eq!(list_height(7, false), 210.);
+        assert_eq!(list_height(15, false), 450.);
+        assert_eq!(list_height(400, false), 450.);
+        assert_eq!(list_height(400, true), 10_400.);
     }
 
     #[test]
