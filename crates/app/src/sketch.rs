@@ -545,31 +545,10 @@ fn speech_bubble(p: Point2, t: f32, scene: Scene) -> Ink {
     })
 }
 
-fn done(p: Point2, t: f32) -> Ink {
-    let c = (64., 64.);
-    if stroke(p, (40., 66.), (57., 83.), 6.5) || stroke(p, (57., 83.), (90., 46.), 6.5) {
-        return Some((0, 1.));
-    }
-    if ring(p, c, 50., 6.5) {
-        return Some((1, ball(p, c, 50.).max(0.5)));
-    }
-    if disc(p, c, 43.5) {
-        return Some((3, 0.06));
-    }
-    // Short rays pulse around the badge.
-    let angle = (p.1 - 64.).atan2(p.0 - 64.);
-    let spoke = (angle * 12. / TAU).round();
-    let aim = spoke * TAU / 12.;
-    let grow = 3. * (t * TAU * 2. + (spoke.rem_euclid(2.)) * PI).sin();
-    let at = |r: f32| (64. + r * aim.cos(), 64. + r * aim.sin());
-    stroke(p, at(55.5), at(59. + grow), 1.8).then_some((2, 0.9))
-}
-
-/// The ink at a point. `t` runs from 0 to 1 and loops. The lotus draws itself
-/// in `lotus`.
+/// Sample one point. `t` loops from 0 to 1. Both lotus scenes render in `lotus`.
 pub fn sample(scene: Scene, p: Point2, t: f32) -> Ink {
     match scene {
-        Scene::Lotus => None,
+        Scene::Lotus | Scene::Done => None,
         Scene::Read => read(p, t),
         Scene::Search => search(p, t),
         Scene::Plan => plan(p, t),
@@ -582,7 +561,6 @@ pub fn sample(scene: Scene, p: Point2, t: f32) -> Ink {
         Scene::Data => data(p, t),
         Scene::Team => team(p, t),
         Scene::Ask | Scene::Blocked => speech_bubble(p, t, scene),
-        Scene::Done => done(p, t),
     }
 }
 

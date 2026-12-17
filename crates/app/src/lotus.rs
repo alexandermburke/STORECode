@@ -31,7 +31,10 @@ const SOLID: [char; 10] = ['.', ':', '-', '=', '+', '*', 'o', '%', '#', '@'];
 const PAPER: usize = 3;
 /// Keep outlines brighter than the original purple.
 const PICTURE: [u32; 4] = [0xffb070, 0xf77983, 0xe56aa5, 0xc07ad0];
-/// The bottom of the flower, where every petal is attached.
+/// Ivory center with warm cream petals.
+const DONE_PETALS: [u32; PETALS.len()] = [0xfffbed, 0xffefcf, 0xecd6b5, 0xcab394];
+const DONE_START: usize = PETALS.len() + PICTURE.len();
+/// Shared base of the petals.
 const ROOT: (f32, f32) = (64., 108.);
 
 type Point2 = (f32, f32);
@@ -286,10 +289,13 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
                         stage.from
                     };
                     let built = stage.fill > 0.99 || y >= drawn;
-                    if scene != Scene::Lotus {
-                        return picture_cell(scene, (x, y), time, built);
-                    }
-                    // Mirrored petals share one outline on the left side.
+                    // Keep each scene's colors during transitions.
+                    let palette = match scene {
+                        Scene::Lotus => 0,
+                        Scene::Done => DONE_START,
+                        _ => return picture_cell(scene, (x, y), time, built),
+                    };
+                    // Mirror the left petal.
                     let left = (if x > 64. { 128. - x } else { x }, y);
                     let layer = (0..PETALS.len()).rev().find(|&layer| {
                         let at = if PETALS[layer].2 { left } else { (x, y) };
@@ -300,7 +306,7 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
                     let wave = 0.5 + 0.5 * (distance * 0.11 - time * TAU * 2. + layer as f32).sin();
                     let range = if built { SHADES.len() } else { SKETCH };
                     let shade = (wave * range as f32) as usize;
-                    Some((SHADES[shade.min(range - 1)], layer))
+                    Some((SHADES[shade.min(range - 1)], palette + layer))
                 })
                 .collect()
         })
@@ -308,8 +314,11 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
 }
 
 fn color(layer: usize) -> Hsla {
+    if let Some(petal) = layer.checked_sub(DONE_START) {
+        return rgb(DONE_PETALS[petal]).into();
+    }
     if let Some(picture) = layer.checked_sub(PETALS.len()) {
-        return rgb(PICTURE[picture.min(PICTURE.len() - 1)]).into();
+        return rgb(PICTURE[picture]).into();
     }
     let hex = PETALS[layer].0.trim_start_matches('#');
     rgb(u32::from_str_radix(hex, 16).unwrap_or(theme::TEXT_FAINT)).into()
@@ -426,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn finished_agents_use_the_same_bloom_in_cream() {
+        for tick in [0, CYCLE / 4, STILL] {
+            let done = picture(Scene::Done, None, tick);
+            for (normal, finished) in frame(tick)
+                .into_iter()
+                .flatten()
+                .zip(done.into_iter().flatten())
+            {
+                assert_eq!(
+                    finished,
+                    normal.map(|(c, layer)| (c, super::DONE_START + layer))
+                );
+            }
+        }
+        for (layer, hex) in super::DONE_PETALS.into_iter().enumerate() {
+            let cream = super::color(super::DONE_START + layer);
+            assert_eq!(cream, gpui_kit::Hsla::from(gpui_kit::rgb(hex)));
+            assert_ne!(cream, super::color(layer));
+            let [_, red, green, blue] = hex.to_be_bytes();
+            assert!(red >= green && green > blue && blue >= 0x90);
+        }
+    }
+
+    #[test]
     fn every_scene_is_visible_distinct_and_loops() {
         let mut seen = Vec::new();
         for scene in Scene::ALL {
@@ -453,7 +486,7 @@ mod tests {
                     for cell in row {
                         let (c, tone) = cell.unwrap_or((' ', 0));
                         out.push(c);
-                        out.push((b'0' + tone as u8) as char);
+                        out.push(char::from_digit(tone as u32, 16).unwrap());
                     }
                     out.push('\n');
                 }
@@ -466,7 +499,7 @@ mod tests {
                     for cell in row {
                         let (c, tone) = cell.unwrap_or((' ', 0));
                         out.push(c);
-                        out.push((b'0' + tone as u8) as char);
+                        out.push(char::from_digit(tone as u32, 16).unwrap());
                     }
                     out.push('\n');
                 }
