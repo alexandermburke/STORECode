@@ -260,6 +260,7 @@ struct WorkspaceView: View {
               session.current?.name ?? "Computer",
               systemImage: session.current?.platform == "Windows" ? "pc" : "desktopcomputer")
           }
+          UsageSection(usage: snapshot.usage)
           if let warning = snapshot.warning { Text(warning).foregroundStyle(.orange) }
           Section {
             Label("Encrypted connection", systemImage: "lock.fill").foregroundStyle(.secondary)
@@ -292,6 +293,43 @@ struct WorkspaceView: View {
         .id(snapshot.active).tabItem { Label("Terminal", systemImage: "terminal") }.tag(3)
       NavigationStack { AgentsView(snapshot: snapshot) }
         .id(snapshot.active).tabItem { Label("Agents", systemImage: "person.3") }.tag(4)
+    }
+  }
+}
+
+/// Match the desktop colors for Claude and Codex limits.
+struct UsageSection: View {
+  let usage: [ProviderUsage]?
+
+  private func color(_ used: Double) -> Color {
+    if used >= 90 { return .red }
+    return used >= 70 ? .orange : .accentColor
+  }
+
+  var body: some View {
+    if let usage {
+      Section("Usage") {
+        ForEach(usage) { provider in
+          VStack(alignment: .leading, spacing: 8) {
+            Text(provider.name).font(.headline)
+            ForEach(provider.windows) { window in
+              ProgressView(value: min(max(window.used, 0), 100), total: 100) {
+                HStack {
+                  Text(window.label)
+                  Spacer()
+                  Text("\(Int(window.used))% used").monospacedDigit()
+                }.font(.subheadline)
+              } currentValueLabel: {
+                if let resets = window.resets { Text("Resets in \(resets)") }
+              }
+              .tint(color(window.used))
+            }
+            if let note = provider.note {
+              Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+          }.padding(.vertical, 4)
+        }
+      }
     }
   }
 }

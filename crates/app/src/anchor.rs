@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-/// Restore the top row after refresh. Each slice lists file headers in row order.
+/// Restore the top row using file headers in row order.
 pub fn restore_row(
     old: &[(&str, usize)],
     new: &[(&str, usize)],
@@ -26,7 +26,7 @@ pub fn restore_row(
             .min(end.saturating_sub(1));
     }
 
-    // Search in the old reading order even if the refresh reordered the files.
+    // Use the old reading order even if the files moved.
     let rows: HashMap<_, _> = new.iter().copied().collect();
     old[split..]
         .iter()

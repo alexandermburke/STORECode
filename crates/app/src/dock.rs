@@ -1,6 +1,7 @@
-//! Tab and focus management. InteractiveTerminal owns PTY IO on a worker.
+//! Tabs and focus. InteractiveTerminal handles PTY I/O off the UI thread.
 mod images;
 mod orchestrate;
+mod scroll;
 mod team_panel;
 use super::*;
 use crate::controls::{icon_button, separator};
@@ -8,11 +9,13 @@ use crate::{terminal_panel::TerminalPanel, view::button};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use images::{Draft, Target};
+use scroll::VerticalPane;
 use std::sync::{Arc, OnceLock};
 use store_code_agents::{
     launch::Program,
     relay::{Message, Relay, Snapshot},
 };
+use store_code_core::AgentAccess;
 use team_panel::{Team, TeamRun};
 
 #[derive(Clone, Copy)]
@@ -26,16 +29,15 @@ struct Tab {
     name: String,
     panel: Entity<TerminalPanel>,
     exited: bool,
-    /// Newest message ID this agent was told about in its terminal.
+    /// Last message ID we notified this agent about.
     notified: u64,
-    /// When unread mail was first seen. Agents waiting on the inbox get a
-    /// moment to pick it up before the terminal is interrupted.
+    /// Give the agent time to read its inbox before we interrupt.
     unread_since: Option<std::time::Instant>,
 }
 
-/// How long unread mail may sit before the agent's terminal gets a notice.
+/// Delay before sending an inbox notice.
 const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-/// How often Orchestrate redraws its estimate and activity times.
+/// Refresh rate for estimates and activity times.
 const CLOCK: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Default)]
@@ -49,7 +51,7 @@ pub struct Dock {
     team: Team,
     team_images: Draft,
     reply_images: Draft,
-    /// Prompts that agents propose, by agent name in tab order.
+    /// Suggested prompts by agent, in tab order.
     suggestions: Vec<(String, String)>,
     serial: usize,
     starting: bool,
@@ -58,27 +60,29 @@ pub struct Dock {
     relay: Arc<OnceLock<Result<Relay, String>>>,
     snapshot: Snapshot,
     seen: u64,
-    /// Orchestrate mode replaces the review with the agent overview.
+    /// Show Orchestrate in place of the review.
     pub orchestrate: bool,
-    /// Agent shown in Orchestrate. `None` shows the team overview.
+    /// Selected agent. `None` opens the team overview.
     agent: Option<String>,
-    /// Newest message to the reviewer opened per agent.
+    /// Last message opened from each agent.
     agent_seen: std::collections::HashMap<String, u64>,
     stop_confirm: bool,
-    /// When each agent last sent a message, reported status or read its inbox.
+    /// Last message, status update or inbox read per agent.
     last_active: std::collections::HashMap<String, std::time::Instant>,
-    /// How fast each agent finishes plan steps, for Orchestrate's estimate.
+    /// Use each agent's pace to estimate time left.
     paces: std::collections::HashMap<String, store_code_agents::outlook::Pace>,
-    /// When Orchestrate's clock-based text was last redrawn.
+    /// Last refresh of the time labels.
     clock: Option<std::time::Instant>,
-    /// Orchestrate's reply box for the selected agent.
+    /// Reply box for the selected agent.
     reply: Option<Entity<gpui_kit::component::input::TextareaState>>,
+    reply_ghost: Option<String>,
+    show_reports: bool,
     reply_sending: bool,
     reply_notice: Option<String>,
 }
 
 impl Dock {
-    /// A terminal or agent is still open.
+    /// Any terminals or agents still open?
     pub fn has_sessions(&self) -> bool {
         self.starting || self.tabs.iter().any(|t| !t.exited)
     }
@@ -127,7 +131,7 @@ impl Dock {
                 now,
             );
         }
-        // Keep the estimate and "4m ago" moving between reports.
+        // Refresh elapsed time and estimates between reports.
         if self.orchestrate && self.clock.is_none_or(|at| now - at >= CLOCK) {
             self.clock = Some(now);
             notify = true;
@@ -149,8 +153,7 @@ impl Dock {
         notify
     }
 
-    /// Type a short notice into agent terminals that have unread inbox mail.
-    /// Shells never get one. The notice names IDs and senders, not the text.
+    /// Notify agents only. Send IDs and names and leave the text in the inbox.
     fn notify_agents(&mut self, cx: &mut App) {
         use store_code_agents::notify;
         let now = std::time::Instant::now();
@@ -158,7 +161,7 @@ impl Dock {
             if tab.exited || tab.program == Program::Shell {
                 continue;
             }
-            // Without a read mark the session is not connected to the relay.
+            // No read mark means the relay isn't connected.
             let Some(&read) = self.snapshot.read.get(&tab.name) else {
                 tab.unread_since = None;
                 continue;
@@ -188,12 +191,12 @@ impl Dock {
             .count()
     }
 
-    /// The goal the running team started with.
+    /// Original team goal.
     pub fn team_goal(&self) -> Option<&str> {
         self.team.running.as_ref().map(|team| team.goal.as_str())
     }
 
-    /// Sessions still running in this project.
+    /// Live sessions for this project.
     pub fn running(&self) -> usize {
         self.tabs.iter().filter(|t| !t.exited).count()
     }
@@ -264,6 +267,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let index = self.active;
+        let access = self.settings.access;
         let p = &mut self.projects[index];
         let dock = &mut p.dock;
         if dock.starting {
@@ -293,6 +297,7 @@ impl Workspace {
                 serial,
                 &launchers,
                 assignment.as_deref(),
+                access,
             )
             .map_err(|e| e.to_string())
         });
@@ -316,6 +321,7 @@ impl Workspace {
                                 Some(Team::editor(window, cx, String::new(), team_panel::MESSAGE));
                             dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
+                                request: None,
                                 #[cfg(any(windows, target_os = "macos"))]
                                 id: getrandom::u64().expect("Team identity requires OS randomness"),
                                 owned: true,
@@ -409,6 +415,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Permissions for new agent tabs. Keep Full access highlighted.
+    fn access_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants},
+            menu::{DropdownMenu, PopupMenuItem},
+        };
+        let current = self.settings.access;
+        let full = current == AgentAccess::Full;
+        let workspace = cx.weak_entity();
+        Button::new("agent-access")
+            .ghost()
+            .icon(if full {
+                IconName::TriangleAlert
+            } else {
+                IconName::CircleCheck
+            })
+            .when(full, |b| b.text_color(rgb(theme::WARNING)))
+            .when(!compact, |b| b.label(current.label()))
+            .tooltip(format!("Agent permissions: {}", current.label()))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                menu = menu.label("New Codex and Claude sessions");
+                for access in AgentAccess::ALL {
+                    let workspace = workspace.clone();
+                    let label = format!("{} - {}", access.label(), access.detail());
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(access == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.settings.access = access;
+                                    this.save_session(cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     pub fn terminal_view(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let mut bar = div()
@@ -421,7 +467,7 @@ impl Workspace {
             .bg(rgb(theme::PANEL))
             .border_t_1()
             .border_color(rgb(theme::BORDER));
-        // Open sessions get the space. Keep a single launcher beside the tabs.
+        // Keep one launcher next to the open tabs.
         use gpui_kit::component::{
             button::{Button, ButtonVariants},
             menu::{DropdownMenu, PopupMenuItem},
@@ -460,6 +506,7 @@ impl Workspace {
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
+        bar = bar.child(self.access_button(compact, cx));
         if d.open && !d.tabs.is_empty() {
             let mut tabs = div()
                 .id(("term-tabs", self.active))
@@ -646,13 +693,7 @@ impl Workspace {
                 .into_any_element();
         }
         if d.feed {
-            let mut log = div()
-                .id(("messages", self.active))
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
-                .px_3()
-                .text_sm();
+            let mut log = div().pl_3().pr_4().text_sm();
             if d.snapshot.messages.is_empty() {
                 log = log.child(
                     div()
@@ -673,17 +714,23 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(rgb(theme::ACCENT))
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
                                 .child(format!(
                                     "#{}   {}  →  {}{}",
                                     message.id, message.from, message.to, reply
-                                )),
+                                ))
+                                .when_some(message.time_label(), |row, time| {
+                                    row.child(div().text_color(rgb(theme::TEXT_MUTED)).child(time))
+                                }),
                         )
-                        .child(div().child(message.body.clone())),
+                        .child(orchestrate::message_text("inbox", message, cx)),
                 );
             }
             dock = dock.child(crate::motion::enter(
                 ElementId::Name(format!("dock-feed-{}", self.active).into()),
-                log,
+                VerticalPane::new(("messages", self.active), log),
             ));
         } else if let Some(tab) = d.tabs.get(d.active) {
             dock = dock.child(crate::motion::enter(
@@ -801,7 +848,7 @@ impl Workspace {
             anyhow::bail!("Terminal closed")
         };
         dock.active = index;
-        dock.confirm = true; // The phone confirms with the user before sending Close.
+        dock.confirm = true; // The phone already confirmed Close.
         self.close_tab(window, cx);
         Ok(())
     }

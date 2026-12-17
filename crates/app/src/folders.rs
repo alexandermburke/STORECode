@@ -1,6 +1,7 @@
-//! Folder prompts and on-demand source previews. Disk access stays on workers.
+//! Pick folders and preview files. Keep disk reads off the UI thread.
 use super::*;
 use crate::project::SourcePreview;
+use gpui_kit::component::input::InputState;
 use std::path::Path;
 use store_code_git::Repo;
 
@@ -23,7 +24,7 @@ impl Workspace {
         let since = p.since;
         let block = p.block;
         let version = p.mark_generation;
-        let expanded = p.expanded;
+        let expanded = p.show_full_step();
         let colors = self
             .settings
             .syntax
@@ -137,83 +138,142 @@ impl Workspace {
         .detach();
     }
 
-    pub fn add_project(&mut self, _: &AddProject, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_project {
+            return;
+        }
+        self.sidebar = true;
+        self.folder_error = None;
+        let input = self.new_project_name.get_or_insert_with(|| {
+            cx.new(|cx| InputState::new(window, cx).placeholder("Project name"))
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn choose_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = &self.new_project_name else {
+            return;
+        };
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.folder_error = Some("Enter a project name.".into());
+            window.focus(&input.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        self.pick_projects(Some(name), window, cx);
+    }
+
+    pub fn add_project(&mut self, _: &AddProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_projects(None, window, cx);
+    }
+
+    fn pick_projects(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_project {
+            return;
+        }
+        self.opening_project = true;
+        self.sidebar = true;
+        self.folder_error = None;
+        if name.is_none() {
+            self.new_project_name = None;
+        }
+        cx.notify();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            multiple: true,
-            prompt: Some("Add project".into()),
+            multiple: name.is_none(),
+            prompt: Some(
+                if name.is_some() {
+                    "Create here"
+                } else {
+                    "Add project"
+                }
+                .into(),
+            ),
         });
-        self.folder_error = None;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut errors = Vec::new();
             let folders = match picker.await {
                 Ok(Ok(Some(paths))) => paths,
-                Ok(Ok(None)) => return,
+                Ok(Ok(None)) => Vec::new(),
                 _ => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.folder_error = Some("Could not open the folder picker.".into());
-                        cx.notify();
-                    });
-                    return;
+                    errors.push("Could not open the folder picker.".to_owned());
+                    Vec::new()
                 }
             };
-            let projects = cx
-                .background_executor()
-                .spawn(async move {
-                    folders
-                        .into_iter()
-                        .map(|folder| {
-                            let repo = Repo::discover(&folder).map_err(|_| {
-                                format!("{} is outside a Git checkout.", folder.display())
-                            })?;
-                            repo.resolve_base("HEAD").map_err(|_| {
-                                format!("{} needs a first commit.", folder.display())
-                            })?;
-                            Ok::<_, String>(repo.root().to_owned())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.sidebar = true;
-                for project in projects {
-                    match project {
-                        Ok(path) => {
-                            if let Some(index) = this
-                                .projects
-                                .iter()
-                                .position(|p| same_checkout(&p.path, &path))
-                            {
-                                if this.projects[index].closed {
-                                    // Reopen in the old slot with fresh state.
-                                    let mut project = Project::new(path);
-                                    project.context = this.settings.context;
-                                    project.revision = Some("HEAD".into());
-                                    this.projects[index] = project;
-                                    this.refresh(index, cx);
-                                }
-                                this.active = index;
-                            } else {
-                                let mut project = Project::new(path);
-                                project.context = this.settings.context;
-                                project.revision = Some("HEAD".into());
-                                this.active = this.projects.len();
-                                this.projects.push(project);
-                                this.refresh(this.active, cx);
-                            }
+            let mut paths = Vec::new();
+            for folder in folders {
+                let path = folder.clone();
+                let project = name.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        match project {
+                            Some(name) => Repo::create_project(&path, &name).map(Some),
+                            None => Repo::project_folder(&path),
                         }
-                        Err(error) => this.folder_error = Some(error),
+                    })
+                    .await;
+                let repo = match result {
+                    Ok(Some(repo)) => Ok(repo),
+                    Ok(None) => {
+                        let detail = format!(
+                            "{} is empty. STORE Code will set up Git here without making a commit.",
+                            folder.display()
+                        );
+                        if cx
+                            .prompt(
+                                PromptLevel::Info,
+                                "Start a local project?",
+                                Some(&detail),
+                                &[
+                                    PromptButton::cancel("Cancel"),
+                                    PromptButton::new("Start project"),
+                                ],
+                            )
+                            .await
+                            != Ok(1)
+                        {
+                            continue;
+                        }
+                        cx.background_spawn(async move { Repo::init_empty(&folder) })
+                            .await
                     }
+                    Err(error) => Err(error),
+                };
+                match repo {
+                    Ok(repo) => paths.push(repo.root().to_owned()),
+                    Err(error) => errors.push(format!("{error:#}")),
                 }
-                this.save_session(cx);
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opening_project = false;
+                this.folder_error = (!errors.is_empty()).then(|| errors.join("\n"));
+                if !paths.is_empty() {
+                    this.new_project_name = None;
+                    this.removing = None;
+                    this.marking_all = None;
+                    for path in paths {
+                        let (index, refresh) =
+                            select_project(&mut this.projects, path, this.settings.context);
+                        this.active = index;
+                        if refresh {
+                            this.projects[index].focus_topics = this.settings.focus_topics.clone();
+                            this.refresh(index, cx);
+                        }
+                    }
+                    window.focus(&this.focus, cx);
+                    this.current().dock.focus(window, cx);
+                    this.save_session(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Remove a project from the sidebar. Files and saved review marks stay.
-    /// Ends the project's terminals, so running sessions need a second click.
+    /// Keep files and saved review marks. Confirm if terminals are running or edits are unsaved.
     pub fn close_project(&mut self, index: usize, cx: &mut Context<Self>) {
         let open = self.projects.iter().filter(|p| !p.closed).count();
         let Some(project) = self.projects.get(index).filter(|p| !p.closed) else {
@@ -237,7 +297,7 @@ impl Workspace {
         p.source = None;
         p.buffers.clear();
         p.watch = None;
-        // Dropping the dock ends its terminals and the project relay.
+        // Dropping the dock stops the terminals and relay.
         p.dock = Default::default();
         if self.active == index {
             self.active = next_open(&self.projects, index).unwrap_or(0);
@@ -246,11 +306,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// List Git-ignored entries for the Folder view, off the UI thread.
+    /// List Git-ignored entries in the background.
     pub fn load_ignored(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.projects[index].path.clone();
         let mut opened: Vec<_> = self.projects[index].opened.iter().cloned().collect();
-        // Parents before children, so nested ignored folders resolve in order.
+        // Load parents first so nested folders resolve.
         opened.sort_unstable();
         let job = cx.background_spawn(async move {
             let repo = Repo::discover(root)?;
@@ -281,8 +341,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Open or close a Folder view folder. Opening an ignored folder lists
-    /// its children from disk the first time.
+    /// Toggle a folder. Load ignored children on first open.
     pub fn open_folder(
         &mut self,
         index: usize,
@@ -324,7 +383,27 @@ impl Workspace {
     }
 }
 
-/// The nearest open project after `index`, else the nearest before it.
+/// Reuse open tabs. A closed checkout gets a fresh dock.
+fn select_project(projects: &mut Vec<Project>, path: PathBuf, context: u32) -> (usize, bool) {
+    let index = projects
+        .iter()
+        .position(|p| same_checkout(&p.path, &path))
+        .unwrap_or(projects.len());
+    if let Some(open) = projects.get(index).filter(|p| !p.closed) {
+        return (index, open.error.is_some() && !open.scanning);
+    }
+    let mut project = Project::new(path);
+    project.context = context;
+    project.revision = Some("HEAD".into());
+    if index == projects.len() {
+        projects.push(project);
+    } else {
+        projects[index] = project;
+    }
+    (index, true)
+}
+
+/// Pick the next open project or fall back to the previous one.
 fn next_open(projects: &[Project], index: usize) -> Option<usize> {
     let open = |i: &usize| !projects[*i].closed;
     (index + 1..projects.len())
@@ -334,7 +413,25 @@ fn next_open(projects: &[Project], index: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_open, same_checkout, Path, Project};
+    use super::{next_open, same_checkout, select_project, Path, Project};
+
+    #[test]
+    fn new_projects_get_a_separate_dock_and_reopening_keeps_it() {
+        let mut projects = vec![Project::new("existing".into())];
+        projects[0].dock.orchestrate = true;
+        assert_eq!(select_project(&mut projects, "new".into(), 12), (1, true));
+        assert!(projects[0].dock.orchestrate);
+        assert!(!projects[1].dock.orchestrate);
+        assert_eq!(projects[1].context, 12);
+        assert_eq!(projects[1].revision.as_deref(), Some("HEAD"));
+        projects[1].dock.orchestrate = true;
+        assert_eq!(select_project(&mut projects, "new".into(), 8), (1, false));
+        assert!(projects[1].dock.orchestrate);
+        projects[1].closed = true;
+        assert_eq!(select_project(&mut projects, "new".into(), 8), (1, true));
+        assert!(!projects[1].dock.orchestrate);
+        assert_eq!(projects.len(), 2);
+    }
 
     #[test]
     fn removing_a_project_selects_its_nearest_open_neighbor() {

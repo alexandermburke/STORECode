@@ -1,4 +1,4 @@
-//! Convert keyboard events into bytes for the active terminal mode.
+//! Encode keys for the active terminal mode.
 use alacritty_terminal::term::TermMode;
 
 #[derive(Default, Debug)]
@@ -83,8 +83,8 @@ impl TerminalKey {
     }
 }
 
-/// What a wheel step should do in the current mode. `None` scrolls local history.
-/// Positive `lines` scroll back. `column` and `row` are zero-based viewport cells.
+/// Positive lines scroll back. Use zero-based viewport cells.
+/// Return `None` to scroll local history.
 pub(super) fn wheel(
     mode: TermMode,
     lines: i32,
@@ -97,7 +97,7 @@ pub(super) fn wheel(
     }
     let count = lines.unsigned_abs().min(50) as usize;
     let up = lines > 0;
-    // Shift always scrolls local history, as in most terminals.
+    // Shift always scrolls local history.
     if !shift && mode.intersects(TermMode::MOUSE_MODE) {
         let button = if up { 64 } else { 65 };
         let one = if mode.contains(TermMode::SGR_MOUSE) {
@@ -135,12 +135,11 @@ pub enum MouseButton {
 pub enum MouseAction {
     Press,
     Release,
-    /// Movement with the button held.
+    /// Drag with the button down.
     Drag,
 }
 
-/// Encode a click for a program that enabled mouse reporting. `None` when the
-/// program did not ask for this event, so the terminal keeps it.
+/// Only forward clicks the program requested. Keep the rest local.
 pub(super) fn mouse(
     mode: TermMode,
     button: MouseButton,
@@ -181,7 +180,7 @@ pub(super) fn mouse(
 }
 
 pub(super) fn paste(text: &str, mode: TermMode) -> anyhow::Result<Vec<u8>> {
-    // Clipboard contents cannot inject control keys or end bracketed paste.
+    // Block control keys and paste terminators from the clipboard.
     let clean: String = text
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))

@@ -1,11 +1,11 @@
-//! Native menus dispatch the same actions as the workspace and text controls.
+//! Reuse workspace and text actions in native menus.
 use super::*;
 use gpui_kit::component::input;
 
 actions!(store_code, [Hide, HideOthers, ShowAll, CopyScreen]);
 
 pub fn init(cx: &mut App) {
-    // This is a single-window app. Closing it runs the existing quit/save path.
+    // Closing the only window should run the usual save and quit checks.
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -40,6 +40,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Stop and Forget iPhone", phone::StopPhone),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Project…", NewProject),
             MenuItem::action("Add Project…", AddProject),
             MenuItem::action("Save", SaveFile),
         ]),
@@ -63,7 +64,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// First launch from Finder. Later launches restore the usual session.
+/// Handle the first Finder launch. Restore the session after that.
 pub fn choose_projects(cx: &mut App, launch: impl FnOnce(Vec<PathBuf>, &mut App) + 'static) {
     cx.activate(true);
     let picker = cx.prompt_for_paths(PathPromptOptions {

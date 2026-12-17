@@ -54,8 +54,7 @@ struct TerminalsView: View {
   }
 }
 
-// Keep the paired computer's original output selectable. Wrapping is a
-// presentation change only, so it never resizes a live desktop terminal.
+// Wrap selectable output on the phone. Leave the desktop terminal size alone.
 private struct TerminalOutput: View, Equatable {
   let screen: String
   let size: Int
@@ -226,11 +225,13 @@ struct AgentsView: View {
   @StateObject private var goalImages = ImageDraft()
   @State private var launching = false
   @State private var starting = false
+  @AppStorage("teamUsageAcknowledged") private var teamUsageAcknowledged = false
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
       if let outlook = snapshot.dock.outlook {
         Section("Status") { AgentSummary(outlook: outlook, teamGoal: snapshot.dock.goal) }
+        if let result = outlook.result { FinalUpdateSection(result: result) }
       }
       if let running = snapshot.dock.goal {
         if snapshot.dock.outlook == nil {
@@ -266,6 +267,7 @@ struct AgentsView: View {
                 || snapshot.dock.starting || goalImages.loading || launching)
         }
       }
+      UsageSection(usage: snapshot.usage)
       Section("Orchestrate") {
         if snapshot.dock.agents.isEmpty {
           Text("Start a team or open an agent in Terminal.").foregroundStyle(.secondary)
@@ -291,6 +293,7 @@ struct AgentsView: View {
       "Start \(1+codex+claude) agent sessions on the computer?", isPresented: $starting
     ) {
       Button("Start team") {
+        teamUsageAcknowledged = true
         let programs =
           [lead] + Array(repeating: "codex", count: codex)
           + Array(repeating: "claude", count: claude)
@@ -304,7 +307,11 @@ struct AgentsView: View {
         }
       }
     } message: {
-      Text("Uses your configured CLI accounts and may incur charges.")
+      if teamUsageAcknowledged {
+        Text("Uses your configured CLI accounts and may incur charges.")
+      } else {
+        Text("Team mode uses tokens faster because each agent works and coordinates with the team. Your configured CLI accounts may incur charges.")
+      }
     }
   }
 }
@@ -324,6 +331,9 @@ struct AgentDetail: View {
         Section(status.state.replacingOccurrences(of: "_", with: " ")) {
           Text(status.activity)
           if let question = status.question { Text(question).foregroundStyle(.orange) }
+        }
+        if let summary = status.summary {
+          Section("Final update") { Text(summary).textSelection(.enabled) }
         }
         if let plan = status.plan {
           Section("Plan") {
@@ -351,6 +361,10 @@ struct AgentDetail: View {
         ) { message in
           VStack(alignment: .leading) {
             Text("\(message.from) → \(message.to)").font(.caption.bold())
+            if let time = message.sentAt {
+              Text(time.formatted(date: .abbreviated, time: .standard))
+                .font(.caption).foregroundStyle(.secondary)
+            }
             Text(message.body).textSelection(.enabled)
           }
         }
@@ -376,6 +390,30 @@ struct AgentDetail: View {
           sending = false
         }
       }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
+    }
+  }
+}
+
+private struct FinalUpdateSection: View {
+  let result: AgentOutlook.FinalUpdate
+  var body: some View {
+    Section("Final update") {
+      ForEach(result.notes, id: \.name) { note in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(note.name).font(.caption.bold()).foregroundStyle(.secondary)
+          Text(note.text).font(.subheadline).textSelection(.enabled)
+        }
+      }
+      ForEach(result.failing.indices, id: \.self) { i in
+        let failure = result.failing[i]
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Failing · \(failure.name)").font(.caption.bold()).foregroundStyle(.red)
+          Text(failure.check).font(.caption.monospaced())
+          if let detail = failure.detail {
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
     }
   }
 }

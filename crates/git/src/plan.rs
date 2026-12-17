@@ -1,13 +1,15 @@
-//! Suggestions only. The full diff and file-level decisions stay independent.
+//! Suggestions leave the full diff and file decisions alone.
 use crate::{
     changeset::Changeset,
     diff::DiffLine,
     focus::{focus_rows, FocusRow},
     priority::classify,
     steps::split_steps,
+    topics::{Matches, Topic},
 };
+use std::collections::BTreeSet;
 
-/// How soon a change deserves attention. Sorts with the most urgent first.
+/// Review priority, highest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     High,
@@ -41,14 +43,26 @@ impl Level {
     }
 }
 
-/// The most urgent level among a file's changes.
+/// Highest priority in the file.
 pub fn file_level(path: &str, steps: &[Step]) -> Level {
     let steps = steps.iter().map(Step::level).min();
     steps.unwrap_or_else(|| Level::from_rank(classify(path, &[]).rank))
 }
 
 impl Step {
-    /// A line an agent picked for a decision is always high.
+    /// Keep specific decisions and risk warnings ahead of topic prompts.
+    pub fn focus_prompt(&self, selected: Option<&BTreeSet<Topic>>) -> (&'static str, &'static str) {
+        if !self.decision && self.rank != 0 {
+            if let Some(topic) =
+                selected.and_then(|set| self.topics.iter().find(|t| set.contains(t)))
+            {
+                return (topic.label(), topic.question());
+            }
+        }
+        (self.label, self.question)
+    }
+
+    /// Agent picks always get high priority.
     pub fn level(&self) -> Level {
         if self.notes.is_empty() {
             Level::from_rank(self.rank)
@@ -67,6 +81,7 @@ pub struct Step {
     pub notes: Vec<(usize, String)>,
     pub rank: u8,
     pub decision: bool,
+    pub topics: Vec<Topic>,
 }
 
 pub(crate) fn build_steps(
@@ -88,15 +103,18 @@ pub(crate) fn build_steps(
             let rows = aligned[range].to_vec();
             let mut targets = Vec::new();
             let mut decision = None;
+            let mut topics = Matches::default();
             for (row, pair) in rows.iter().enumerate() {
-                // Adding a final newline can emit the same declaration twice.
+                // A new trailing newline can repeat the declaration.
                 let formatting = matches!((pair.before.map(|i| &slice[i]), pair.after.map(|i| &slice[i])),
                     (Some(DiffLine::Removed {text: a, ..}), Some(DiffLine::Added {text: b, ..})) if a.trim() == b.trim());
                 let mut check = |text: &str| {
                     if formatting {
                         return;
                     }
-                    if let Some(found) = source.as_ref().and_then(|s| s.decision(text)) {
+                    let found = source.as_ref().and_then(|s| s.decision(text));
+                    topics.record(text, found);
+                    if let Some(found) = found {
                         decision.get_or_insert(found);
                         targets.push(row);
                     }
@@ -147,6 +165,7 @@ pub(crate) fn build_steps(
                     priority.rank
                 },
                 decision: decision.is_some(),
+                topics: topics.finish(path, tests_only, &priority),
             });
         }
     }
@@ -159,8 +178,34 @@ pub struct Pick {
     pub block: usize,
 }
 
-/// Pick one concrete design decision per file. Select against the whole diff
-/// before filtering reviewed files, so completing one never promotes another.
+/// Include every matching step once, even if several topics match.
+pub fn topic_picks(changes: &Changeset, since: bool, selected: &BTreeSet<Topic>) -> Vec<Pick> {
+    let mut matches = Vec::new();
+    if !selected.is_empty() {
+        for file in changes
+            .files()
+            .iter()
+            .filter(|f| changes.listed(&f.path, since))
+        {
+            let path = file.path.as_str();
+            for (block, step) in changes.diff(path, since).blocks.iter().enumerate() {
+                if step.topics.iter().any(|topic| selected.contains(topic)) {
+                    matches.push((step.notes.is_empty(), step.level(), path, block));
+                }
+            }
+        }
+    }
+    matches.sort_unstable();
+    matches
+        .into_iter()
+        .map(|(_, _, path, block)| Pick {
+            path: path.to_owned(),
+            block,
+        })
+        .collect()
+}
+
+/// Pick one decision per file before filtering so a review won't promote another file.
 pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
     const LIMIT: usize = 3;
     let best = |steps: &[Step]| {
@@ -186,7 +231,7 @@ pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
         .take(LIMIT)
         .filter(|(_, _, path)| changes.listed(path, since))
         .filter_map(|(_, _, path)| {
-            // A file can have a different block layout after a later edit.
+            // Later edits can move blocks.
             let (local, level, block) = best(&changes.diff(path, since).blocks)?;
             Some((
                 local,

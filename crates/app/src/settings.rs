@@ -1,25 +1,136 @@
-//! Display settings. Saved with the open projects.
+//! Save display settings with the open projects.
 use super::*;
 use crate::controls::icon_button;
+use crate::view::button;
 use gpui_kit::component::{
+    checkbox::Checkbox,
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
     IconName,
 };
 use gpui_kit::prelude::FluentBuilder;
+use std::collections::BTreeSet;
 use store_code_git::surround;
+use store_code_git::topics::Topic;
 
 impl Workspace {
     pub fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         icon_button("settings", IconName::Settings, "Settings")
             .when(self.settings_open, |d| d.bg(rgb(theme::SELECTION)))
             .on_click(cx.listener(|this, _, _, cx| {
+                this.topics_open = false;
                 this.settings_open = !this.settings_open;
                 cx.notify();
             }))
     }
 
-    /// Steps through the context sizes. Saves once the slider is released.
+    pub fn focus_topics_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.settings.focus_topics.as_ref();
+        icon_button(
+            "focus-topics",
+            crate::icons::extra(gpui_kit::assets::IconName::ListFilter),
+            "Choose Focus topics",
+        )
+        .when(self.topics_open || selected.is_some(), |b| {
+            b.bg(rgb(theme::SELECTION))
+        })
+        .when(!compact, |b| {
+            b.w_auto().gap_1().px_2().text_sm().child("Topics")
+        })
+        .when_some(selected, |b, topics| {
+            b.w_auto().px_2().gap_1().child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme::ACCENT))
+                    .child(topics.len().to_string()),
+            )
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.settings_open = false;
+            this.topics_open = !this.topics_open;
+            cx.notify();
+        }))
+    }
+
+    fn set_topics(&mut self, topics: Option<BTreeSet<Topic>>, cx: &mut Context<Self>) {
+        self.marking_all = None;
+        self.settings.focus_topics = topics;
+        for p in &mut self.projects {
+            if !p.closed {
+                p.set_focus_topics(self.settings.focus_topics.clone());
+            }
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    fn topic_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.settings.focus_topics.as_ref();
+        let layout = &self.current().layout;
+        let mut list = div()
+            .id("topic-options")
+            .overflow_y_scroll()
+            .min_h_0()
+            .pr_2();
+        for (index, topic) in Topic::ALL.into_iter().enumerate() {
+            let checked = selected.is_some_and(|set| set.contains(&topic));
+            let count = layout.topic_counts.get(&topic).copied().unwrap_or_default();
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py_1()
+                    .child(
+                        Checkbox::new(("focus-topic", index))
+                            .label(topic.label())
+                            .checked(checked)
+                            .tooltip(topic.description())
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                let mut set =
+                                    this.settings.focus_topics.clone().unwrap_or_default();
+                                if *on {
+                                    set.insert(topic);
+                                } else {
+                                    set.remove(&topic);
+                                }
+                                this.set_topics(Some(set), cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(count.to_string()),
+                    ),
+            );
+        }
+        let count = layout.picks.len();
+        div().absolute().top(px(48.)).right(px(12.)).w(px(342.)).max_h(relative(0.83))
+            .occlude().flex().flex_col().gap_2().p_4().rounded(px(10.))
+            .border_1().border_color(rgb(theme::BORDER)).bg(rgb(theme::SURFACE)).shadow_lg().text_sm()
+            .child(div().flex_none().flex().items_center().justify_between()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Focus topics"))
+                .child(icon_button("close-topics", IconName::Close, "Close Focus topics")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.topics_open = false;
+                        cx.notify();
+                    }))))
+            .child(div().flex_none().text_xs().text_color(rgb(theme::TEXT_MUTED))
+                .child("Automatic picks up to three decisions. Check topics to see all matches across the selected categories."))
+            .child(div().flex_none().flex().items_center().gap_1()
+                .child(button("Automatic", selected.is_none()).on_click(cx.listener(|this, _, _, cx| this.set_topics(None, cx))))
+                .child(button("Select all", false).on_click(cx.listener(|this, _, _, cx| this.set_topics(Some(Topic::ALL.into_iter().collect()), cx))))
+                .child(button("Clear", false).on_click(cx.listener(|this, _, _, cx| this.set_topics(Some(BTreeSet::new()), cx)))))
+            .child(list)
+            .child(div().flex_none().pt_2().border_t_1().border_color(rgb(theme::BORDER))
+                .child(format!("{count} Focus step{}", if count == 1 { "" } else { "s" }))
+                .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED))
+                    .child("Topics can overlap. Applies to all projects. Continuous still shows the full diff.")))
+            .into_any_element()
+    }
+
+    /// Snap to a context size and save on release.
     pub fn context_slider(lines: u32, cx: &mut Context<Self>) -> Entity<SliderState> {
         let slider = cx.new(|_| {
             SliderState::new()
@@ -50,6 +161,9 @@ impl Workspace {
     }
 
     pub fn settings_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.topics_open {
+            return Some(self.topic_picker(cx));
+        }
         if !self.settings_open {
             return None;
         }
@@ -102,6 +216,9 @@ impl Workspace {
                 .top(px(48.))
                 .right(px(12.))
                 .w(px(320.))
+                .id("workspace-settings")
+                .max_h(relative(0.83))
+                .overflow_y_scroll()
                 .occlude()
                 .flex()
                 .flex_col()
@@ -148,6 +265,23 @@ impl Workspace {
                     "Text art that shows what agents are doing",
                     lotus,
                 ))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("Focus topics")
+                        .child(
+                            button("Choose topics", false)
+                                .text_color(rgb(theme::ACCENT))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings_open = false;
+                                    this.topics_open = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
                 .child(
                     div()
                         .flex()

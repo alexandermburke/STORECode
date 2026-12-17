@@ -1,4 +1,4 @@
-//! Opt-in UI timing probe. Never launches commands or changes the checkout.
+//! Optional UI timings. No commands or checkout changes.
 use super::*;
 use std::time::Instant;
 

@@ -1,4 +1,4 @@
-//! Bind asynchronous image selection to the original project and editor.
+//! Send each image back to the project and editor that opened the picker.
 use super::*;
 use crate::input_images::{Attachment, Source};
 use anyhow::Context as _;
@@ -163,8 +163,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let dock = &mut this.projects[index].dock;
-                // A shell can start while the picker is open. Always release the
-                // original loading state, even if the draft is temporarily busy.
+                // A shell can start mid-pick. Clear the original loading flag either way.
                 let draft = match target {
                     Target::Team => Some(&mut dock.team_images),
                     Target::Reply => Some(&mut dock.reply_images),

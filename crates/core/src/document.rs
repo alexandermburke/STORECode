@@ -1,7 +1,6 @@
-//! Markdown documents that open as a formatted page instead of code.
+//! Open Markdown as a formatted page.
 
-/// Prose that is read, not reviewed. It gets no review mark and never counts
-/// as pending. MDX and plain text stay tracked, since both can drive a build.
+/// Skip review marks and counts for prose. Keep MDX and text files since builds can use them.
 pub fn untracked(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         ["md", "markdown", "mdown", "mkd", "rst", "adoc"]
@@ -10,8 +9,7 @@ pub fn untracked(path: &str) -> bool {
     })
 }
 
-/// What kind of document a path is, or `None` for code and other files.
-/// Instructions for agents and planning documents get their own label.
+/// Label agent instructions and plans separately. Return `None` for non-documents.
 pub fn document(path: &str) -> Option<&'static str> {
     let path = path.replace('\\', "/").to_lowercase();
     let name = path.rsplit('/').next().unwrap_or(&path);
@@ -53,16 +51,15 @@ pub fn document(path: &str) -> Option<&'static str> {
     Some("Document")
 }
 
-/// Where a link in a document leads.
+/// Document link destination.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
     Web,
-    /// A repository-relative file.
+    /// File relative to the repo root.
     File(String),
 }
 
-/// Resolve a link from the document at `from`. Other schemes and paths that
-/// leave the repository lead nowhere, so a document cannot start a program.
+/// Resolve links relative to the document. Allow only HTTP(S) and files inside the repo.
 pub fn link(from: &str, url: &str) -> Option<Target> {
     if url.starts_with("https://") || url.starts_with("http://") {
         return Some(Target::Web);

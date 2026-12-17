@@ -1,4 +1,4 @@
-//! Keep the same source line in view across snapshots of a diff with a fixed base.
+//! Keep the same line in view as the diff refreshes against a fixed base.
 use crate::diff::DiffLine;
 use std::{cmp::Reverse, collections::HashSet, mem::discriminant};
 
@@ -16,15 +16,14 @@ fn key(line: &DiffLine) -> Option<Key<'_>> {
     }
 }
 
-/// Return a row in the new diff. Headers have no source identity. If the
-/// anchored line vanished, prefer the next surviving line on a distance tie.
+/// Find the new row. Skip headers. If the line is gone, break ties in favor of the next line.
 pub fn match_line(old: &[DiffLine], new: &[DiffLine], old_index: usize) -> Option<usize> {
     let target = key(old.get(old_index)?)?;
     if let Some(index) = locate(old, old_index, new, target) {
         return Some(index);
     }
 
-    // Index once on a miss instead of rescanning the diff for every lost row.
+    // Index once on a miss so we don't rescan for each lost row.
     let surviving: HashSet<_> = new.iter().filter_map(key).collect();
     let (index, nearest) = old
         .iter()
@@ -40,8 +39,7 @@ fn locate(old: &[DiffLine], i: usize, new: &[DiffLine], target: Key<'_>) -> Opti
         .enumerate()
         .filter(|(_, line)| key(line) == Some(target))
         .min_by_key(|&(j, line)| {
-            // Look only two rows each way. Long runs of blank or repeated
-            // lines must not turn into a full comparison per candidate.
+            // Check two rows each way to keep repeated lines cheap.
             let shared = [-2, -1, 1, 2]
                 .into_iter()
                 .filter(|&offset| {

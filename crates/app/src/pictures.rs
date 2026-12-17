@@ -1,4 +1,4 @@
-//! Show image files, with the starting version beside a changed one.
+//! Compare the original and current images side by side.
 use super::*;
 use crate::controls::icon_button;
 use crate::view::button;
@@ -11,11 +11,11 @@ pub struct Picture {
     label: &'static str,
     bytes: usize,
     image: Arc<Image>,
-    /// Width and height, once decoded.
+    /// Decoded dimensions.
     size: Option<(i32, i32)>,
 }
 
-/// Images the app can draw. SVG is also text, so it keeps its editor.
+/// Supported image formats. SVGs also open as text.
 pub fn format(path: &str) -> Option<ImageFormat> {
     let (_, extension) = path.rsplit_once('.')?;
     Some(match extension.to_lowercase().as_str() {
@@ -31,7 +31,7 @@ pub fn format(path: &str) -> Option<ImageFormat> {
     })
 }
 
-/// Images without text, which have no other way to be seen.
+/// Images that only open in preview.
 pub fn raster(path: &str) -> bool {
     format(path).is_some_and(|format| format != ImageFormat::Svg)
 }
@@ -45,7 +45,7 @@ fn file_size(bytes: usize) -> String {
 }
 
 impl Workspace {
-    /// Read the image in view. Also runs after a change on disk.
+    /// Load the current image and refresh it after disk changes.
     pub fn load_pictures(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(format) = format(&path) else {
             return;
@@ -90,7 +90,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Note image sizes, and free decoded images that left the screen.
+    /// Track dimensions and free images that left the screen.
     pub fn track_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut shown = Vec::new();
         let source = self.projects[self.active].source.as_mut();
@@ -181,9 +181,9 @@ impl Workspace {
                         .min_h_0()
                         .overflow_hidden()
                         .rounded(px(8.))
-                        // A middle gray keeps both dark and light art visible.
+                        // Gray keeps light and dark images visible.
                         .bg(rgb(0x4a4a4a))
-                        // A fixed box, or the image's own shape sets its height.
+                        // Use the fixed height or follow the aspect ratio.
                         .child(
                             div()
                                 .absolute()

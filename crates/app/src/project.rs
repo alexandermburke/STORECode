@@ -1,12 +1,13 @@
-//! Per-project view state. File identities survive changes to sort order.
+//! Keep project state tied to files even when the sort order changes.
 use gpui_kit::{px, ListAlignment, ListOffset, ListState, UniformListScrollHandle};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
 };
 use store_code_core::review::ReviewStatus;
-use store_code_git::plan::{shortlist, Pick};
+use store_code_git::plan::{shortlist, topic_picks, Pick};
+use store_code_git::topics::Topic;
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 use store_code_git::{related::Related, surround};
 
@@ -24,18 +25,18 @@ pub struct SourcePreview {
     pub scroll: UniformListScrollHandle,
     pub path: String,
     pub lines: Vec<String>,
-    /// Syntax colors for each line.
+    /// Per-line syntax colors.
     pub spans: Vec<Spans>,
-    /// Show the project's edit buffer for this path.
+    /// Edit this file in its project buffer.
     pub editing: bool,
-    /// Show Markdown as a formatted page instead of the editor.
+    /// Render Markdown in read mode.
     pub reading: bool,
-    /// Show the file as an image. Empty while it loads.
+    /// Image preview. Empty until loaded.
     pub pictures: Option<Vec<crate::pictures::Picture>>,
     pub message: Option<String>,
 }
 
-/// One step of one version of the review: generation, since review, path, block.
+/// Step key (generation, Since review flag, path, block).
 pub type StepKey = (u64, bool, String, usize);
 
 pub struct Project {
@@ -47,12 +48,13 @@ pub struct Project {
     pub block: usize,
     pub expanded: bool,
     pub local_checks: bool,
+    pub focus_topics: Option<BTreeSet<Topic>>,
     pub focus_scroll: ListState,
-    /// Extra lines shown on each side of the change in Focus.
+    /// Focus context lines on each side.
     pub context: u32,
-    /// The rows Focus draws for the selected step.
+    /// Visible rows for the selected step.
     pub view: surround::View,
-    /// Files connected to the step they were found for.
+    /// Related files keyed by step.
     pub related: Option<(StepKey, Vec<Related>)>,
     pub relating: bool,
     pub file_scroll: UniformListScrollHandle,
@@ -60,7 +62,7 @@ pub struct Project {
     pub revision: Option<String>,
     pub changes: Changeset,
     pub scanning: bool,
-    /// When the last scan started.
+    /// Start of the last scan.
     pub scanned: std::time::Instant,
     pub watch: Option<ReviewWatch>,
     pub pending: Arc<AtomicBool>,
@@ -76,25 +78,25 @@ pub struct Project {
     pub feedback: crate::feedback::Feedback,
     pub notes_open: bool,
     pub notes_edit: Option<crate::review_notes::NotesEdit>,
-    /// Removed from the sidebar. The slot stays so pending jobs keep their index.
+    /// Keep the closed project's slot for pending jobs.
     pub closed: bool,
-    /// Visible rows of the Folder view.
+    /// Visible folder rows.
     pub tree: Vec<store_code_core::tree::Row>,
-    /// Folders the user opened or closed, flipping their default.
+    /// Folders toggled from their default state.
     pub opened: HashSet<String>,
-    /// Open folders were restored from the last session.
+    /// Open folders restored from the last session.
     pub restored: bool,
-    /// Open editors by path. Unsaved ones stay until saved or discarded.
+    /// Keep unsaved buffers by path until saved or discarded.
     pub buffers: HashMap<String, Buffer>,
-    /// The open file may have changed on disk.
+    /// Check for changes on disk.
     pub reload: bool,
     pub syntax: HashMap<String, FileSyntax>,
-    /// Paths on screen that need fresh syntax colors.
+    /// Visible files due for syntax highlighting.
     pub uncolored: RefCell<HashSet<String>>,
     pub coloring: bool,
-    /// Git-ignored entries shown greyed out, folders with a trailing slash.
+    /// Dim ignored entries. A trailing slash marks a folder.
     pub ignored: Vec<String>,
-    /// Ignored folders whose children are already listed.
+    /// Ignored folders already loaded.
     pub loaded: HashSet<String>,
 }
 
@@ -102,8 +104,7 @@ impl Project {
     pub fn new(path: PathBuf) -> Self {
         Self {
             #[cfg(any(windows, target_os = "macos"))]
-            // A command from another computer or a previous process must
-            // never match a project just because it occupies the same slot.
+            // A reused slot must reject stale commands and commands for another computer.
             phone_id: getrandom::u64().expect("Project identity requires OS randomness"),
             all_files: false,
             source: None,
@@ -111,6 +112,7 @@ impl Project {
             block: 0,
             expanded: false,
             local_checks: false,
+            focus_topics: None,
             focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
             context: 0,
             view: Default::default(),
@@ -158,8 +160,7 @@ impl Project {
         self.buffers.values().filter(|b| b.keep()).count()
     }
 
-    /// Syntax colors for one diff line. Ask for fresh ones when they are
-    /// missing or stale.
+    /// Get line colors and request a refresh if they're stale or missing.
     pub fn code_spans(&self, path: &str, line: &DiffLine) -> Spans {
         let file = self.syntax.get(path);
         if file.is_none_or(|f| f.version != (self.mark_generation, self.since)) {
@@ -169,7 +170,7 @@ impl Project {
     }
 
     pub fn publish(&mut self, changes: Changeset) {
-        // An open editor stays in view while the review updates behind it.
+        // Keep the editor open through review updates.
         let editing = self.source.take_if(|s| s.editing);
         self.publish_review(changes);
         if editing.is_some() {
@@ -191,7 +192,7 @@ impl Project {
             let old = self.changes.diff(&section.path, self.since);
             let new = changes.diff(&section.path, self.since);
             let step = old.blocks.get(current_block)?;
-            // Follow the step's own rows. Remember how far the view sits from them.
+            // Save the scroll offset relative to the step's own rows.
             let own = focus_top.clamp(
                 self.view.step.start,
                 self.view
@@ -202,7 +203,7 @@ impl Project {
             );
             let line = step.rows.get(
                 own - self.view.step.start
-                    + if self.expanded {
+                    + if self.show_full_step() {
                         0
                     } else {
                         step.spotlight.start
@@ -213,7 +214,7 @@ impl Project {
             let dest = store_code_git::line_anchor::match_line(&old.lines, &new.lines, index)?;
             new.blocks.iter().enumerate().find_map(|(i, step)| {
                 let target = Some(dest.checked_sub(step.header)?);
-                let range = if self.expanded {
+                let range = if self.show_full_step() {
                     0..step.rows.len()
                 } else {
                     step.spotlight.clone()
@@ -238,7 +239,7 @@ impl Project {
         }
         self.changes = changes;
         self.rebuild_tree();
-        self.layout = ReviewLayout::new(&self.changes, self.since);
+        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
         let restore = |row| {
             crate::anchor::restore_row(
                 &old.positions(),
@@ -297,6 +298,31 @@ impl Project {
 
     pub fn active_block(&self) -> usize {
         self.block
+    }
+
+    /// Topic matches can fall outside a decision's highlighted lines.
+    pub fn show_full_step(&self) -> bool {
+        self.expanded || self.focus_topics.is_some()
+    }
+
+    pub fn set_focus_topics(&mut self, topics: Option<BTreeSet<Topic>>) {
+        if self.focus_topics == topics {
+            return;
+        }
+        let was_full = self.show_full_step();
+        self.focus_topics = topics;
+        self.layout
+            .update_picks(&self.changes, self.since, self.focus_topics.as_ref());
+        // Refresh the phone's cached Focus list too.
+        self.mark_generation += 1;
+        self.expanded = false;
+        if self.focused && self.source.is_none() {
+            if self.pick_position().is_none() {
+                self.open_first_pick();
+            } else if was_full != self.show_full_step() {
+                self.reset_focus();
+            }
+        }
     }
 
     pub fn picks(&self) -> &[Pick] {
@@ -390,14 +416,14 @@ impl Project {
         self.reset_focus();
     }
 
-    /// Lay out the selected step and bring it into view.
+    /// Lay out the step and scroll to it.
     pub fn reset_focus(&mut self) {
-        /// Surrounding rows kept above the step when it opens.
+        /// Context rows above the step on open.
         const LEAD: usize = 6;
         let view = self.selected_section().and_then(|s| {
             let diff = self.changes.diff(&s.path, self.since);
             let step = diff.blocks.get(self.block)?;
-            let shown = if self.expanded {
+            let shown = if self.show_full_step() {
                 0..step.rows.len()
             } else {
                 step.spotlight.clone()
@@ -421,14 +447,14 @@ impl Project {
         }
     }
 
-    /// The step Focus shows, while it is on screen.
+    /// Current step if visible in Focus.
     pub fn step_key(&self) -> Option<StepKey> {
         let shown = self.focused && !self.dock.orchestrate && self.error.is_none();
         let path = self.selected.clone().filter(|_| shown)?;
         Some((self.mark_generation, self.since, path, self.block))
     }
 
-    /// Files connected to the step on screen.
+    /// Files related to the visible step.
     pub fn related_files(&self) -> &[Related] {
         match &self.related {
             Some((key, files)) if self.step_key().as_ref() == Some(key) => files,
@@ -445,7 +471,7 @@ impl Project {
         self.source = None;
         if !self.changes.listed(path, self.since) {
             self.since = false;
-            self.layout = ReviewLayout::new(&self.changes, false);
+            self.layout = ReviewLayout::new(&self.changes, false, self.focus_topics.as_ref());
         }
         self.selected = Some(path.to_string());
         if self.focused {
@@ -483,7 +509,7 @@ impl Project {
         self.rebuild();
     }
 
-    /// Mark every file that still needs review at its displayed version.
+    /// Mark pending files at the versions on screen.
     pub fn mark_all(&mut self) {
         if self.error.is_some() {
             return;
@@ -501,7 +527,7 @@ impl Project {
         self.rebuild_tree();
     }
 
-    /// Lay out the Folder view from changed and unchanged files.
+    /// Build the tree from changed and unchanged files.
     pub fn rebuild_tree(&mut self) {
         let changes = &self.changes;
         let paths = changes
@@ -517,7 +543,7 @@ impl Project {
         );
     }
 
-    /// Open or close a folder in the Folder view.
+    /// Toggle the folder.
     pub fn toggle_folder(&mut self, path: &str) {
         if !self.opened.remove(path) {
             self.opened.insert(path.to_owned());
@@ -528,7 +554,7 @@ impl Project {
     pub fn rebuild(&mut self) {
         self.source = None;
         self.hunk = None;
-        self.layout = ReviewLayout::new(&self.changes, self.since);
+        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
         let target = self
             .selected
             .as_deref()
@@ -552,6 +578,7 @@ pub struct Section {
 
 #[derive(Default)]
 pub struct ReviewLayout {
+    pub topic_counts: BTreeMap<Topic, usize>,
     pub agent_count: usize,
     pub picks: Vec<Pick>,
     pub every: Vec<Pick>,
@@ -559,9 +586,9 @@ pub struct ReviewLayout {
     pub sections: Vec<Section>,
     pub rows: usize,
     pub reviewed: usize,
-    /// Files a reviewer can still mark. Excludes unavailable files.
+    /// Pending files available to mark.
     pub markable: usize,
-    /// Binary and other files without a text comparison.
+    /// Files without a text diff, including binaries.
     pub unreadable: usize,
     pub widest: usize,
     pub added: usize,
@@ -584,18 +611,23 @@ impl ReviewLayout {
             .map(|s| (s.path.as_str(), s.start))
             .collect()
     }
-    fn new(changes: &Changeset, since: bool) -> Self {
-        let mut layout = Self {
-            picks: shortlist(changes, since),
-            ..Default::default()
+    fn update_picks(&mut self, changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) {
+        self.picks = match topics {
+            Some(selected) => topic_picks(changes, since, selected),
+            None => shortlist(changes, since),
         };
-        layout.agent_count = layout.picks.partition_point(|p| {
+        self.agent_count = self.picks.partition_point(|p| {
             changes
                 .diff(&p.path, since)
                 .blocks
                 .get(p.block)
                 .is_some_and(|step| !step.notes.is_empty())
         });
+    }
+
+    fn new(changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) -> Self {
+        let mut layout = Self::default();
+        layout.update_picks(changes, since, topics);
         let mut width = 0;
         for file in changes.files() {
             let status = changes.status(&file.path);
@@ -613,6 +645,9 @@ impl ReviewLayout {
                 continue;
             }
             let diff = changes.diff(&file.path, since);
+            for topic in diff.blocks.iter().flat_map(|block| &block.topics) {
+                *layout.topic_counts.entry(*topic).or_default() += 1;
+            }
             layout
                 .every
                 .extend((0..diff.blocks.len().max(1)).map(|block| Pick {
@@ -654,6 +689,38 @@ impl ReviewLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topic_changes_keep_review_marks_and_the_full_diff() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        std::fs::write(dir.path().join("app.css"), ".title { color: blue; }")?;
+        std::fs::write(dir.path().join("sum.rs"), "let total = first + second;")?;
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        let full = project.layout.every.clone();
+        assert_eq!(project.layout.topic_counts.get(&Topic::Ui), Some(&1));
+        assert!(project.picks().is_empty());
+        project.set_focus_topics(Some(BTreeSet::from([Topic::Ui])));
+        assert_eq!(project.selected.as_deref(), Some("app.css"));
+        assert_eq!(project.picks().len(), 1);
+        assert_eq!(project.layout.markable, 2);
+        project.mark("app.css");
+        assert!(project.picks().is_empty());
+        project.set_focus_topics(Some(BTreeSet::from([Topic::Ui, Topic::Math])));
+        assert_eq!(project.selected.as_deref(), Some("sum.rs"));
+        assert_eq!(project.changes.status("app.css"), ReviewStatus::Reviewed);
+        project.since = false;
+        project.rebuild();
+        assert_eq!(project.picks().len(), 2);
+        project.set_focus_topics(None);
+        assert!(project.picks().is_empty());
+        assert_eq!(project.layout.every, full);
+        assert_eq!(project.layout.reviewed, 1);
+        Ok(())
+    }
 
     #[test]
     fn agent_choices_and_independent_checks_are_separate_and_fall_back() {

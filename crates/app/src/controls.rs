@@ -1,4 +1,4 @@
-//! Small shared controls for the review and terminal toolbars.
+//! Shared review and terminal controls.
 use crate::motion::{hover, Hover};
 use crate::theme;
 use gpui_kit::{

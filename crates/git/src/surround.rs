@@ -1,5 +1,4 @@
-//! Show more of the file around one Focus step. The step itself, its priority
-//! and its notes never change. Only the window around it grows.
+//! Expand the context around a Focus step. Keep the step, priority and notes intact.
 use crate::{
     changeset::FileDiff,
     diff::DiffLine,
@@ -7,12 +6,12 @@ use crate::{
 };
 use std::ops::Range;
 
-/// Extra lines the reviewer can ask for on each side of a change.
+/// Extra lines on each side.
 pub const STOPS: [u32; 8] = [0, 3, 5, 10, 20, 40, 80, WHOLE];
-/// Show the whole file.
+/// Include the full file.
 pub const WHOLE: u32 = u32::MAX;
 
-/// The closest stop to a saved setting.
+/// Nearest stop to the saved setting.
 pub fn stop(lines: u32) -> usize {
     (0..STOPS.len())
         .min_by_key(|&i| STOPS[i].abs_diff(lines))
@@ -27,12 +26,12 @@ pub fn stop_label(lines: u32) -> String {
     }
 }
 
-/// Rows ready to draw. Row indices point into `lines`.
+/// Display rows indexed into `lines`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct View {
     pub lines: Vec<DiffLine>,
     pub rows: Vec<FocusRow>,
-    /// The rows that belong to the step. The others surround it.
+    /// Step rows, excluding added context.
     pub step: Range<usize>,
 }
 
@@ -45,15 +44,14 @@ fn numbers(line: &DiffLine) -> (Option<usize>, Option<usize>) {
     }
 }
 
-/// First and last line number on one side.
+/// First and last line on one side.
 fn span(numbers: impl Iterator<Item = Option<usize>>) -> Option<(usize, usize)> {
     numbers.flatten().fold(None, |span, n| {
         Some(span.map_or((n, n), |(a, b): (usize, usize)| (a.min(n), b.max(n))))
     })
 }
 
-/// Widen `shown`, a range of the step's rows, by `radius` rows on each side.
-/// Unchanged lines between hunks come from `before`, the text the diff started from.
+/// Expand `shown` by `radius` rows per side. Read unchanged lines between hunks from `before`.
 pub fn surround(
     diff: &FileDiff,
     block: usize,

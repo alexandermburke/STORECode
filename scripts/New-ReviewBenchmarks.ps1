@@ -1,4 +1,4 @@
-# Prepare the four Windows comparison projects described in docs/benchmarks.md.
+# Set up the four Windows projects in docs/benchmarks.md.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Destination,
@@ -13,7 +13,7 @@ $draft = $baseText.Replace('old ', 'new ')
 $revision = $draft.Replace("new 25`n", "updated 25`n")
 $names = 1..100 | ForEach-Object { '{0:000}.txt' -f $_ }
 
-# Never let an inherited Git environment redirect these writes into another checkout.
+# Clear inherited Git settings so writes stay in this checkout.
 foreach ($name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY') {
     if ([Environment]::GetEnvironmentVariable($name)) { throw "Unset $name before running this script." }
 }
@@ -25,7 +25,7 @@ function Invoke-FixtureGit([string]$Folder, [string[]]$Arguments) {
 }
 
 if ($Action -eq 'Create') {
-    # No -Force. A repeated run must never initialize or stage an existing directory.
+    # Skip -Force so reruns can't reuse an existing folder.
     New-Item -ItemType Directory -Path $root | Out-Null
     foreach ($number in 1..4) {
         $repo = Join-Path $root "repo-$number"
@@ -61,7 +61,7 @@ if ($Action -eq 'Create') {
     return
 }
 
-# Only the re-review scenario changes the fixture. Leave unrelated edits alone.
+# Only re-review edits the fixture. Keep unrelated edits.
 $repo = Join-Path $root 'repo-1'
 $file = Join-Path $repo '005.txt'
 $gitDir = Join-Path $repo '.git'
@@ -85,7 +85,7 @@ if (!$utf8.GetString([IO.File]::ReadAllBytes($file)).Equals($expected)) {
     throw "Unexpected contents in $file. No changes made."
 }
 
-# Publish one complete edit so the file watcher never reads a partial write.
+# Write once so the watcher sees the full edit.
 $temp = Join-Path $gitDir ([IO.Path]::GetRandomFileName())
 try {
     [IO.File]::WriteAllText($temp, $replacement, $utf8)

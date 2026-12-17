@@ -1,5 +1,4 @@
-//! Syntax colors for diffs. Whole files are parsed on a worker, then split by
-//! line. A row uses its colors only when the line text still matches.
+//! Parse files in the background. Reuse colors only while the line still matches.
 use gpui_kit::component::{
     highlighter::{HighlightTheme, SyntaxHighlighter},
     Rope,
@@ -12,7 +11,7 @@ use store_code_git::diff::DiffLine;
 pub type Spans = Vec<(Range<usize>, HighlightStyle)>;
 
 const MAX_BYTES: usize = 512 * 1024;
-/// Files kept before stale entries are dropped.
+/// File limit before clearing stale entries.
 pub const CACHED_FILES: usize = 64;
 
 pub struct Line {
@@ -21,7 +20,7 @@ pub struct Line {
 }
 
 pub struct FileSyntax {
-    /// Review generation and comparison mode the colors were built for.
+    /// Review generation and mode for these colors.
     pub version: (u64, bool),
     pub before: Vec<Line>,
     pub after: Vec<Line>,

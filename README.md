@@ -4,7 +4,9 @@
 
 # STORE Code
 
-**A free, open source code editor for reviewing what Claude Code and Codex wrote.**
+**A free, open source editor for reviewing code as Claude Code and Codex write it.**
+
+Use your existing CLIs, subscriptions and MCP servers. **STORE Code adds no fees.**
 
 Built in Rust by STORE Management LLC. No telemetry.
 
@@ -15,16 +17,26 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 [**Download for Windows**](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip) · [**Download macOS preview**](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
 
-[Features](#features) · [Performance](#performance) · [Get started](#get-started) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
+[Features](#features) · [Get started](#get-started) · [CLI setup](#set-up-claude-code-and-codex) · [iPhone](#iphone-control-for-windows-and-macos) · [Performance](#performance) · [Compare](#how-it-compares) · [FAQ](#faq) · [Shortcuts](#shortcuts) · [Privacy](#privacy)
 
 </div>
 
-![Starting a team of four agents, then watching their progress in Orchestrate until one has a question](.github/images/orchestrate.gif)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/orchestrate.avif">
+  <img src=".github/images/stills/orchestrate.webp" alt="Starting a team of four agents, then watching their progress in Orchestrate until one has a question" width="100%">
+</picture>
 
-STORE Code is a code editor for Windows and macOS built around code review.
-Claude Code and Codex run in its terminals. Their edits show up as diffs while
-they work. STORE Code remembers which files you have already read. When an
-agent touches one of those files again, it goes back in the queue.
+**Already use Claude Code or Codex in your terminal?** Open a Git project in
+STORE Code on Windows or macOS and choose **New → Claude** or **New → Codex**.
+The built-in terminal launches the official command-line tool (CLI) installed
+on your computer. If the CLI already works in that project, skip setup. It
+uses your existing sign-in, preferences, project instructions and MCP servers.
+When you [sign in with your Claude or ChatGPT subscription](#do-i-need-an-api-key),
+agent sessions count toward that plan’s usage limits.
+
+Watch the edits appear as diffs while the agents work. STORE Code remembers
+which files you have reviewed. When an agent changes one, it goes back in the
+queue.
 
 It works as an alternative to VS Code, Zed or T3 Code if most of your day is
 reading agent changes. It also runs fine next to any of them.
@@ -40,7 +52,10 @@ a file reviewed shrinks that list. Routine edits can leave Focus empty.
 **Continuous** shows the full diff. On iPhone, use **Pending** for the rest
 of the queue and **All changes** to revisit reviewed files.
 
-![Stepping through the highest priority changes, marking files reviewed and switching to Continuous](.github/images/focus.gif)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/focus.avif">
+  <img src=".github/images/stills/focus.webp" alt="Reviewing a checkout transaction in Focus, marking the file reviewed and scrolling through the remaining changes in Continuous" width="100%">
+</picture>
 
 ### Running several agents
 
@@ -49,7 +64,10 @@ mix. The **Orchestrate** page shows who is stuck, who is done and which checks
 failed. It also flags files that two agents are both editing. If an agent has a
 question, you can answer it there.
 
-![Answering an agent that asks how two discounts should combine, then the team finishing](.github/images/question.gif)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/question.avif">
+  <img src=".github/images/stills/question.webp" alt="Answering an agent that asks how two discounts should combine, then the team finishing" width="100%">
+</picture>
 
 ### Editing
 
@@ -57,7 +75,10 @@ You can fix things yourself without switching apps. Files save automatically. If
 an agent changes a file while you are typing in it, you choose which version to
 keep.
 
-![Adding a line in the editor, then leaving a comment on the diff](.github/images/editor.gif)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/editor.avif">
+  <img src=".github/images/stills/editor.webp" alt="Capping a discount at 25% in the editor and requesting a regression test in a line comment" width="100%">
+</picture>
 
 ### Markdown
 
@@ -65,7 +86,10 @@ keep.
 instead of source. Click **Edit** to change them. They stay out of the review
 queue, and **All changes** still shows their diffs.
 
-![Reading AGENTS.md and a plan as formatted pages](.github/images/markdown.gif)
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/markdown.avif">
+  <img src=".github/images/stills/markdown.webp" alt="Opening AGENTS.md from the folder tree and switching a pricing plan between its formatted page and Markdown source" width="100%">
+</picture>
 
 ### Also included
 
@@ -75,7 +99,7 @@ queue, and **All changes** still shows their diffs.
 - Comments on changed lines that you send to an agent in one go.
 - Several projects open at once.
 
-The recordings use a demo project with scripted agents.
+The Mac walkthroughs use a demo project and scripted agents.
 
 ## Performance
 
@@ -105,12 +129,50 @@ running. To repeat the test, build the release app and run
 
 ## Get started
 
+### Set up Claude Code and Codex
+
+Install either CLI or both on the computer that runs STORE Code. Skip any
+tool you already use. Run the command for your operating system.
+
+| CLI | macOS Terminal with [Homebrew](https://brew.sh/) | Windows PowerShell with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/) |
+|---|---|---|
+| [Claude Code](https://code.claude.com/docs/en/quickstart) | `brew install --cask claude-code` | `winget install --id Anthropic.ClaudeCode -e` |
+| [Codex](https://github.com/openai/codex#installing-and-running-codex-cli) | `brew install --cask codex` | `winget install --id OpenAI.Codex -e` |
+
+Open a fresh terminal and sign in with the account that holds your plan.
+
+- For **Claude Code**, run `claude auth login` and complete the
+  [Claude sign-in](https://code.claude.com/docs/en/cli-reference) in your browser.
+- For **Codex**, run `codex login` and
+  [sign in with ChatGPT](https://developers.openai.com/codex/auth/) in your browser.
+
+Restart STORE Code, open your Git project, then choose **New → Claude** or
+**New → Codex** in the terminal panel. The paired iPhone uses those same
+desktop sessions.
+
 ### iPhone control for Windows and macOS
 
-Use the same revision for the desktop and iPhone apps. The native SwiftUI
-client requires iOS 17 or later. You can open and edit UTF-8 text and Markdown
-from Files on the phone. The selected desktop runs Git, terminals and agent
-CLIs.
+Review a diff, browse project files and check an agent’s terminal from
+your iPhone. Git, terminals and agent CLIs run on the paired computer.
+
+<p align="center">
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-review.avif">
+  <img src=".github/images/stills/iphone-review.webp" alt="Open a checkout diff in Focus and mark it reviewed" width="31%">
+</picture>
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-files.avif">
+  <img src=".github/images/stills/iphone-files.webp" alt="Browse the project folders and read the move-in plan" width="31%">
+</picture>
+<picture>
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-agents.avif">
+  <img src=".github/images/stills/iphone-agents.webp" alt="Check team progress and open a Codex terminal to see test results" width="31%">
+</picture>
+</p>
+
+The native SwiftUI app requires iOS 17 or later. Use the same revision for
+the desktop and iPhone apps. You can also open and edit UTF-8 text and
+Markdown directly from Files on your phone.
 
 1. Build the desktop from this checkout. On Windows use
    `cargo build --locked --release -p store_code` and open
@@ -183,6 +245,11 @@ latest update. The progress bar appears when agents report plan steps.
 **End without saving** can lose unfinished work. **Detach team** leaves
 independently started terminals running.
 
+On Windows and Mac, the status bar shows the five-hour and weekly account
+limits that Claude and Codex report. On iPhone they appear in **Projects** and
+**Agents**. The permissions button beside **Team** sets how much new agent
+sessions may do before they ask.
+
 The phone follows the selected computer’s active project. Switch between
 open projects, review focused steps or full file diffs, send line comments,
 mark versions, browse files, compare images, save text, start shells or teams,
@@ -202,7 +269,7 @@ with XcodeGen 2.46 using `xcodegen generate --spec ios/project.yml`.
 2. Unzip it and run `store-code.exe`.
 
 You need Windows 11 and [Git](https://git-scm.com/download/win). To run agents,
-install the Codex or Claude Code CLI and sign in. The app is not code signed
+follow [CLI setup](#set-up-claude-code-and-codex). The app is not code signed
 yet, so Windows may ask you to confirm the first launch. Each download has a
 SHA-256 file on the [release page](https://github.com/alexandermburke/STORECode/releases/tag/latest).
 
@@ -231,8 +298,8 @@ SHA-256 checksum in `target/macos/`.
 
 For development, run `cargo run` or `cargo run -- --base HEAD~1 ~/work/api`.
 The Mac build uses the same Rust workspace and GPUI views with Metal, native
-window controls and a login shell (zsh by default). Install and sign in to the
-Codex or Claude Code CLI to use agent tabs. The app searches the inherited
+window controls and a login shell (zsh by default). For agent tabs, follow
+[CLI setup](#set-up-claude-code-and-codex). The app searches the inherited
 PATH plus `~/.local/bin`, `~/.cargo/bin` and the standard Homebrew locations.
 For a custom CLI location, launch the executable from a shell with that PATH.
 
@@ -299,8 +366,21 @@ side and keep your VS Code extensions and debugger.
 
 ### Do I need an API key?
 
-STORE Code does not ask for one. It starts the Claude Code and Codex CLIs you
-already have, with whatever sign-in they use.
+**STORE Code is free.** Sign in with an eligible
+[Claude](https://code.claude.com/docs/en/costs) or
+[ChatGPT](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+plan to run agents without an API key. Each agent uses part of your plan’s
+allowance. Providers can charge separately for API usage or extra credits.
+
+### Do I need to reconnect my MCP servers?
+
+If your Model Context Protocol (MCP) servers already work in the
+[Claude Code](https://code.claude.com/docs/en/mcp) or
+[Codex](https://developers.openai.com/codex/mcp/) CLI for this project,
+you can keep using them without reinstalling them. STORE Code adds its own
+`store_code` server for agent coordination at launch. Tools
+configured only in another app may need CLI setup, and a server can still
+ask you to sign in again.
 
 ### Does it run on Linux?
 
@@ -337,7 +417,15 @@ cargo fmt --all
 
 <div align="center">
 
-© STORE Management LLC
+<a href="https://storestoragemanagement.com/">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/store-white.png">
+  <img src=".github/images/store-black.png" width="160" alt="STORE Management website">
+</picture>
+</a>
+
+© STORE Management LLC. Released under the [MIT License](LICENSE).
+Code in `vendor` keeps its own license. The STORE name and logo are not included.
 
 Codex is a product of OpenAI and Claude is a product of Anthropic. VS Code, Zed
 and T3 Code belong to their owners. STORE Code is not affiliated with any of them.

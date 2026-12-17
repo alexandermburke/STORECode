@@ -1,5 +1,4 @@
-//! Native notifications are hints. The caller drains a single dirty bit and
-//! refreshes from Git, so bursts and dropped OS events need no event replay.
+//! Collapse file events into one dirty flag. Rescan Git to pick up missed events.
 
 use crate::Repo;
 use anyhow::{Context, Result};
@@ -14,7 +13,7 @@ pub struct ReviewWatch {
 }
 
 impl ReviewWatch {
-    /// Start on a background thread. Dropping this handle stops observation.
+    /// Start on a worker. Drop the handle to stop watching.
     pub fn start(path: &Path, dirty: Arc<AtomicBool>) -> Result<Self> {
         let repo = Repo::discover(path)?;
         let dirs = repo.git(&[
@@ -40,8 +39,7 @@ impl ReviewWatch {
         )?;
         watcher.watch(&paths.root, RecursiveMode::Recursive)?;
 
-        // A linked worktree keeps its index and HEAD outside the worktree.
-        // The shared repository also owns the branch refs and packed-refs.
+        // Linked worktrees keep HEAD and the index elsewhere but share refs and packed-refs.
         if !paths.git.starts_with(&paths.root) {
             watcher.watch(&paths.git, RecursiveMode::NonRecursive)?;
         }
@@ -75,7 +73,7 @@ impl Paths {
                 return false;
             }
         }
-        // A move between trees can include both source and destination paths.
+        // Moves can report paths in both trees.
         event.paths.is_empty() || event.paths.iter().any(|path| self.relevant(path))
     }
 
@@ -154,8 +152,7 @@ mod tests {
         std::fs::create_dir(file.parent().unwrap())?;
         std::fs::write(&file, "original")?;
 
-        // Separate registrations prevent any duplicate write events from
-        // satisfying the deletion check.
+        // Use a fresh watch so duplicate writes can't pass the deletion check.
         for delete in [false, true] {
             let dirty = Arc::new(AtomicBool::new(false));
             let _watch = ReviewWatch::start(&src, dirty.clone())?;

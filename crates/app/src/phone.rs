@@ -1,5 +1,5 @@
-//! One paired phone controls the existing window. Keep all file I/O and JSON
-//! encoding on the transport thread. Only the UI thread may mutate GPUI entities.
+//! One phone controls the window. Keep I/O and JSON on the transport thread.
+//! Only the UI thread can change GPUI entities.
 mod attachments;
 mod qr;
 mod transport;
@@ -14,7 +14,7 @@ use store_code_core::{document::untracked, review::ReviewStatus};
 use store_code_git::{
     changeset::Changeset,
     diff::DiffLine,
-    plan::{file_level, shortlist},
+    plan::{file_level, shortlist, topic_picks},
     source_text::{SaveOutcome, SourceText},
     Repo,
 };
@@ -388,6 +388,7 @@ impl Workspace {
     ) -> Result<Work> {
         let index = self.active;
         if let Action::Snapshot { known } = request.action {
+            self.phone_seen = Some(std::time::Instant::now());
             let current = self.current();
             let projects:Vec<_>=self.projects.iter().filter(|p|!p.closed).map(|p|{
                 json!({"id":p.phone_id, "name":p.path.file_name().unwrap_or_default().to_string_lossy(),
@@ -396,16 +397,18 @@ impl Workspace {
             let mut state = json!({"projects":projects,"active":current.phone_id,"revision":current.mark_generation,
                 "base":current.changes.base,"loading":current.loading(),
                 "warning":current.error.as_ref().or(current.save_error.as_ref()).or(current.changes.storage_error.as_ref()),
+                "usage":usage_bar::phone_usage(self.usage, store_code_agents::limits::now()),
                 "dock":self.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
-            // Terminal polls are frequent. Only copy the checkout when its revision changes.
+            // Copy the checkout only when its revision changes.
             if !changed {
                 return Ok(ready(state));
             }
             let changes = current.changes.clone();
+            let topics = current.focus_topics.clone();
             return Ok(Box::new(move || {
-                state["review"] = review(&changes);
+                state["review"] = review(&changes, topics.as_ref());
                 Ok(state)
             }));
         }
@@ -521,7 +524,10 @@ impl Workspace {
     }
 }
 
-fn review(changes: &Changeset) -> Value {
+fn review(
+    changes: &Changeset,
+    topics: Option<&std::collections::BTreeSet<store_code_git::topics::Topic>>,
+) -> Value {
     let files: Vec<_> = changes
         .files()
         .iter()
@@ -534,11 +540,15 @@ fn review(changes: &Changeset) -> Value {
           "priority":file_level(path,&diff.blocks).label()})
         })
         .collect();
-    let focus: Vec<_> = shortlist(changes, true)
+    let focus: Vec<_> = match topics {
+        Some(selected) => topic_picks(changes, true, selected),
+        None => shortlist(changes, true),
+    }
         .into_iter()
         .map(|p| {
             let step = &changes.diff(&p.path, true).blocks[p.block];
-            json!({"path":p.path,"block":p.block,"question":step.question,"label":step.label,"priority":step.level().label()})
+            let (label, question) = step.focus_prompt(topics);
+            json!({"path":p.path,"block":p.block,"question":question,"label":label,"priority":step.level().label()})
         })
         .collect();
     json!({"files":files,"focus":focus,"unchanged":changes.unchanged})
@@ -684,11 +694,17 @@ mod tests {
                 "projects":[{"id":project,"name":"Test","branch":"main","pending":0}],
                 "revision":revision,"active":project,"base":"test","loading":false,
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
-                "review":review(&Changeset::default())
+                "review":review(&Changeset::default(), None)
             });
+            // Older desktops omit usage. Test both formats.
             if matches!(revision, 7 | 71) {
+                data["usage"] = json!([
+                    {"name":"Claude","windows":[],"note":"Usage appears later"},
+                    {"name":"Codex","windows":[{"label":"Weekly","used":21.0,"resets":"2h 0m"}],"note":null}
+                ]);
                 data["dock"]["goal"] = json!("Test release");
                 data["dock"]["outlook"] = json!({
+                    "result":{"notes":[{"name":"worker","text":"All tests pass"}],"failing":[]},
                     "headline":"1 agent working","eta":"Estimating","phase":"working",
                     "progress":{"done":1,"total":4},"goal":"Test release","updated":"Last update just now",
                     "now":[{"name":"worker","task":"Run tests"}],"more":0
@@ -724,7 +740,7 @@ mod tests {
         for revision in 2..=4 {
             respond(&rx, 1, revision)?;
         }
-        // Simulate losing Wi-Fi during a foreground poll without revoking access.
+        // Drop Wi-Fi mid-poll without revoking access.
         let lost = receive(&rx)?;
         ensure!(
             matches!(lost.request.action, Action::Snapshot { .. }),
@@ -741,7 +757,7 @@ mod tests {
             .send(Ok(ready(serde_json::Value::Null)))
             .ok()
             .context("Client quit")?;
-        // The host committed the mark but cannot supply a fresh list yet.
+        // The mark saved before the list could refresh.
         let refresh = receive(&rx)?;
         ensure!(
             matches!(refresh.request.action, Action::Snapshot { known: None }),

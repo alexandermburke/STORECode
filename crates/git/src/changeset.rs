@@ -1,5 +1,4 @@
-//! Snapshot the whole review away from the UI thread. A commit by the agent
-//! must never move the reviewer's starting point.
+//! Scan off the UI thread. Keep the original base across agent commits.
 use crate::{
     diff::{unified, DiffLine},
     guidance::Guide,
@@ -117,8 +116,8 @@ impl FileDiff {
 }
 
 impl Changeset {
-    /// Initialize encrypted history once on the background executor. Missing or
-    /// unreadable storage never prevents a local review or overwrites prior data.
+    /// Open encrypted history once on a worker. If it fails, keep the review local
+    /// and leave saved history alone.
     pub fn refresh_persistent(&mut self, path: &Path, revision: &str, task: &str) -> Result<bool> {
         self.refresh_at(path, revision, task, review_store::directory())
     }
@@ -159,7 +158,7 @@ impl Changeset {
         Ok(true)
     }
 
-    /// Run on a worker with a clone of the exact state displayed after a mark.
+    /// Save a clone of the displayed state on a worker right after marking.
     pub fn save_review(&self) -> Result<()> {
         if let Some(store) = &self.store {
             store.save(self.generation, &self.base, self.session.marks())?;
@@ -171,7 +170,7 @@ impl Changeset {
         self.generation
     }
 
-    /// Only publish a successful full scan. Keep the last marks on error.
+    /// Publish complete scans only. Keep prior marks on failure.
     pub fn refresh(&mut self, path: &Path, revision: &str) -> Result<bool> {
         let repo = Repo::discover(path)?;
         if self.base.is_empty() {
@@ -240,8 +239,7 @@ impl Changeset {
         self.session.status(path)
     }
 
-    /// Whether a file belongs in the review. The queue leaves out reviewed
-    /// files, documents, and files such as images that have no text to mark.
+    /// In Since review, only list pending or changed text files. Skip documents.
     pub fn listed(&self, path: &str, since: bool) -> bool {
         !since
             || (!untracked(path)
@@ -288,7 +286,7 @@ impl Changeset {
         }
     }
 
-    /// Mark every displayed version that still needs review.
+    /// Mark the remaining displayed versions.
     pub fn mark_all(&mut self) -> usize {
         let count = self.session.mark_all();
         if count > 0 {

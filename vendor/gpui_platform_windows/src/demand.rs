@@ -1,9 +1,6 @@
 //! Added by STORE Code to gpui_platform_windows 0.3.0 (Apache-2.0).
 //!
-//! The vsync thread used to invalidate every window on every screen refresh.
-//! Now it does so only while frames are wanted or input is arriving, and for a
-//! short while after. Otherwise it ticks slowly, which still notices a lost
-//! graphics device and picks up anything that asked for no frame.
+//! Redraw on input or frame requests. Idle ticks still catch missed frames and device loss.
 use parking_lot::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -11,9 +8,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSELAST, WM_SHOWWINDOW, WM_SIZE,
 };
 
-/// Keep the full rate this long after the last request or input.
+/// Stay at full speed this long after activity.
 const LINGER: Duration = Duration::from_millis(500);
-/// Time between ticks while nothing is wanted.
+/// Idle tick interval.
 const IDLE_TICK: Duration = Duration::from_millis(250);
 
 pub(crate) static DEMAND: FrameDemand = FrameDemand::new();
@@ -31,14 +28,13 @@ impl FrameDemand {
         }
     }
 
-    /// Ask for frames at the full rate from now on.
+    /// Resume full-rate redraws.
     pub(crate) fn request(&self) {
         *self.last.lock() = Some(Instant::now());
         self.changed.notify_all();
     }
 
-    /// Return at once while frames are wanted. Otherwise wait for a request or
-    /// the next idle tick.
+    /// Wait for input or the next idle tick unless frames are active.
     pub(crate) fn wait(&self) {
         let mut last = self.last.lock();
         if last.is_none_or(|at| at.elapsed() >= LINGER) {
@@ -47,9 +43,9 @@ impl FrameDemand {
     }
 }
 
-/// Messages that are likely to change what a window shows.
+/// Input that can trigger a redraw.
 pub(crate) fn is_activity(message: u32) -> bool {
-    // Pointer, touch and touchpad messages, WM_NCPOINTERUPDATE to DM_POINTERHITTEST.
+    // Pointer and touch input from WM_NCPOINTERUPDATE through DM_POINTERHITTEST.
     const POINTER: std::ops::RangeInclusive<u32> = 0x0241..=0x0250;
     matches!(
         message,

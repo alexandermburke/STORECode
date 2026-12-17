@@ -1,5 +1,4 @@
-//! Focus needs evidence in an edit. File risk, size and review status are
-//! independent signals and remain available in the complete review queue.
+//! Focus needs evidence in the edit. File risk, size and review status stay separate.
 #[derive(Clone, Copy)]
 pub(crate) struct Decision {
     pub label: &'static str,
@@ -84,8 +83,7 @@ impl Source {
         })
     }
 
-    // Only examine executable declarations and operations on changed rows.
-    // A UI string, a filename like AdminPanel or a generic branch is insufficient.
+    // Check executable changes only. Labels, filenames and generic branches aren't enough.
     pub fn decision(&self, text: &str) -> Option<Decision> {
         let text = text.trim();
         if text.is_empty()

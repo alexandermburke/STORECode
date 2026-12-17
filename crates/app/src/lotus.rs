@@ -1,7 +1,4 @@
-//! A faint text-art lotus behind Orchestrate, in the spirit of the Codex CLI
-//! welcome animation. Frames come from the app icon's petal paths, so the two
-//! always show the same flower. While agents work it turns into a picture of
-//! what they report, drawn from the bottom up as their plan steps finish.
+//! Orchestrate uses the app icon's petals. Agent scenes fill in as steps finish.
 use crate::sketch::{sample, Stage};
 use crate::splash::PETALS;
 use crate::theme;
@@ -12,37 +9,40 @@ use store_code_agents::scene::Scene;
 
 const COLUMNS: usize = 100;
 const ROWS: usize = 44;
-/// Frames in one open and close cycle, about eight seconds at the poll rate.
+/// One bloom takes about eight seconds.
 const CYCLE: usize = 88;
 const FONT: f32 = 11.;
 const LINE: f32 = 13.;
 const OPACITY: f32 = 0.34;
-/// Fainter behind a list of agents, so text stays easy to read.
+/// Dim the art behind text.
 const BEHIND_TEXT: f32 = 0.13;
-/// In the empty space beside the text.
+/// Opacity beside the text.
 const BESIDE_TEXT: f32 = 0.4;
-/// Widest text column in Orchestrate, and the room the art needs next to it.
+/// Max text width and space for the art.
 pub const TEXT_WIDTH: f32 = 1080.;
 pub const ART_WIDTH: f32 = 700.;
-/// Light to dense, so the moving light reads as depth.
+/// Lightest to darkest.
 const SHADES: [char; 8] = ['.', ':', '-', '=', '+', '*', '%', '#'];
-/// How many of the lightest shades unfinished petals use.
+/// Shades for unfinished petals.
 const SKETCH: usize = 2;
-/// Shades for the finished part of a picture, with more steps for rounding.
+/// Extra shades for the filled area.
 const SOLID: [char; 10] = ['.', ':', '-', '=', '+', '*', 'o', '%', '#', '@'];
-/// The picture layer for backgrounds such as a page.
+/// Background layer.
 const PAPER: usize = 3;
-/// Picture colors by layer. The flower's own purples are too dark for outlines.
+/// Keep outlines brighter than the original purple.
 const PICTURE: [u32; 4] = [0xffb070, 0xf77983, 0xe56aa5, 0xc07ad0];
-/// The bottom of the flower, where every petal is attached.
+/// Ivory center with warm cream petals.
+const DONE_PETALS: [u32; PETALS.len()] = [0xfffbed, 0xffefcf, 0xecd6b5, 0xcab394];
+const DONE_START: usize = PETALS.len() + PICTURE.len();
+/// Shared base of the petals.
 const ROOT: (f32, f32) = (64., 108.);
 
 type Point2 = (f32, f32);
 
-/// One character and the petal layer it belongs to.
+/// Glyph and color index.
 type Cell = Option<(char, usize)>;
 
-/// Flatten an icon path. The icon uses absolute M, C, Q and Z commands.
+/// Flatten the icon's absolute M, C, Q and Z paths.
 fn outline(path: &str) -> Vec<Point2> {
     let mut spaced = String::new();
     for c in path.chars() {
@@ -114,41 +114,40 @@ fn contains(shape: &[Point2], (x, y): Point2) -> bool {
     inside
 }
 
-/// How open a petal layer is. Outer petals follow the center.
+/// Open the center first.
 fn bloom(tick: usize, layer: usize) -> f32 {
     let phase = (tick % CYCLE) as f32 / CYCLE as f32 - layer as f32 * 0.05;
     0.5 - 0.5 * (phase * TAU).cos()
 }
 
-/// Undo the petal's sway to find where a screen point falls in the icon.
+/// Map the moving petal back to the icon.
 fn unsway((x, y): Point2, layer: usize, open: f32) -> Point2 {
     let scale = 0.9 + 0.1 * open;
-    // Side petals fold up toward the center as the flower closes.
+    // Fold the sides inward.
     let angle = (1. - open) * 0.09 * layer as f32;
     let (sin, cos) = angle.sin_cos();
     let (dx, dy) = ((x - ROOT.0) / scale, (y - ROOT.1) / scale);
     (ROOT.0 + dx * cos + dy * sin, ROOT.1 - dx * sin + dy * cos)
 }
 
-/// A steady value from 0 to 1 for each character, so a change of picture
-/// scatters instead of sweeping.
+/// Give each cell a fixed transition point from 0 to 1.
 fn scatter(row: usize, column: usize) -> f32 {
     let mixed = (row * 7919 + column * 104_729) ^ (row * column * 31);
     (mixed.wrapping_mul(2_654_435_761) >> 7) as f32 % 997. / 997.
 }
 
-/// How one color layer covers a character, sampled on a small grid.
+/// Sample how much of the glyph this layer covers.
 struct Cover {
-    /// Share of the character, from 0 to 1.
+    /// Coverage from 0 to 1.
     share: f32,
-    /// Which way the mass lies, in icon units.
+    /// Offset in icon units.
     pull: Point2,
 }
 
 const ACROSS: usize = 3;
 const DOWN: usize = 4;
 
-/// The line that follows an edge, for the unfinished part of a picture.
+/// Trace the unfinished edge.
 fn line_glyph(cover: &Cover) -> char {
     let (x, y) = cover.pull;
     if x.abs() > 2.4 * y.abs() {
@@ -166,7 +165,7 @@ fn line_glyph(cover: &Cover) -> char {
     }
 }
 
-/// A character whose own shape matches a filled edge, as in `d8b` and `Y8P`.
+/// Match the filled edge to the glyph's shape.
 fn solid_glyph(cover: &Cover) -> char {
     let (x, y) = cover.pull;
     let small = cover.share < 0.4;
@@ -199,10 +198,10 @@ fn solid_glyph(cover: &Cover) -> char {
     }
 }
 
-/// One character of a picture. `built` is the finished part.
+/// Draw one cell. `built` fills it in.
 fn picture_cell(scene: Scene, (x, y): Point2, time: f32, built: bool) -> Cell {
     let (wide, tall) = (128. / COLUMNS as f32, 128. / ROWS as f32);
-    // Reach slightly past the character, so an edge between two still shows.
+    // Sample past the cell to catch edges between characters.
     let spot = |i: usize, j: usize| {
         let dx = ((i as f32 + 0.5) / ACROSS as f32 - 0.5) * wide * 1.25;
         let dy = ((j as f32 + 0.5) / DOWN as f32 - 0.5) * tall * 1.15;
@@ -244,11 +243,11 @@ fn picture_cell(scene: Scene, (x, y): Point2, time: f32, built: bool) -> Cell {
         return None;
     }
     let tone = |layer: usize| layer + PETALS.len();
-    // Soft bands of light sweep across, so every part keeps moving.
+    // Sweep light across the whole scene.
     let sweep = ((x + y * 0.6) / 110. - time * 2.).rem_euclid(1.);
     let sheen = (1. - (sweep - 0.5).abs() * 7.).max(0.);
     if !built {
-        // Unfinished work is a light line drawing with the same shapes inside.
+        // Sketch the unfinished part.
         if filled * 10 < total * 9 {
             let part = cover(&|_| true);
             return (part.share > 0.15).then(|| (line_glyph(&part), tone(main)));
@@ -276,7 +275,7 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
     let opens: [f32; PETALS.len()] = std::array::from_fn(|layer| bloom(tick, layer));
     let time = (tick % CYCLE) as f32 / CYCLE as f32;
     let morph = stage.morph();
-    // Pictures use most of the square, so progress maps onto that part.
+    // Map progress to the visible part of the square.
     let drawn = 120. - 112. * stage.fill;
     (0..ROWS)
         .map(|row| {
@@ -290,21 +289,24 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
                         stage.from
                     };
                     let built = stage.fill > 0.99 || y >= drawn;
-                    if scene != Scene::Lotus {
-                        return picture_cell(scene, (x, y), time, built);
-                    }
-                    // Mirrored petals share one outline on the left side.
+                    // Keep each scene's colors during transitions.
+                    let palette = match scene {
+                        Scene::Lotus => 0,
+                        Scene::Done => DONE_START,
+                        _ => return picture_cell(scene, (x, y), time, built),
+                    };
+                    // Mirror the left petal.
                     let left = (if x > 64. { 128. - x } else { x }, y);
                     let layer = (0..PETALS.len()).rev().find(|&layer| {
                         let at = if PETALS[layer].2 { left } else { (x, y) };
                         contains(&outlines[layer], unsway(at, layer, opens[layer]))
                     })?;
-                    // Rings of light move out from the base of the flower.
+                    // Move the light out from the base.
                     let distance = ((x - ROOT.0).powi(2) + (y - ROOT.1).powi(2)).sqrt();
                     let wave = 0.5 + 0.5 * (distance * 0.11 - time * TAU * 2. + layer as f32).sin();
                     let range = if built { SHADES.len() } else { SKETCH };
                     let shade = (wave * range as f32) as usize;
-                    Some((SHADES[shade.min(range - 1)], layer))
+                    Some((SHADES[shade.min(range - 1)], palette + layer))
                 })
                 .collect()
         })
@@ -312,14 +314,17 @@ fn frame(tick: usize, stage: &Stage) -> Vec<Vec<Cell>> {
 }
 
 fn color(layer: usize) -> Hsla {
+    if let Some(petal) = layer.checked_sub(DONE_START) {
+        return rgb(DONE_PETALS[petal]).into();
+    }
     if let Some(picture) = layer.checked_sub(PETALS.len()) {
-        return rgb(PICTURE[picture.min(PICTURE.len() - 1)]).into();
+        return rgb(PICTURE[picture]).into();
     }
     let hex = PETALS[layer].0.trim_start_matches('#');
     rgb(u32::from_str_radix(hex, 16).unwrap_or(theme::TEXT_FAINT)).into()
 }
 
-/// Text and color runs for one row, with one run per stretch of a petal.
+/// Group adjacent characters by color.
 fn line(cells: &[Cell]) -> StyledText {
     let mut text = String::with_capacity(COLUMNS);
     let mut runs: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
@@ -341,16 +346,16 @@ fn line(cells: &[Cell]) -> StyledText {
     }))
 }
 
-/// Where the art sits in Orchestrate.
+/// Backdrop placement.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// No agents, so nothing to read.
+    /// No agents yet.
     Alone,
     Behind,
     Beside,
 }
 
-/// The art at one tick, centered in its space. It never takes clicks.
+/// Center the art and let clicks pass through.
 pub fn backdrop(tick: usize, stage: &Stage, place: Place) -> impl IntoElement {
     let caption = (place == Place::Beside && !stage.shot.agent.is_empty()).then(|| {
         let agent = &stage.shot.agent;
@@ -406,7 +411,7 @@ pub fn backdrop(tick: usize, stage: &Stage, place: Place) -> impl IntoElement {
         }))
 }
 
-/// A still frame with the flower open, for reduced motion.
+/// Hold the lotus open for reduced motion.
 pub const STILL: usize = CYCLE / 2;
 
 #[cfg(test)]
@@ -430,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn finished_agents_use_the_same_bloom_in_cream() {
+        for tick in [0, CYCLE / 4, STILL] {
+            let done = picture(Scene::Done, None, tick);
+            for (normal, finished) in frame(tick)
+                .into_iter()
+                .flatten()
+                .zip(done.into_iter().flatten())
+            {
+                assert_eq!(
+                    finished,
+                    normal.map(|(c, layer)| (c, super::DONE_START + layer))
+                );
+            }
+        }
+        for (layer, hex) in super::DONE_PETALS.into_iter().enumerate() {
+            let cream = super::color(super::DONE_START + layer);
+            assert_eq!(cream, gpui_kit::Hsla::from(gpui_kit::rgb(hex)));
+            assert_ne!(cream, super::color(layer));
+            let [_, red, green, blue] = hex.to_be_bytes();
+            assert!(red >= green && green > blue && blue >= 0x90);
+        }
+    }
+
+    #[test]
     fn every_scene_is_visible_distinct_and_loops() {
         let mut seen = Vec::new();
         for scene in Scene::ALL {
@@ -442,8 +471,7 @@ mod tests {
         }
     }
 
-    /// Writes every picture as characters and colors, to check by eye.
-    /// Set `ART_DUMP` to a file path and run with `--ignored`.
+    /// Set `ART_DUMP` to a file path and run with `--ignored` to inspect the frames.
     #[test]
     #[ignore]
     fn dump_pictures() {
@@ -458,7 +486,7 @@ mod tests {
                     for cell in row {
                         let (c, tone) = cell.unwrap_or((' ', 0));
                         out.push(c);
-                        out.push((b'0' + tone as u8) as char);
+                        out.push(char::from_digit(tone as u32, 16).unwrap());
                     }
                     out.push('\n');
                 }
@@ -471,7 +499,7 @@ mod tests {
                     for cell in row {
                         let (c, tone) = cell.unwrap_or((' ', 0));
                         out.push(c);
-                        out.push((b'0' + tone as u8) as char);
+                        out.push(char::from_digit(tone as u32, 16).unwrap());
                     }
                     out.push('\n');
                 }

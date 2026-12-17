@@ -3,6 +3,7 @@ name = "store_code_terminal"
 description = "PTY sessions (portable-pty / ConPTY) with alacritty_terminal state."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

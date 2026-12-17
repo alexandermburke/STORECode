@@ -3,8 +3,7 @@ import Foundation
 import Network
 import Security
 
-/// Pin the certificate from the original pairing code on every TLS connection.
-/// Only the initial exchange sends the single-use code.
+/// Pin the original certificate on every TLS connection. Send the code once.
 @MainActor
 final class PhoneLink {
   private let connection: NWConnection
@@ -49,7 +48,7 @@ final class PhoneLink {
     let platform: String?
   }
 
-  /// Only initial pairing can return a new credential.
+  /// Only pairing issues a new credential.
   @discardableResult
   func connect(_ pair: Pairing, resuming: Bool = false) async throws -> Pairing? {
     let timeout = Task {
@@ -117,7 +116,7 @@ final class PhoneLink {
     return reply.data
   }
 
-  // A poll and a user action must never consume each other's replies.
+  // Keep poll replies separate from action replies.
   private func exchange(_ payload: Data) async throws -> Data {
     guard !stopped, payload.count <= 8 * 1024 * 1024 else {
       throw LinkError("Connection closed or message too large.")

@@ -63,7 +63,7 @@ struct Pairing: Codable {
     self.port = port
     pin = parts[3]
     token = parts[4]
-    platform = "macOS"  // A legacy saved code predates Windows support.
+    platform = "macOS"  // Older codes were macOS only.
     name = "Mac · \(host)"
   }
 }
@@ -101,8 +101,22 @@ struct Snapshot: Decodable {
   let loading: Bool
   let warning: String?
   let dock: Dock
+  let usage: [ProviderUsage]?
   var review: Review?
   var current: Project? { projects.first { $0.id == active } }
+}
+/// Older desktops omit provider limits.
+struct ProviderUsage: Decodable, Identifiable {
+  struct Window: Decodable, Identifiable {
+    let label: String
+    let used: Double
+    let resets: String?
+    var id: String { label }
+  }
+  let name: String
+  let windows: [Window]
+  let note: String?
+  var id: String { name }
 }
 struct Project: Decodable, Identifiable {
   let id: UInt64
@@ -120,8 +134,7 @@ struct Review: Decodable {
     return focus.filter { paths.contains($0.path) }
   }
 
-  // A successful mark acknowledges the whole file, even when several focus
-  // steps refer to it. Reopening and new edits get their steps from the host.
+  // Mark the whole file once. Get fresh steps from the host after edits or reopening.
   mutating func acknowledge(_ command: Command) {
     guard command.op == "mark" || command.op == "markAll" else { return }
     var marked = Set<String>()
@@ -194,6 +207,18 @@ struct AgentOutlook: Decodable {
   struct Activity: Decodable {
     let name, task: String
   }
+  struct FinalUpdate: Decodable {
+    struct Note: Decodable {
+      let name, text: String
+    }
+    struct Failure: Decodable {
+      let name, check: String
+      let detail: String?
+    }
+    let notes: [Note]
+    let failing: [Failure]
+  }
+  let result: FinalUpdate?
   let headline, eta, phase: String
   let goal, updated: String?
   let progress: Progress?
@@ -220,10 +245,14 @@ struct Terminal: Decodable, Identifiable {
 struct Message: Decodable, Identifiable {
   let id: UInt64
   let from, to, body: String
+  let sent_at_ms: Int64?
+  var sentAt: Date? {
+    sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+  }
 }
 struct Status: Decodable {
   let state, activity: String
-  let question: String?
+  let question, summary: String?
   let plan: [Step]?
   let checks: [Check]?
   let files: [String]?

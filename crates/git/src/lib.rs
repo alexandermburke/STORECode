@@ -1,8 +1,4 @@
-//! Git layer for STORE Code.
-//!
-//! Rule from the tech stack report: writes (worktree add/remove, commit, merge)
-//! go through the git CLI so behavior always matches real git. Fast reads can
-//! move to gitoxide (`gix`) later where profiling shows a need.
+//! Use the Git CLI for writes. Consider `gix` only for slow reads confirmed by profiling.
 
 pub mod changeset;
 pub mod context;
@@ -18,6 +14,7 @@ pub mod pairing;
 pub mod picture;
 pub mod plan;
 mod priority;
+mod project;
 pub mod related;
 mod review;
 mod review_store;
@@ -26,6 +23,7 @@ pub mod source_text;
 mod steps;
 pub mod surround;
 mod test_context;
+pub mod topics;
 pub mod watch;
 
 pub use review::ReviewFile;
@@ -34,13 +32,13 @@ use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A handle to a repository on disk.
+/// Local Git repository.
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
 }
 
-/// One entry from `git worktree list --porcelain`.
+/// One worktree from `git worktree list --porcelain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
     pub path: PathBuf,
@@ -49,7 +47,7 @@ pub struct Worktree {
 }
 
 impl Repo {
-    /// Open the repository that contains `path`.
+    /// Find the repo containing `path`.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
         let out = run_git(path.as_ref(), &["rev-parse", "--show-toplevel"])?;
         Ok(Self {
@@ -67,12 +65,13 @@ impl Repo {
 
     pub fn current_branch(&self) -> Result<String> {
         Ok(self
-            .git(&["rev-parse", "--abbrev-ref", "HEAD"])?
+            .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .or_else(|_| self.git(&["rev-parse", "--abbrev-ref", "HEAD"]))?
             .trim()
             .to_string())
     }
 
-    /// Create a worktree with a new branch based on `base`.
+    /// Create a worktree and branch from `base`.
     pub fn add_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<()> {
         let p = path.to_string_lossy();
         self.git(&["worktree", "add", "-b", branch, &p, base])?;
@@ -94,7 +93,7 @@ impl Repo {
         Ok(parse_worktree_list(&out))
     }
 
-    /// File contents at a revision, or `None` if it does not exist there.
+    /// Read the file at this revision. Return `None` if it's missing.
     pub fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>> {
         let sha = self.resolve_base(rev)?;
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", &sha, "--", path])?;

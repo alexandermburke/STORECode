@@ -1,18 +1,15 @@
-//! The opening splash. The lotus blooms from the center petal outward, the
-//! wordmark settles under it, then the cover fades to reveal the workspace.
-//! Projects load behind it, and a click skips it. Reduced motion never shows it.
+//! Bloom while projects load. Click to skip or use reduced motion.
 use crate::motion::{phase, INTRO};
 use crate::{theme, Workspace};
 use gpui_kit::*;
 use std::sync::{Arc, OnceLock};
 
-/// Size of the lotus in pixels.
+/// Lotus size in pixels.
 const LOTUS: f32 = 112.;
-/// Full width of the line under the wordmark.
+/// Full underline width.
 const RULE: f32 = 200.;
 
-/// The petals of `assets/store-code.svg` from the center outward: fill, path
-/// and whether the petal is mirrored to the other side.
+/// Center out from `assets/store-code.svg`. Each petal has a fill, path and mirror flag.
 pub const PETALS: [(&str, &str, bool); 4] = [
     (
         "#ff9b56",
@@ -36,20 +33,20 @@ pub const PETALS: [(&str, &str, bool); 4] = [
     ),
 ];
 
-/// One frame of the splash.
+/// Splash frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
-    /// Opacity of the cover over the workspace.
+    /// Cover opacity.
     pub cover: f32,
-    /// How far each petal layer has opened, center first.
+    /// Petal progress, center first.
     pub petals: [f32; PETALS.len()],
-    /// Wordmark entrance.
+    /// Wordmark progress.
     pub title: f32,
-    /// How far the line under the wordmark has drawn.
+    /// Underline progress.
     pub rule: f32,
-    /// Tagline and version entrance.
+    /// Tagline and version progress.
     pub detail: f32,
-    /// Workspace reveal progress under the fading cover.
+    /// Workspace fade-in.
     pub reveal: f32,
 }
 
@@ -74,7 +71,7 @@ fn petal_svg((fill, path, mirrored): (&str, &str, bool)) -> String {
     } else {
         String::new()
     };
-    // GPUI draws SVG images at twice this size, which keeps edges smooth.
+    // GPUI renders SVGs at 2x for smoother edges.
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="112" height="112" viewBox="0 0 128 128">{shape}{mirror}</svg>"#
     )
@@ -106,7 +103,7 @@ fn lotus() -> impl IntoElement {
                 ("splash-petal", i),
                 animation(),
                 move |d, t| {
-                    // Petals open from the base of the flower.
+                    // Open from the base.
                     let open = frame(t).petals[i];
                     let size = LOTUS * (0.8 + 0.2 * open);
                     d.opacity(open)
@@ -118,7 +115,7 @@ fn lotus() -> impl IntoElement {
         }))
 }
 
-/// The cover over the whole window.
+/// Full window overlay.
 pub fn overlay(cx: &mut Context<Workspace>) -> impl IntoElement {
     let title = div()
         .relative()

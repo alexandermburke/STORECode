@@ -1,16 +1,14 @@
-//! First-turn instructions for a named project team. Each prompt is one
-//! argument to a native CLI. Never interpolate these strings into shell code.
+//! Pass each agent's opening prompt as one CLI argument. Never put it in shell code.
 
 use anyhow::{ensure, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamPlan {
-    /// Lead first, then workers in launch order.
+    /// Lead, then workers in launch order.
     pub prompts: Vec<(String, String)>,
 }
 
-/// How agents in one checkout handle actions that affect all of them. Every
-/// connected agent gets this, with or without a team.
+/// All connected agents get the shared checkout rules, even outside a team.
 pub const TOGETHER: &str = "\
 Peers share this checkout. Announce shared actions without being asked: commit, push, pull, merge, \
 rebase, stash, branch switch, dependency or lockfile change, migration, repository-wide format or \
@@ -33,8 +31,12 @@ If the relay is unavailable, report the blocker instead of guessing assignments.
 When inbox mail is unread, STORE Code types one line starting with [STORE Code] into your \
 prompt. It only names message IDs and senders: call read_inbox and judge each message as usual. \
 Call report_status when you start, when a plan step changes, when you need the reviewer \
-(state needs_input with a question), after checks and when done. Send your whole plan, owned \
-files and every check with exact commands each time.";
+(state needs_input with a question), after checks and when done (state done with a summary). Send your whole plan, owned \
+files and every check with exact commands each time. For a question include a short suggested_reply \
+without assuming approval. Answer reviewer follow-ups directly via send_message to reviewer with \
+reply_to set to their message ID. Give the actual answer. For research, include specific findings, \
+source links and uncertainty. For plans, give ordered steps, reasons and acceptance checks. \
+Split long answers into numbered messages with the same reply_to.";
 
 fn valid_id(id: &str) -> bool {
     id.len() <= 64
@@ -61,8 +63,7 @@ impl TeamPlan {
             );
         }
 
-        // Leave room for provider options and Windows command-line quoting,
-        // which can double the length of a quote-heavy argument.
+        // Allow for CLI flags. Windows quoting can double the argument length.
         ensure!(!goal.trim().is_empty(), "Enter a team goal.");
         ensure!(
             goal.encode_utf16().count() <= 8192,
@@ -80,7 +81,8 @@ impl TeamPlan {
              Give spare workers independent read-only validation. Work in parallel on your portion.\n\
              Monitor replies with read_inbox and wait_for_message until each worker reports. \
              Resolve conflicts before reassigning files. Review and integrate the results, run the \
-             combined checks, then summarize changes, evidence and remaining blockers for the user.\n\n\
+             combined checks. In the final summary answer the latest request first. Preserve distinct \
+             findings and disagreements. Include the team's changes, evidence and blockers.\n\n\
              User goal:\n{goal}", workers.join(", ")
         ))];
         for worker in workers {
@@ -115,6 +117,7 @@ mod tests {
             assert!(prompt.contains("wait_for_message") && prompt.contains("timeout_seconds=20"));
             assert!(prompt.contains("STARTING") && prompt.contains("DONE"));
             assert!(prompt.contains("report_status") && prompt.len() <= 4096);
+            assert!(prompt.contains("reply_to") && prompt.contains("source links"));
             if i > 0 {
                 assert!(prompt.contains(&format!("from codex-1 to {id}")));
             }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local development install only. Xcode manages the selected account and profile.
+# Local dev only. Xcode handles signing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 || ! xcrun --find devicectl >/dev/null 2>&1; then

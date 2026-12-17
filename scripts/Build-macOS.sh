@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a native app and local distribution archive for the current Mac.
+# Build and zip the native app for this Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Darwin ]] || { echo "Run on macOS." >&2; exit 1; }

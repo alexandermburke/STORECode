@@ -1,37 +1,43 @@
-//! Orchestrate mode: what each agent is doing and what needs the reviewer.
-//! Built from facts the app holds (tab process state, relay messages, Git)
-//! and from agent reports, which stay labeled as reported and are cross-checked.
-//! Anything the agents have not reported stays unknown instead of guessed.
+//! Show agent activity and what needs review. Check reports against Git, tab state
+//! and relay messages. Leave missing details unknown.
 use crate::relay::{AgentState, CheckOutcome, Message, Status, StepState};
 use std::collections::{BTreeMap, HashMap};
 
-/// The human's relay identity.
+/// Reviewer's relay ID.
 pub const REVIEWER: &str = "reviewer";
 
-/// Sorted by what the reviewer must do, most urgent first.
+/// Most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
-    /// An unread message to the reviewer, or a reported question or blocker.
+    /// A running agent has a question.
     NeedsYou,
-    /// Reported done.
+    /// Blocked without a question.
+    Blocked,
+    /// Agent says it's done.
     ReadyForReview,
-    /// The process is running.
+    /// Still running.
     Working,
-    /// The process has exited.
+    /// Process ended.
     Exited,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [
+    pub const ALL: [Group; 5] = [
         Group::NeedsYou,
+        Group::Blocked,
         Group::ReadyForReview,
         Group::Working,
         Group::Exited,
     ];
 
+    pub fn needs_attention(self) -> bool {
+        matches!(self, Self::NeedsYou | Self::Blocked)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Group::NeedsYou => "Needs you",
+            Group::Blocked => "Blocked",
             Group::ReadyForReview => "Ready for review",
             Group::Working => "Working",
             Group::Exited => "Exited",
@@ -39,7 +45,7 @@ impl Group {
     }
 }
 
-/// One agent tab as the app sees it.
+/// One agent tab.
 pub struct Agent<'a> {
     pub name: &'a str,
     pub provider: &'a str,
@@ -53,28 +59,66 @@ pub struct Row {
     pub lead: bool,
     pub running: bool,
     pub group: Group,
-    /// One line from the newest message this agent sent or received.
+    /// Latest incoming or outgoing message preview.
     pub activity: Option<String>,
-    /// What the agent waits on: its question, or its newest unread message.
-    pub waiting: Option<String>,
-    /// Messages to the reviewer not yet opened in Orchestrate.
+    /// Latest unread message preview for the reviewer.
+    pub unread_preview: Option<String>,
+    /// Messages the reviewer hasn't opened in Orchestrate.
     pub unread: usize,
-    /// The agent's latest report, if any.
+    /// Latest status report, if any.
     pub status: Option<Status>,
 }
 
 impl Row {
-    /// The one line that matters most now: what the agent waits on, else what
-    /// it says it is doing, else its newest message.
+    /// Never imply approval when the agent didn't propose a reply.
+    pub fn suggested_reply(&self, messages: &[Message]) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        let question = self.group.needs_attention();
+        let last = messages.iter().rev().find(|m| {
+            (m.from == self.name && m.to == REVIEWER) || (m.from == REVIEWER && m.to == self.name)
+        });
+        if !question && last.is_none_or(|m| m.from == REVIEWER) {
+            return None;
+        }
+        if let Some(reply) = self
+            .status
+            .as_ref()
+            .and_then(|s| s.suggested_reply.as_ref())
+        {
+            return Some(reply.clone());
+        }
+        Some(
+            match self.group {
+                Group::NeedsYou => "Which option do you recommend and why?",
+                Group::Blocked => "What do you need from me to unblock this?",
+                _ => "Thanks for the update. What would you prioritize next and why?",
+            }
+            .into(),
+        )
+    }
+
+    /// Opening a message doesn't clear the question or blocker.
+    pub fn attention(&self) -> Option<&str> {
+        let status = self.status.as_ref()?;
+        match self.group {
+            Group::NeedsYou => status.question.as_deref(),
+            Group::Blocked => Some(&status.activity),
+            _ => None,
+        }
+    }
+
     pub fn headline(&self) -> String {
-        self.waiting
-            .clone()
+        self.attention()
+            .map(preview)
+            .or_else(|| self.unread_preview.clone())
             .or_else(|| self.status.as_ref().map(|s| one_line(&s.activity, 160)))
             .or_else(|| self.activity.clone())
             .unwrap_or_else(|| "No activity yet".into())
     }
 
-    /// Finished plan steps and the total, when a plan was reported.
+    /// Completed and total steps, if the agent shared a plan.
     pub fn progress(&self) -> Option<(usize, usize)> {
         let plan = &self.status.as_ref()?.plan;
         (!plan.is_empty()).then(|| {
@@ -93,8 +137,98 @@ impl Row {
     }
 }
 
-/// Rule-based reasons to look closer at a report. `changed` says whether Git
-/// shows the repository-relative path as changed in the working tree.
+/// One Team send. Each recipient gets a separate inbox ID.
+pub struct TeamRequest {
+    pub prompt: String,
+    pub sent: BTreeMap<String, u64>,
+}
+
+impl TeamRequest {
+    /// Keep multipart replies in order. Older clients can omit reply_to.
+    pub fn replies<'a>(&self, messages: &'a [Message]) -> Vec<&'a Message> {
+        let mut superseded = std::collections::HashSet::new();
+        let mut replies = Vec::new();
+        for m in messages {
+            if m.from == REVIEWER && self.sent.get(&m.to).is_some_and(|id| m.id > *id) {
+                superseded.insert(m.to.as_str());
+            }
+            let Some(&id) = self.sent.get(&m.from) else {
+                continue;
+            };
+            if m.to == REVIEWER
+                && m.id > id
+                && match m.reply_to {
+                    Some(parent) => parent == id,
+                    None => !superseded.contains(m.from.as_str()),
+                }
+            {
+                replies.push(m);
+            }
+        }
+        replies
+    }
+}
+
+/// Results reported by finished agents.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FinalUpdate {
+    /// Agent name and full update.
+    pub notes: Vec<(String, String)>,
+    /// Individual reports behind the lead's summary.
+    pub reports: Vec<(String, String)>,
+    /// Agent, failed check and reported reason.
+    pub failing: Vec<(String, String, Option<String>)>,
+}
+
+/// Use the lead's summary if available. Otherwise show each finished agent's full
+/// summary, latest message to the reviewer or final activity, in that order.
+pub fn final_update(rows: &[Row], messages: &[Message]) -> Option<FinalUpdate> {
+    let done: Vec<(&Row, &Status)> = rows
+        .iter()
+        .filter_map(|row| Some((row, row.status.as_ref()?)))
+        .filter(|(_, status)| status.state == AgentState::Done)
+        .collect();
+    if done.is_empty() {
+        return None;
+    }
+    let lead = done
+        .iter()
+        .find(|(row, status)| row.lead && status.summary.is_some());
+    let mut notes = Vec::new();
+    let mut reports = Vec::new();
+    for (row, status) in &done {
+        let text = status.summary.clone().unwrap_or_else(|| {
+            messages
+                .iter()
+                .rev()
+                .find(|m| m.from == row.name && m.to == REVIEWER)
+                .map_or_else(|| status.activity.clone(), |m| m.body.clone())
+        });
+        let target = if lead.is_some() && !row.lead {
+            &mut reports
+        } else {
+            &mut notes
+        };
+        target.push((row.name.clone(), text));
+    }
+    let failing = done
+        .iter()
+        .flat_map(|(row, status)| {
+            status
+                .checks
+                .iter()
+                .filter(|check| check.outcome == CheckOutcome::Fail)
+                .map(|check| (row.name.clone(), check.name.clone(), check.detail.clone()))
+        })
+        .collect();
+    Some(FinalUpdate {
+        notes,
+        reports,
+        failing,
+    })
+}
+
+/// Flag gaps in the report. `changed` checks repo-relative paths against Git's working tree.
 pub fn concerns(status: &Status, running: bool, changed: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     let failing: Vec<_> = status
@@ -147,7 +281,7 @@ fn involves(message: &Message, name: &str) -> bool {
     message.from == name || message.to == name || (message.to == "all" && message.from != name)
 }
 
-/// First line, trimmed and bounded, for list rows.
+/// Trim and shorten the first nonempty line.
 pub fn one_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
@@ -162,8 +296,12 @@ pub fn one_line(text: &str, max: usize) -> String {
     short
 }
 
-/// Rows grouped by urgency, preserving launch order inside each group.
-/// `seen` holds, per agent, the newest message id the reviewer has opened.
+fn preview(text: &str) -> String {
+    one_line(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160)
+}
+
+/// Sort unread mail first within each group. It doesn't change agent status.
+/// `seen` tracks the last message ID opened per agent.
 pub fn rows(
     agents: &[Agent<'_>],
     lead: Option<&str>,
@@ -180,23 +318,17 @@ pub fn rows(
                 .filter(|m| m.from == agent.name && m.to == REVIEWER && m.id > read)
                 .collect();
             let status = statuses.get(agent.name).cloned();
-            let state = status.as_ref().map(|s| s.state);
-            let asking = agent.running
-                && matches!(state, Some(AgentState::NeedsInput | AgentState::Blocked));
-            let waiting = status
-                .as_ref()
-                .filter(|_| asking)
-                .and_then(|s| s.question.as_deref())
-                .or(unread.last().map(|m| m.body.as_str()))
-                .map(|text| one_line(&text.split_whitespace().collect::<Vec<_>>().join(" "), 160));
-            let group = if !unread.is_empty() || asking {
-                Group::NeedsYou
-            } else if state == Some(AgentState::Done) {
-                Group::ReadyForReview
-            } else if agent.running {
-                Group::Working
-            } else {
-                Group::Exited
+            let group = match status.as_ref().map(|s| s.state) {
+                Some(AgentState::Done) => Group::ReadyForReview,
+                _ if !agent.running => Group::Exited,
+                Some(AgentState::NeedsInput | AgentState::Blocked) => {
+                    if status.as_ref().is_some_and(|s| s.question.is_some()) {
+                        Group::NeedsYou
+                    } else {
+                        Group::Blocked
+                    }
+                }
+                _ => Group::Working,
             };
             let activity = messages
                 .iter()
@@ -218,23 +350,22 @@ pub fn rows(
                 running: agent.running,
                 group,
                 activity,
-                waiting,
+                unread_preview: unread.last().map(|m| preview(&m.body)),
                 unread: unread.len(),
                 status,
             }
         })
         .collect();
-    rows.sort_by_key(|r| r.group);
+    rows.sort_by_key(|r| (r.group, r.unread == 0));
     rows
 }
 
-/// Files no agent claims and files more than one agent claims, from reported
-/// ownership. Empty until at least one agent reports files.
+/// Flag missing or shared file claims once an agent reports files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ownership {
-    /// Changed in Git, but no agent listed it.
+    /// Git changes nobody claimed.
     pub unclaimed: Vec<String>,
-    /// Listed by two or more agents, with who listed it.
+    /// Shared files and the agents claiming them.
     pub shared: Vec<(String, Vec<String>)>,
 }
 
@@ -262,7 +393,7 @@ pub fn ownership(statuses: &BTreeMap<String, Status>, changed: &[String]) -> Own
     }
 }
 
-/// "just now", "4m ago", "2h ago" for activity times.
+/// Short activity times like `4m ago`.
 pub fn ago(elapsed: std::time::Duration) -> String {
     let s = elapsed.as_secs();
     match s {
@@ -272,8 +403,7 @@ pub fn ago(elapsed: std::time::Duration) -> String {
     }
 }
 
-/// The agent's assignment: the first message it received from the reviewer
-/// or the team lead.
+/// First message from the reviewer or lead.
 pub fn assignment<'a>(
     name: &str,
     lead: Option<&str>,
@@ -284,8 +414,7 @@ pub fn assignment<'a>(
     })
 }
 
-/// Messages to or from the agent, newest first. Identical consecutive
-/// messages collapse into one entry with a count.
+/// Pin the latest direct message so the unread preview opens to the full text.
 pub fn activity<'a>(
     name: &str,
     messages: &'a [Message],
@@ -304,16 +433,26 @@ pub fn activity<'a>(
         }
         out.push((m, 1));
     }
+    if limit > 0 {
+        if let Some(i) = out
+            .iter()
+            .position(|(m, _)| m.from == name && m.to == REVIEWER)
+        {
+            out[..=i].rotate_right(1);
+        } else if let Some(message) = latest_to_reviewer(name, messages) {
+            out.insert(0, (message, 1));
+            out.truncate(limit);
+        }
+    }
     out
 }
 
-/// Newest message id the reviewer can mark read for this agent.
-pub fn latest_to_reviewer(name: &str, messages: &[Message]) -> Option<u64> {
+/// Latest message this agent sent to the reviewer.
+pub fn latest_to_reviewer<'a>(name: &str, messages: &'a [Message]) -> Option<&'a Message> {
     messages
         .iter()
         .rev()
         .find(|m| m.from == name && m.to == REVIEWER)
-        .map(|m| m.id)
 }
 
 #[cfg(test)]
@@ -323,6 +462,7 @@ mod tests {
     fn msg(id: u64, from: &str, to: &str, body: &str) -> Message {
         Message {
             id,
+            sent_at_ms: None,
             from: from.into(),
             to: to.into(),
             body: body.into(),
@@ -361,7 +501,7 @@ mod tests {
         assert_eq!(
             order,
             [
-                ("claude-3", Group::NeedsYou),
+                ("claude-3", Group::Working),
                 ("codex-1", Group::Working),
                 ("claude-2", Group::Exited)
             ]
@@ -373,13 +513,13 @@ mod tests {
             Some("From codex-1: Status check")
         );
         assert_eq!(rows[1].activity.as_deref(), Some("To all: Status check"));
-        // An unread message to the reviewer outranks newer traffic.
+        // Keep unread mail ahead of newer team chat.
         assert_eq!(rows[0].headline(), "Can I change the public API?");
         assert_eq!(rows[1].headline(), "To all: Status check");
 
         seen.insert(
             "claude-3".into(),
-            latest_to_reviewer("claude-3", &messages).unwrap(),
+            latest_to_reviewer("claude-3", &messages).unwrap().id,
         );
         let rows = super::rows(&agents, Some("codex-1"), &messages, &seen, &BTreeMap::new());
         assert_eq!(rows[0].group, Group::Working);
@@ -392,11 +532,197 @@ mod tests {
             state,
             activity: "Parser tests".into(),
             question: None,
+            suggested_reply: None,
+            summary: None,
             plan: Vec::new(),
             files: Vec::new(),
             checks: Vec::new(),
             revision: 1,
         }
+    }
+
+    #[test]
+    fn opening_a_save_acknowledgment_only_clears_the_unread_badge() {
+        use crate::scene::{shots, Scene};
+        let agents = [Agent {
+            name: "a",
+            provider: "codex",
+            running: true,
+        }];
+        let messages = [
+            msg(1, "a", REVIEWER, "SAVED\nAudit complete."),
+            msg(2, "b", "a", "Thanks"),
+            msg(3, "a", "b", "Finished"),
+        ];
+        let reports = BTreeMap::from([("a".into(), status(AgentState::Done))]);
+        for read in [0, 1] {
+            let seen = HashMap::from([("a".into(), read)]);
+            let rows = rows(&agents, None, &messages, &seen, &reports);
+            assert_eq!(rows[0].unread, usize::from(read == 0));
+            assert_eq!(rows[0].group, Group::ReadyForReview);
+            assert_eq!(rows[0].attention(), None);
+            assert_eq!(shots(&rows, None)[0].scene, Scene::Done);
+            assert_eq!(shots(&rows, Some("a"))[0].scene, Scene::Done);
+        }
+        assert_eq!(
+            activity("a", &messages, 2)[0].0.body,
+            "SAVED\nAudit complete."
+        );
+        let feed = activity("a", &messages, 3);
+        assert_eq!(
+            feed.iter().map(|(m, _)| m.id).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+    }
+
+    #[test]
+    fn only_live_questions_show_a_question_mark_and_opening_keeps_the_full_text() {
+        use crate::scene::{shots, Scene};
+        let agents = [Agent {
+            name: "a",
+            provider: "codex",
+            running: true,
+        }];
+        let messages = [msg(1, "a", REVIEWER, "Progress update")];
+        let question = format!("{}\nWhich target should I use?", "Context. ".repeat(25));
+        let mut report = status(AgentState::NeedsInput);
+        report.question = Some(question.clone());
+        let show = |report: &Status, read| {
+            let seen = HashMap::from([("a".into(), read)]);
+            let reports = BTreeMap::from([("a".into(), report.clone())]);
+            rows(&agents, None, &messages, &seen, &reports)
+        };
+        for read in [0, 1] {
+            let rows = show(&report, read);
+            assert_eq!(rows[0].attention(), Some(question.as_str()));
+            assert_eq!(shots(&rows, Some("a"))[0].scene, Scene::Ask);
+        }
+        report.state = AgentState::Working;
+        assert_eq!(show(&report, 1)[0].attention(), None);
+        report.state = AgentState::Blocked;
+        report.question = None;
+        let rows = show(&report, 0);
+        assert_eq!(rows[0].group, Group::Blocked);
+        assert_eq!(rows[0].headline(), report.activity);
+        assert_eq!(rows[0].attention(), Some(report.activity.as_str()));
+        assert_eq!(shots(&rows, None)[0].scene, Scene::Blocked);
+    }
+
+    #[test]
+    fn followup_keeps_full_replies_separate_from_other_traffic() {
+        let request = TeamRequest {
+            prompt: "Plan and sources?".into(),
+            sent: BTreeMap::from([("lead".into(), 2), ("worker".into(), 3)]),
+        };
+        let long = format!(
+            "{}\n1. Review\n2. Test\nhttps://example.com",
+            "Finding ".repeat(200)
+        );
+        let mut messages = [
+            msg(1, "worker", REVIEWER, "Old"),
+            msg(2, REVIEWER, "lead", &request.prompt),
+            msg(3, REVIEWER, "worker", &request.prompt),
+            msg(4, "worker", REVIEWER, &long),
+            msg(5, "worker", "lead", "Reported"),
+            msg(6, "lead", REVIEWER, "Lead answer"),
+            msg(7, "other", REVIEWER, "Unrelated"),
+            msg(8, "lead", REVIEWER, "Old thread"),
+            msg(9, REVIEWER, "worker", "Another question"),
+            msg(10, "worker", REVIEWER, "Different answer"),
+            msg(11, "worker", REVIEWER, "Second part"),
+        ];
+        messages[4 - 1].reply_to = Some(3);
+        messages[8 - 1].reply_to = Some(1);
+        messages[11 - 1].reply_to = Some(3);
+        let replies = request.replies(&messages);
+        assert_eq!(replies.iter().map(|m| m.id).collect::<Vec<_>>(), [4, 6, 11]);
+        assert_eq!(replies[0].body, long);
+    }
+
+    #[test]
+    fn suggestions_follow_the_selected_agent_and_pending_request() {
+        let agents = [Agent {
+            name: "a",
+            provider: "codex",
+            running: true,
+        }];
+        let mut s = status(AgentState::NeedsInput);
+        s.question = Some("Which layout?".into());
+        s.suggested_reply = Some("Compare both layouts first.".into());
+        let reports = BTreeMap::from([("a".into(), s)]);
+        let mut row = rows(&agents, None, &[], &HashMap::new(), &reports).remove(0);
+        assert_eq!(
+            row.suggested_reply(&[]).as_deref(),
+            Some("Compare both layouts first.")
+        );
+        row.status = None;
+        assert!(row.suggested_reply(&[]).unwrap().contains("recommend"));
+        row.group = Group::Working;
+        let messages = [
+            msg(1, "b", REVIEWER, "Other"),
+            msg(2, "a", REVIEWER, "Ready"),
+            msg(3, REVIEWER, "a", "Thanks"),
+        ];
+        assert!(row.suggested_reply(&messages[..1]).is_none());
+        assert!(row.suggested_reply(&messages[..2]).is_some());
+        assert!(row.suggested_reply(&messages).is_none());
+        row.running = false;
+        assert!(row.suggested_reply(&messages[..2]).is_none());
+    }
+
+    #[test]
+    fn the_final_update_prefers_the_lead_and_never_shortens() {
+        use crate::relay::CheckReport;
+        let agent = |name| Agent {
+            name,
+            provider: "codex",
+            running: true,
+        };
+        let agents = [agent("lead"), agent("worker")];
+        let long = "Audit complete. ".repeat(18);
+        let mut lead = status(AgentState::Done);
+        lead.activity = long.clone();
+        lead.checks = vec![CheckReport {
+            name: "gradlew build".into(),
+            outcome: CheckOutcome::Fail,
+            detail: Some("Missing symbol".into()),
+        }];
+        let mut worker = status(AgentState::Done);
+        worker.summary = Some("Flight checked".into());
+        let update = |lead: &Status, worker: &Status, messages: &[Message]| {
+            let statuses = BTreeMap::from([
+                ("lead".to_owned(), lead.clone()),
+                ("worker".to_owned(), worker.clone()),
+            ]);
+            let rows = rows(&agents, Some("lead"), messages, &HashMap::new(), &statuses);
+            final_update(&rows, messages)
+        };
+        // Without a lead summary, show both updates in full.
+        let both = update(&lead, &worker, &[]).unwrap();
+        assert!(both.notes.contains(&("lead".into(), long)));
+        assert!(both
+            .notes
+            .contains(&("worker".into(), "Flight checked".into())));
+        assert_eq!(
+            both.failing,
+            [(
+                "lead".into(),
+                "gradlew build".into(),
+                Some("Missing symbol".into())
+            )]
+        );
+        let sent = [msg(1, "lead", REVIEWER, "Full findings")];
+        let messaged = update(&lead, &worker, &sent).unwrap();
+        assert!(messaged
+            .notes
+            .contains(&("lead".into(), "Full findings".into())));
+        lead.summary = Some("Not ready to ship".into());
+        let team = update(&lead, &worker, &sent).unwrap();
+        assert_eq!(team.notes, [("lead".into(), "Not ready to ship".into())]);
+        assert_eq!(team.reports, [("worker".into(), "Flight checked".into())]);
+        assert_eq!(team.failing.len(), 1);
+        let busy = status(AgentState::Working);
+        assert_eq!(update(&busy, &busy, &[]), None);
     }
 
     #[test]
@@ -445,7 +771,7 @@ mod tests {
         let mut blocked = status(AgentState::Blocked);
         blocked.question = Some("Which port?\nDetails".into());
         reports.insert("b".to_string(), blocked);
-        // An exited agent cannot answer, so its old question is not "Needs you".
+        // Ignore old questions after the agent exits.
         reports.insert("c".to_string(), status(AgentState::NeedsInput));
         let rows = rows(&agents, None, &[], &HashMap::new(), &reports);
         let order: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.group)).collect();

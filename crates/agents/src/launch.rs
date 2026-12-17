@@ -1,8 +1,9 @@
-//! Per-launch MCP configuration. Never rewrite provider profiles or put tokens in argv.
+//! Set up MCP per launch. Leave profiles alone and keep tokens out of argv.
 use crate::{relay::Relay, team::TeamPlan};
 use anyhow::{ensure, Result};
 use serde_json::json;
 use std::path::Path;
+use store_code_core::AgentAccess;
 
 pub struct Prepared {
     pub name: String,
@@ -10,8 +11,7 @@ pub struct Prepared {
     pub env: Vec<(String, String)>,
 }
 
-/// Reserve all inboxes before launching the first process. Even a fast lead
-/// can send its first assignment before the worker CLI finishes starting.
+/// Set up all inboxes first. The lead can assign work before workers start.
 pub fn prepare(
     relay: &Relay,
     exe: &Path,
@@ -19,6 +19,7 @@ pub fn prepare(
     serial: usize,
     programs: &[Program],
     goal: Option<&str>,
+    access: AgentAccess,
 ) -> Result<Vec<Prepared>> {
     ensure!(!programs.is_empty(), "Choose a terminal.");
     let names: Vec<_> = programs
@@ -51,11 +52,11 @@ pub fn prepare(
         env.push(("STORE_CODE_EXE".into(), exe.to_string_lossy().into_owned()));
         env.push(("STORE_CODE_BASE".into(), base.to_owned()));
         if programs[i] == Program::Claude {
-            // Classic renderer: output stays in normal terminal history and
-            // Claude's fullscreen diff panel never takes over the tab.
+            // Keep Claude's output in history and its fullscreen diff out of the tab.
             env.push(("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into()));
         }
-        let command = programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()));
+        let command =
+            programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()), access);
         prepared.push(Prepared { name, command, env });
     }
     Ok(prepared)
@@ -81,7 +82,7 @@ impl Program {
         match self {
             Self::Shell=>Vec::new(),
             Self::Codex=>{
-                // JSON-escaped string paths are valid basic TOML strings too.
+                // TOML accepts JSON-escaped paths.
                 vec!["codex".into(),"-c".into(),format!("mcp_servers.store_code.command={}",json!(path)),
                     "-c".into(),r#"mcp_servers.store_code.args=["agent","mcp"]"#.into(),
                     "-c".into(),r#"mcp_servers.store_code.env_vars=["STORE_CODE_RELAY_PORT","STORE_CODE_RELAY_TOKEN","STORE_CODE_AGENT_ID"]"#.into()]
@@ -90,10 +91,27 @@ impl Program {
         }
     }
 
-    /// Interactive launches only. The CLI renders its own provider metrics.
-    /// Pass the opening assignment as one argument, never as terminal keystrokes.
-    pub fn interactive(self, exe: &Path, assignment: Option<String>) -> Vec<String> {
+    /// Apply flags to this launch only. `Ask` keeps the CLI defaults.
+    fn access(self, access: AgentAccess) -> &'static [&'static str] {
+        match (self, access) {
+            (Self::Shell, _) | (_, AgentAccess::Ask) => &[],
+            (Self::Codex, AgentAccess::ApproveForMe) => &["--approve-for-me"],
+            (Self::Codex, AgentAccess::Full) => &["--dangerously-bypass-approvals-and-sandbox"],
+            (Self::Claude, AgentAccess::ApproveForMe) => &["--permission-mode", "auto"],
+            (Self::Claude, AgentAccess::Full) => &["--permission-mode", "bypassPermissions"],
+        }
+    }
+
+    /// Let the interactive CLI show usage. Pass the assignment as one argument.
+    /// Never type it into the terminal.
+    pub fn interactive(
+        self,
+        exe: &Path,
+        assignment: Option<String>,
+        access: AgentAccess,
+    ) -> Vec<String> {
         let mut args = self.command(exe);
+        args.extend(self.access(access).iter().map(|flag| flag.to_string()));
         match self {
             Program::Shell => {}
             Program::Codex => {
@@ -122,16 +140,60 @@ mod tests {
     fn claude_tabs_use_the_classic_renderer() -> Result<()> {
         let relay = Relay::for_workspace()?;
         let exe = Path::new("store-code.exe");
-        let tabs = prepare(&relay, exe, "HEAD", 0, &[Program::Claude], None)?;
+        let tabs = prepare(
+            &relay,
+            exe,
+            "HEAD",
+            0,
+            &[Program::Claude],
+            None,
+            AgentAccess::Ask,
+        )?;
         assert!(tabs[0]
             .env
             .contains(&("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into())));
         for program in [Program::Codex, Program::Shell] {
-            let tabs = prepare(&relay, exe, "HEAD", 10, &[program], None)?;
+            let tabs = prepare(&relay, exe, "HEAD", 10, &[program], None, AgentAccess::Ask)?;
             assert!(tabs[0]
                 .env
                 .iter()
                 .all(|(k, _)| !k.starts_with("CLAUDE_CODE")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn access_reaches_every_agent_as_flags_before_the_prompt() -> Result<()> {
+        let exe = Path::new("store-code.exe");
+        let launch = |access| -> Result<Vec<Vec<String>>> {
+            let relay = Relay::for_workspace()?;
+            let team = [Program::Codex, Program::Claude, Program::Codex];
+            let tabs = prepare(&relay, exe, "HEAD", 0, &team, Some("Check"), access)?;
+            Ok(tabs.into_iter().map(|tab| tab.command).collect())
+        };
+        let plain = launch(AgentAccess::Ask)?;
+        assert!(plain.iter().flatten().all(|arg| {
+            !arg.starts_with("--permission")
+                && !arg.starts_with("--approve")
+                && !arg.starts_with("--dangerously")
+        }));
+        for (access, codex, claude) in [
+            (AgentAccess::ApproveForMe, "--approve-for-me", "auto"),
+            (
+                AgentAccess::Full,
+                "--dangerously-bypass-approvals-and-sandbox",
+                "bypassPermissions",
+            ),
+        ] {
+            let team = launch(access)?;
+            for args in [&team[0], &team[2]] {
+                let flag = args.iter().position(|arg| arg == codex).unwrap();
+                assert!(flag < args.iter().position(|arg| arg == "--").unwrap());
+            }
+            assert!(team[1]
+                .windows(2)
+                .any(|pair| pair == ["--permission-mode", claude]));
+            assert!(Program::Shell.interactive(exe, None, access).is_empty());
         }
         Ok(())
     }
@@ -147,7 +209,8 @@ mod tests {
             "HEAD",
             0,
             &[Program::Codex, Program::Claude],
-            Some("Check")
+            Some("Check"),
+            AgentAccess::Ask,
         )
         .is_err());
         assert!(prepare(
@@ -156,7 +219,8 @@ mod tests {
             "HEAD",
             0,
             &[Program::Codex, Program::Shell],
-            Some("Check")
+            Some("Check"),
+            AgentAccess::Ask,
         )
         .is_err());
         assert_eq!(
@@ -170,6 +234,7 @@ mod tests {
             2,
             &[Program::Claude, Program::Codex],
             Some("Check"),
+            AgentAccess::Ask,
         )?;
         assert_eq!(tabs[0].name, "claude-3");
         assert_eq!(tabs[1].name, "codex-4");
@@ -181,14 +246,14 @@ mod tests {
         let path = Path::new("C:/My Apps/store-code.exe");
         let goal = "Team assignment: report 'a' & $b | c";
         for program in [Program::Codex, Program::Claude] {
-            let args = program.interactive(path, Some(goal.into()));
+            let args = program.interactive(path, Some(goal.into()), AgentAccess::Ask);
             assert_eq!(args.iter().filter(|s| *s == goal).count(), 1);
             assert!(args
                 .iter()
                 .any(|arg| arg.contains("context-used") || arg.contains("status-claude")));
         }
         assert!(Program::Shell
-            .interactive(path, Some(goal.into()))
+            .interactive(path, Some(goal.into()), AgentAccess::Full)
             .is_empty());
     }
     #[test]

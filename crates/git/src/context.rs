@@ -1,5 +1,4 @@
-//! Read-only source context. Rows align by distance from the selected lines,
-//! without claiming that two nearby lines form a diff pair.
+//! Align by distance from each target. Nearby rows may be unrelated.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextRow {
@@ -7,8 +6,8 @@ pub struct ContextRow {
     pub new: Option<(usize, String)>,
 }
 
-/// Targets and output line numbers start at one. A missing or invalid target
-/// leaves that side blank. Only copy the lines that will be displayed.
+/// Targets and line numbers start at 1. Leave missing or invalid sides blank.
+/// Copy just the visible lines.
 pub fn context_lines(
     before: Option<&str>,
     after: Option<&str>,

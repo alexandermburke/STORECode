@@ -1,24 +1,22 @@
-//! Tolerant parser for Claude Code `--output-format stream-json` lines.
-//!
-//! Each stdout line is one JSON object with a `type` field. The schema evolves,
-//! so we keep the raw value and only pull out what the UI needs.
+//! Read Claude Code's `--output-format stream-json` one line at a time.
+//! Only parse fields we use so new fields don't break the UI.
 
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClaudeEvent {
-    /// Session start: model, tools, cwd.
+    /// Session ID from Claude's system event.
     System { session_id: Option<String> },
-    /// Assistant text, plus any tool calls in the same message.
+    /// Reply and tool calls.
     Assistant {
         text: String,
         tool_uses: Vec<ToolUse>,
     },
-    /// Tool results fed back to the model.
+    /// Tool results sent back to Claude.
     User,
-    /// Final result of the run.
+    /// Run summary and error flag.
     Result { is_error: bool, summary: String },
-    /// Anything we do not model yet.
+    /// Unrecognized event type.
     Other(String),
 }
 
@@ -29,7 +27,7 @@ pub struct ToolUse {
     pub input: Value,
 }
 
-/// Parse one line. Returns `None` for blank or non-JSON lines.
+/// Skip blank lines, invalid JSON and events without a string `type`.
 pub fn parse_line(line: &str) -> Option<ClaudeEvent> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     let kind = v.get("type")?.as_str()?.to_string();

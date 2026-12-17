@@ -1,4 +1,4 @@
-//! Exercise the app's local stdio commands. Never launch either provider.
+//! Test local stdio without launching providers.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 use store_code_agents::{launch::Program, relay::Relay, team::TeamPlan};
+use store_code_core::AgentAccess;
 
 const EXE: &str = env!("CARGO_BIN_EXE_store-code");
 type Env = BTreeMap<String, String>;
@@ -15,6 +16,8 @@ type Env = BTreeMap<String, String>;
 fn invoke(command: &str, env: &Env, input: &[Value]) -> Result<String> {
     let mut child = Command::new(EXE)
         .args(["agent", command])
+        // Keep test data out of saved account limits.
+        .env_remove("STORE_CODE_AGENT_ID")
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -132,7 +135,7 @@ fn native_launch_keeps_each_assignment_literal_and_enables_usage() -> Result<()>
             .iter()
             .zip([Program::Codex, Program::Claude, Program::Codex])
     {
-        let args = provider.interactive(Path::new(EXE), Some(prompt.clone()));
+        let args = provider.interactive(Path::new(EXE), Some(prompt.clone()), AgentAccess::Ask);
         assert_eq!(args[0], provider.name());
         assert!(prompt.contains(id) && prompt.ends_with(goal));
         assert_eq!(args.iter().filter(|arg| *arg == prompt).count(), 1);

@@ -1,4 +1,4 @@
-//! An owned viewport snapshot. Column offsets are cells, never UTF-8 byte offsets.
+//! Visible terminal snapshot. Count columns in cells, never UTF-8 bytes.
 use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
@@ -11,11 +11,11 @@ pub struct Screen {
     pub rows: Vec<Vec<Run>>,
     pub cursor: Option<(usize, usize)>,
     pub background: u32,
-    /// Lines scrolled back from the live screen. Zero follows new output.
+    /// Lines back in history. Zero follows live output.
     pub display_offset: usize,
-    /// Text of the mouse selection, ready to copy.
+    /// Selected text to copy.
     pub selection: Option<String>,
-    /// The program asked for mouse clicks, like a full-screen TUI with buttons.
+    /// The program requested mouse clicks.
     pub mouse: bool,
 }
 
@@ -30,20 +30,19 @@ pub struct Run {
     pub italic: bool,
     pub underline: bool,
     pub selected: bool,
-    /// Drawn dim, as CLIs draw placeholders and suggestions.
+    /// Dim text, often a placeholder or suggestion.
     pub faint: bool,
 }
 
 impl Screen {
-    /// True when an agent CLI shows its input box with nothing typed in it.
-    /// Codex and Claude Code draw a rule, a prompt mark, the draft and a second
-    /// rule. False for a draft, an open dialog, or a view scrolled off the box.
+    /// Only accept a fully visible, empty Codex or Claude prompt.
+    /// Skip drafts, dialogs and partially scrolled prompts.
     pub fn empty_prompt(&self) -> bool {
         let Some(text) = self.prompt() else {
             return false;
         };
         let text: Vec<_> = text.iter().filter(|(c, _)| !c.is_whitespace()).collect();
-        // A drawn block cursor can cover the first placeholder letter.
+        // The cursor can hide the first placeholder character.
         match text.as_slice() {
             [] => true,
             [(_, faint)] => *faint,
@@ -51,8 +50,7 @@ impl Screen {
         }
     }
 
-    /// The next prompt an agent CLI proposes in its empty input box. Skips the
-    /// fixed examples a CLI shows to everyone.
+    /// Read the suggested prompt from an empty box. Skip stock examples.
     pub fn suggestion(&self) -> Option<String> {
         const EXAMPLES: &[&str] = &[
             "Try \"",
@@ -77,7 +75,7 @@ impl Screen {
         (text.chars().count() > 1 && !EXAMPLES.iter().any(|e| text.starts_with(e))).then_some(text)
     }
 
-    /// Characters in the input box and whether each is faint. Rows join with a space.
+    /// Track faint text per character. Join rows with a space.
     fn prompt(&self) -> Option<Vec<(char, bool)>> {
         let is_rule = |row: &Vec<Run>| row.first().is_some_and(|r| r.text.starts_with("───"));
         let cells = |row: &Vec<Run>| -> Vec<(char, bool)> {
@@ -101,7 +99,7 @@ impl Screen {
         Some(text)
     }
 
-    /// Copy visible text only. Preserve indentation but omit padding and empty trailing rows.
+    /// Copy visible text. Keep indentation and trim padding and trailing blank rows.
     pub fn text(&self) -> String {
         let mut text = String::new();
         for row in &self.rows {
@@ -137,7 +135,7 @@ impl Screen {
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
-            // Faint text marks suggestions and hints, such as a CLI's placeholder prompt.
+            // CLI suggestions and placeholders often use faint text.
             if flags.contains(Flags::DIM) {
                 fg = blend(fg, bg, 0.55);
             }
@@ -150,7 +148,7 @@ impl Screen {
             let underline = flags.intersects(Flags::ALL_UNDERLINES);
             let wide = flags.contains(Flags::WIDE_CHAR);
             let combining = cell.zerowidth().unwrap_or_default();
-            // Restart shaping at an explicit column after non-single-cell glyphs.
+            // Restart shaping at the exact column after wide or zero-width glyphs.
             let simple = !wide && combining.is_empty();
             if !join
                 || !simple
@@ -204,7 +202,7 @@ impl Screen {
     }
 }
 
-/// Mix `amount` of `fg` with the rest from `bg`, per channel.
+/// Blend each channel using `amount` as the foreground share.
 fn blend(fg: u32, bg: u32, amount: f32) -> u32 {
     let [_, fr, fgg, fb] = fg.to_be_bytes();
     let [_, br, bgg, bb] = bg.to_be_bytes();
@@ -307,15 +305,15 @@ mod tests {
             ))
             .empty_prompt()
         };
-        // Codex's placeholder, Claude's blank prompt and a suggestion under a cursor.
+        // Allow placeholders, empty prompts and suggestions under the cursor.
         assert!(boxed("› \x1b[2mAsk Codex\x1b[0m"));
         assert!(boxed("❯\u{a0}"));
         assert!(boxed("❯ \x1b[7mR\x1b[0;2mun tests\x1b[0m"));
-        // Drafts of any length, including one continued on a second line.
+        // Reject drafts, including multiline input.
         assert!(!boxed("› dont worry"));
         assert!(!boxed("❯ y"));
         assert!(!boxed("› \r\n  second line"));
-        // Dialogs, shells and a box cut off by scrolling.
+        // Skip dialogs, shells and clipped prompts.
         assert!(!parse("Run this?\r\n❯ 1. Yes\r\n  2. No").empty_prompt());
         assert!(!parse("PS C:\\>").empty_prompt());
         assert!(!parse("────────\r\n› ").empty_prompt());

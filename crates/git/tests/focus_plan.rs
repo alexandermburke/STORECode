@@ -28,7 +28,7 @@ fn project() -> Result<(TempDir, Changeset)> {
     repo.git(&["config", "user.email", "test@example.com"])?;
     repo.git(&["config", "core.autocrlf", "false"])?;
 
-    // Four unchanged lines separate two edits in the same display hunk.
+    // Four unchanged lines keep both edits in one display hunk.
     fs::write(root.join(LOGIC), "old\na\nb\nc\nd\nend\n")?;
     for path in [SENSITIVE].into_iter().chain(DEFERRED) {
         fs::write(root.join(path), "original\n")?;
@@ -92,7 +92,7 @@ fn documents_take_no_mark_and_stay_out_of_the_queue() -> Result<()> {
     assert!(review.has_change(path));
     review.toggle(path);
     assert_eq!(review.status(path), ReviewStatus::Pending);
-    // Six files changed. Only the four that are not Markdown get a mark.
+    // Of six changes, skip the two Markdown files.
     assert_eq!(review.mark_all(), 4);
     assert_eq!(review.status(path), ReviewStatus::Pending);
     assert_eq!(review.status(LOGIC), ReviewStatus::Reviewed);
@@ -161,7 +161,7 @@ fn wrong_base_and_stale_file_bytes_disable_guidance() -> Result<()> {
     assert!(review.refresh(dir.path(), "HEAD")?);
     assert_eq!(shortlist(&review, true)[0].path, LOGIC);
 
-    // Keep the nominated line identical. Only the file digest should invalidate it.
+    // Keep the picked line intact so only the file digest invalidates the note.
     fs::write(
         dir.path().join(LOGIC),
         "revised\na\nb\nc\nd\npub trait SearchService {}\n",

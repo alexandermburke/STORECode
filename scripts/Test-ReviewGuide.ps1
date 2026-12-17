@@ -1,4 +1,4 @@
-# Offline fixtures for both providers. Only a fresh temporary Git checkout is touched.
+# Test both providers offline in a fresh checkout.
 $ErrorActionPreference = 'Stop'
 $receive = Join-Path $PSScriptRoot 'Receive-ReviewGuide.ps1'
 $publish = Join-Path $PSScriptRoot 'Set-ReviewGuide.ps1'

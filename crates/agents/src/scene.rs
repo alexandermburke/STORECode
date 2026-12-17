@@ -1,5 +1,4 @@
-//! Picks a picture for what an agent reports doing. Word rules only, so an
-//! activity that matches nothing keeps the plain lotus instead of a guess.
+//! Match activity words to a picture. Keep the lotus if nothing matches.
 use crate::orchestrate::{Group, Row};
 use crate::relay::StepState;
 
@@ -18,13 +17,14 @@ pub enum Scene {
     Write,
     Data,
     Team,
-    /// The agent waits on the reviewer.
+    /// Waiting for the reviewer's answer.
     Ask,
+    Blocked,
     Done,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 14] = [
+    pub const ALL: [Scene; 15] = [
         Scene::Lotus,
         Scene::Read,
         Scene::Search,
@@ -38,10 +38,11 @@ impl Scene {
         Scene::Data,
         Scene::Team,
         Scene::Ask,
+        Scene::Blocked,
         Scene::Done,
     ];
 
-    /// What the picture means, for its caption.
+    /// Caption for this picture.
     pub fn label(self) -> &'static str {
         match self {
             Scene::Lotus => "working",
@@ -56,14 +57,14 @@ impl Scene {
             Scene::Write => "writing",
             Scene::Data => "data",
             Scene::Team => "coordinating",
-            Scene::Ask => "needs you",
+            Scene::Ask => "question for you",
+            Scene::Blocked => "blocked",
             Scene::Done => "done",
         }
     }
 }
 
-/// One agent's picture and how much of its plan is finished, from 0 to 1.
-/// Without a reported plan the progress is unknown.
+/// Agent picture and plan progress from 0 to 1. No plan means unknown progress.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shot {
     pub agent: String,
@@ -78,7 +79,7 @@ impl Shot {
     }
 }
 
-/// Stems that name one kind of work. Stems drop a final "e".
+/// Drop the trailing "e" from activity stems.
 const SPECIFIC: [(Scene, &[&str]); 11] = [
     (
         Scene::Debug,
@@ -125,7 +126,7 @@ const SPECIFIC: [(Scene, &[&str]); 11] = [
     ),
 ];
 
-/// Everyday verbs. They mean code only when nothing more specific is named.
+/// Use generic verbs for code only if nothing else matches.
 const GENERAL: [&str; 9] = [
     "add", "updat", "edit", "chang", "creat", "mak", "remov", "mov", "replac",
 ];
@@ -135,7 +136,7 @@ fn is(word: &str, stem: &str) -> bool {
         .is_some_and(|end| matches!(end, "" | "e" | "s" | "es" | "ed" | "er" | "ing"))
 }
 
-/// The first word that names a kind of work decides.
+/// Use the first specific match.
 pub fn classify(text: &str) -> Scene {
     let text = text.to_lowercase();
     let words = || {
@@ -160,6 +161,7 @@ pub fn classify(text: &str) -> Scene {
 fn shot(row: &Row) -> Shot {
     let scene = match (row.group, &row.status) {
         (Group::NeedsYou, _) => Scene::Ask,
+        (Group::Blocked, _) => Scene::Blocked,
         (Group::ReadyForReview, _) => Scene::Done,
         (_, Some(status)) => match classify(&status.activity) {
             Scene::Lotus => status
@@ -179,8 +181,8 @@ fn shot(row: &Row) -> Shot {
     }
 }
 
-/// Pictures to take turns through. An open agent page shows only that agent.
-/// Finished agents show once nobody is working or waiting.
+/// Show the selected agent or rotate through active agents.
+/// Show finished agents once nobody is working or waiting.
 pub fn shots(rows: &[Row], selected: Option<&str>) -> Vec<Shot> {
     if let Some(row) = rows.iter().find(|r| Some(r.name.as_str()) == selected) {
         return if row.group == Group::Exited {
@@ -195,7 +197,7 @@ pub fn shots(rows: &[Row], selected: Option<&str>) -> Vec<Shot> {
             .map(shot)
             .collect()
     };
-    let busy = of(&[Group::NeedsYou, Group::Working]);
+    let busy = of(&[Group::NeedsYou, Group::Blocked, Group::Working]);
     if busy.is_empty() {
         of(&[Group::ReadyForReview])
     } else {
@@ -240,12 +242,14 @@ mod tests {
             running: true,
             group,
             activity: None,
-            waiting: None,
+            unread_preview: None,
             unread: 0,
             status: Some(Status {
                 state: AgentState::Working,
                 activity: activity.into(),
                 question: None,
+                suggested_reply: None,
+                summary: None,
                 plan: vec![
                     step("Read the code", StepState::Done),
                     step("Compile it", StepState::Active),
@@ -266,7 +270,7 @@ mod tests {
         ];
         let all = shots(&rows, None);
         let seen: Vec<_> = all.iter().map(|s| (s.agent.as_str(), s.scene)).collect();
-        // A vague activity falls back to the active plan step.
+        // Use the active step if the activity is vague.
         assert_eq!(seen, [("a", Scene::Ask), ("c", Scene::Build)]);
         assert_eq!(all[1].progress(), Some(0.5));
         assert_eq!(shots(&rows[1..2], None)[0].scene, Scene::Done);

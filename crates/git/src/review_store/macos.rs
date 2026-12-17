@@ -1,5 +1,5 @@
-//! Only the per-user key goes into Keychain. Each snapshot stores a fresh
-//! 96-bit nonce followed by the AES-256-GCM ciphertext and authentication tag.
+//! Only the user's key goes in Keychain. Each snapshot starts with a fresh 96-bit nonce,
+//! then the AES-256-GCM ciphertext and tag.
 use anyhow::{anyhow, Context, Result};
 use ring::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN},
@@ -20,7 +20,7 @@ fn review_key(chain: &SecKeychain, create: bool) -> Result<LessSafeKey> {
             SystemRandom::new()
                 .fill(&mut key)
                 .map_err(|_| anyhow!("Cannot generate review key"))?;
-            // Concurrent first saves must agree on a key. Never update an existing item.
+            // Concurrent first saves need the same key. Never overwrite it.
             match chain.add_generic_password(SERVICE, ACCOUNT, &key) {
                 Ok(()) => (),
                 Err(e) if e.code() == errSecDuplicateItem => (),
@@ -77,7 +77,7 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
 }
 
-// Exercise the actual Keychain API without touching the user's review key.
+// Test Keychain with a separate key.
 #[cfg(test)]
 fn test_keychain() -> SecKeychain {
     use security_framework::os::macos::keychain::CreateOptions;

@@ -1,5 +1,4 @@
-//! Encrypted desktop pairing, separate from the project session JSON. Use the
-//! same per-user OS protection as review snapshots with a distinct record type.
+//! Encrypt pairing data like review marks. Keep it in its own record outside the session JSON.
 use crate::{review_store::protect, session};
 use anyhow::{ensure, Context, Result};
 use std::{

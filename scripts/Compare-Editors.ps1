@@ -1,19 +1,18 @@
-# Compare STORE Code and VS Code with the same project open in each.
-# Opens temporary windows with throwaway profiles. Your own sessions, settings
-# and extensions are not read or changed. Build the release app first.
+# Compare both editors on the same project with temporary profiles.
+# Build the release app first.
 [CmdletBinding()]
 param(
     [string]$Executable,
     [string]$VSCode = (Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\Code.exe'),
     [string]$Source,
-    # The project is checked out with the edits since this commit uncommitted.
+    # Leave changes since this commit unstaged in the test checkout.
     [string]$Base = 'HEAD~3',
     [int]$Trials = 5,
     [int]$Settle = 30,
     [int]$Samples = 15
 )
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell leaves $PSScriptRoot empty in parameter defaults.
+# Windows PowerShell doesn't set $PSScriptRoot in parameter defaults.
 if (!$Executable) { $Executable = Join-Path $PSScriptRoot '..\target\release\store-code.exe' }
 if (!$Source) { $Source = Join-Path $PSScriptRoot '..' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
@@ -30,7 +29,7 @@ git clone --quiet --no-hardlinks -c core.longpaths=true $Source $project
 if ($LASTEXITCODE) { throw 'Clone failed.' }
 git -C $project reset --quiet $commit
 if ($LASTEXITCODE) { throw 'Reset failed.' }
-# An update during a trial would distort it. Everything else stays default.
+# Disable updates so they don't skew the results.
 [IO.File]::WriteAllText("$profileDir\User\settings.json", '{"update.mode":"none"}')
 
 $apps = [ordered]@{
@@ -38,7 +37,7 @@ $apps = [ordered]@{
     'VS Code'    = @{ File = $VSCode; Args = "--user-data-dir `"$profileDir`" --extensions-dir `"$work\extensions`" --shared-data-dir `"$work\shared`" --agent-plugins-dir `"$work\plugins`" --disable-extensions --disable-workspace-trust --new-window `"$project`"" }
 }
 
-# The app's own processes, helpers included. Short-lived Git commands are not.
+# Count app helpers. Skip short Git processes.
 function Get-AppTree([int]$Root, [string]$Name) {
     $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name
     $ids = [Collections.Generic.List[int]]::new()
@@ -59,7 +58,7 @@ function Measure-App([string]$Label, [int]$Trial) {
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $work
     if ($Label -eq 'STORE Code') { $info.EnvironmentVariables['LOCALAPPDATA'] = $local }
-    # Let a run from inside an editor terminal behave like a normal launch.
+    # Launch normally even from an editor terminal.
     $info.EnvironmentVariables.Remove('ELECTRON_RUN_AS_NODE')
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $root = [Diagnostics.Process]::Start($info)
@@ -76,7 +75,7 @@ function Measure-App([string]$Label, [int]$Trial) {
         Start-Sleep -Seconds $Settle
         $ids = @(Get-AppTree $root.Id (Split-Path $app.File -Leaf))
         $private = @(); $working = @()
-        # A helper can exit at any time. Compare CPU only for those still running.
+        # Compare CPU only for helpers still running.
         $start = @{}
         Get-Process -Id $ids -ErrorAction SilentlyContinue | ForEach-Object { $start[$_.Id] = $_.CPU }
         $clock.Restart()
@@ -97,7 +96,7 @@ function Measure-App([string]$Label, [int]$Trial) {
             idleCpuOneCore = [math]::Round(100 * $used / $clock.Elapsed.TotalSeconds, 2)
         }
     } finally {
-        # Only processes started above.
+        # Only close processes we started.
         $root.Refresh()
         if (!$root.HasExited) { [void]$root.CloseMainWindow(); [void]$root.WaitForExit(5000) }
         foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
@@ -110,7 +109,7 @@ function Get-Median($values) {
     $sorted[[math]::Floor($sorted.Count / 2)]
 }
 
-# One discarded launch each, so first-run setup stays out of the numbers.
+# Skip the first launch of each editor to exclude setup.
 $settleTime = $Settle; $Settle = 10
 foreach ($label in $apps.Keys) { [void](Measure-App $label 0) }
 $Settle = $settleTime
@@ -121,7 +120,7 @@ $rows = foreach ($trial in 1..$Trials) {
 }
 
 $version = (Get-Item -LiteralPath $VSCode).VersionInfo.ProductVersion
-# The Windows installer keeps old versions beside the current one.
+# Windows keeps older installs alongside the current one.
 $folder = Get-ChildItem -LiteralPath (Split-Path $VSCode) -Directory | Where-Object {
     $package = Join-Path $_.FullName 'resources\app\package.json'
     (Test-Path -LiteralPath $package) -and $version.StartsWith((Get-Content -Raw -LiteralPath $package | ConvertFrom-Json).version)

@@ -2,6 +2,7 @@ use super::*;
 use crate::controls::{glyph, icon_button, separator};
 use crate::motion::{self, hover, Hover};
 use crate::splash;
+use gpui_kit::component::input::{Enter, Input};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
@@ -24,7 +25,7 @@ pub(super) fn button(label: &'static str, active: bool) -> Hover {
         .child(label)
 }
 
-/// A pill that groups mutually exclusive buttons, like Codex's mode switches.
+/// Group buttons that allow one selection at a time.
 pub(super) fn segment() -> Div {
     div()
         .flex_none()
@@ -36,7 +37,7 @@ pub(super) fn segment() -> Div {
         .bg(rgb(theme::SURFACE))
 }
 
-/// A button inside [`segment`].
+/// One choice in a [`segment`].
 pub(super) fn segment_button(label: &'static str, active: bool) -> Hover {
     button(label, active).h(px(24.)).rounded(px(6.))
 }
@@ -90,7 +91,13 @@ impl Workspace {
                     if let Some((line, _)) = block.notes.first() {
                         format!("Line {line}")
                     } else {
-                        format!("{} · Step {}", block.label, step + 1)
+                        let label = p
+                            .focus_topics
+                            .as_ref()
+                            .filter(|_| !p.expanded)
+                            .and_then(|selected| block.topics.iter().find(|t| selected.contains(t)))
+                            .map_or(block.label, |topic| topic.label());
+                        format!("{label} · Step {}", step + 1)
                     }
                 })
                 .unwrap_or_default()
@@ -117,7 +124,7 @@ impl Workspace {
             _ if document => "Document, not tracked for review",
             _ => "Unchanged",
         };
-        // Only work that still needs a look gets a priority.
+        // Only prioritize pending changes.
         let level = matches!(mark, "•" | "↻").then(|| {
             let steps = &p.changes.diff(&path, p.since).blocks;
             let step = in_focus.then(|| steps.get(p.picks()[i].block)).flatten();
@@ -131,7 +138,7 @@ impl Workspace {
         if let Some(reason) = &relation {
             hint += &format!("\nRelated to this change. {reason}.");
         }
-        // The color still shows the kind of change. Its name is in the hint.
+        // Show the change type by color and name it in the tooltip.
         let letter = match kind {
             "Added" => "A",
             "Modified" => "M",
@@ -232,7 +239,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One row of the Folder view: a collapsible folder or a file.
+    /// One folder or file in the tree.
     fn tree_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         use store_code_core::tree::Entry;
         let p = self.current();
@@ -339,7 +346,7 @@ impl Workspace {
                     })
                     .when(active, |d| d.bg(rgb(theme::SELECTION)))
                     .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                    // Files line up under their folder's name, past the chevron.
+                    // Align files under the folder name.
                     .child(div().flex_none().w(px(16.)))
                     .child(
                         gpui_kit::component::Icon::new(icon)
@@ -375,7 +382,7 @@ impl Workspace {
                             return;
                         }
                         let p = &mut this.projects[index];
-                        // Documents open to read. Their edits are in All changes.
+                        // Open docs in read mode. Keep their diffs in All changes.
                         let read = store_code_core::document::untracked(&path)
                             && !matches!(kind, "Deleted" | "Unavailable")
                             || crate::pictures::raster(&path);
@@ -393,7 +400,7 @@ impl Workspace {
 
     fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
-        // A long list below must not squeeze the projects, or the divider moves.
+        // Keep long lists from pushing the project divider up.
         let mut projects = div()
             .id("projects")
             .flex_none()
@@ -581,9 +588,24 @@ impl Workspace {
                     .h(px(44.))
                     .child(
                         div()
+                            .flex_1()
                             .text_xs()
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child("Projects"),
+                    )
+                    .child(
+                        icon_button(
+                            "new-project",
+                            IconName::Plus,
+                            "Create a new local Git project",
+                        )
+                        .when(width >= 216., |b| {
+                            b.w_auto().px_2().gap_1().child("New project")
+                        })
+                        .text_sm()
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.new_project(&NewProject, w, cx)),
+                        ),
                     )
                     .child(
                         icon_button(
@@ -591,10 +613,9 @@ impl Workspace {
                             IconName::FolderOpen,
                             chrome::shortcut("Add project (Ctrl+O)", "Add project (⌘O)"),
                         )
-                        .w_auto()
-                        .px_2()
-                        .gap_2()
-                        .child("Add project")
+                        .when(width >= 300., |b| {
+                            b.w_auto().px_2().gap_1().child("Add project")
+                        })
                         .text_sm()
                         .text_color(rgb(theme::TEXT_MUTED))
                         .on_click(
@@ -602,6 +623,59 @@ impl Workspace {
                         ),
                     ),
             )
+            .when_some(self.new_project_name.as_ref(), |d, input| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px_3()
+                        .pb_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("Create a folder with local Git."),
+                        )
+                        .child(
+                            div()
+                                .capture_action(cx.listener(|this, _: &Enter, w, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_location(w, cx);
+                                }))
+                                .child(Input::new(input)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    button("Choose location", true)
+                                        .bg(rgb(theme::PRIMARY))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.choose_location(w, cx)
+                                        })),
+                                )
+                                .child(
+                                    icon_button(
+                                        "cancel-project",
+                                        IconName::Close,
+                                        "Cancel new project",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, w, cx| {
+                                            this.new_project_name = None;
+                                            this.folder_error = None;
+                                            w.focus(&this.focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            })
             .when_some(self.folder_error.as_ref(), |d, err| {
                 d.child(
                     div()
@@ -612,7 +686,7 @@ impl Workspace {
                 )
             })
             .child(projects)
-            // One divider for every mode, so switching never moves it.
+            // Share the divider so it stays put across modes.
             .child(
                 div()
                     .flex_none()
@@ -645,7 +719,7 @@ impl Workspace {
             })
     }
 
-    /// Clear the queue in one step. Ask first, since it covers unread files.
+    /// Confirm before marking all pending files, including unread ones.
     fn mark_all_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let index = self.active;
         let p = self.current();
@@ -681,17 +755,25 @@ impl Workspace {
                 .rounded(px(6.))
                 .text_xs()
                 .bg(rgb(theme::SURFACE))
-                .child(div().flex_1().child(format!(
-                    "Mark {count} file{} reviewed?",
-                    if count == 1 { "" } else { "s" }
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(if p.focused && p.focus_topics.is_some() {
+                            format!("Mark all {count} files, including changes outside Focus?")
+                        } else {
+                            format!(
+                                "Mark {count} file{} reviewed?",
+                                if count == 1 { "" } else { "s" }
+                            )
+                        }),
+                )
                 .child(
                     button("Mark all", false)
                         .h(px(22.))
                         .bg(rgb(theme::PRIMARY))
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            // Only mark the versions counted in this prompt.
+                            // Only mark the versions in this confirmation.
                             if this.active != index
                                 || this.projects[index].mark_generation != version
                             {
@@ -756,7 +838,7 @@ impl Workspace {
                 )),
             );
         }
-        // Review filters mean nothing on the Orchestrate page.
+        // Hide review filters in Orchestrate.
         let orchestrate = p.dock.orchestrate;
         if !orchestrate {
             bar = bar.child(range);
@@ -845,6 +927,9 @@ impl Workspace {
         );
         bar = bar
             .children(self.unsaved_button(cx))
+            .when(!orchestrate && p.focused && p.source.is_none(), |bar| {
+                bar.child(self.focus_topics_button(compact, cx))
+            })
             .child(modes)
             .child(self.settings_button(cx));
         div().flex_none().child(bar).children(secondary)
@@ -975,7 +1060,7 @@ impl Workspace {
             DiffLine::Removed { .. } => theme::DIFF_REMOVED,
         };
         let (numbers, marker, code) = continuous_cells(diff_line);
-        // Code cells start with one space after the marker.
+        // Leave one space after the marker.
         let spans: Vec<_> = self
             .code_spans(path, diff_line)
             .into_iter()
@@ -991,7 +1076,7 @@ impl Workspace {
                 d.bg(rgb(theme::DIFF_CURRENT))
             })
             .font_family(theme::MONO_FONT)
-            // Line numbers and markers stay quiet so the code reads first.
+            // Dim the line numbers and markers.
             .child(
                 div()
                     .flex_none()
@@ -1020,16 +1105,13 @@ impl Workspace {
             Some("Reading changes...".to_owned())
         } else if p.error.as_deref().is_some_and(outside_git) && p.changes.files().is_empty() {
             Some(format!(
-                "Choose Add project or press {} to open a Git project.",
+                "Choose New project to start or Add project ({}) to open a folder.",
                 chrome::shortcut("Ctrl+O", "⌘O")
             ))
         } else if p.error.is_some() && p.changes.files().is_empty() {
             Some("Waiting for the repository to become available.".to_owned())
         } else if p.changes.files().is_empty() {
-            Some(
-                "No changes from the starting commit. Saved edits will appear here automatically."
-                    .into(),
-            )
+            Some("No changes yet. Saved edits will appear here automatically.".into())
         } else if p.layout.rows == 0 {
             Some(match p.layout.unreadable {
                 0 => "All caught up. Use All changes to revisit reviewed files.".to_owned(),
@@ -1087,8 +1169,7 @@ impl Render for Workspace {
         }
         self.track_pictures(window, cx);
         self.ghost_suggestion(window, cx);
-        // Rows ask for colors as they are laid out. Start on those right after
-        // this draw instead of waiting for the next background check.
+        // Highlight requested rows right after this draw.
         let this = cx.entity();
         cx.defer(move |cx| {
             this.update(cx, |this, cx| {
@@ -1103,7 +1184,7 @@ impl Render for Workspace {
             .side_width
             .unwrap_or((width * 0.28).clamp(238., 315.))
             .clamp(SIDEBAR_MIN, (width * 0.6).max(SIDEBAR_MIN));
-        // The sidebar slides rather than snapping. Dragging stays direct.
+        // Animate toggles. Follow the pointer during drags.
         let open = gpui_kit::base::motion::transition(
             "sidebar-open",
             if self.sidebar { 1f32 } else { 0. },
@@ -1169,6 +1250,8 @@ impl Render for Workspace {
                             .child(format!("-{}", p.layout.removed)),
                     )
             })
+            .child(self.usage_bar())
+            .child(separator())
             .child(
                 div()
                     .text_color(rgb(if p.error.is_some() {
@@ -1218,6 +1301,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.navigate(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::new_shell)).on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::save_file))
@@ -1278,7 +1362,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .overflow_hidden()
                             .bg(rgb(theme::EDITOR))
-                            // Codex frames the work area as a rounded card on the sidebar.
+                            // Round the workspace corners against the sidebar.
                             .when(self.sidebar, |d| {
                                 d.rounded_tl(px(10.))
                                     .border_l_1()
@@ -1310,8 +1394,7 @@ impl Render for Workspace {
     }
 }
 
-/// Continuous rows as gutter numbers, a change marker and the code, in
-/// fixed-width columns: old and new line numbers, then `+`, `-` or blank.
+/// Fixed-width gutter (old line, new line, marker) followed by code.
 fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
     match line {
         DiffLine::Header(s) => (String::new(), "", format!("  {s}")),
@@ -1331,28 +1414,28 @@ fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
 
 const SIDEBAR_MIN: f32 = 180.;
 const DOCK_MIN: f32 = 120.;
-/// Height of the status bar under the dock.
+/// Status bar height below the dock.
 const FOOTER: f32 = 25.;
 
-/// Which split the pointer is dragging.
+/// Divider being dragged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Drag {
     Sidebar,
     Dock,
 }
 
-/// The sidebar starts at the window's left edge, so its width is the pointer x.
+/// Measure sidebar width from the left edge.
 fn resize_sidebar(x: f32, window_width: f32) -> f32 {
     x.clamp(SIDEBAR_MIN, (window_width * 0.6).max(SIDEBAR_MIN))
 }
 
-/// The dock sits on the status bar, so its height runs from the pointer to the footer.
+/// Measure dock height from the pointer to the footer.
 pub(super) fn resize_dock(y: f32, window_height: f32) -> f32 {
     let max = (window_height - FOOTER - 140.).max(DOCK_MIN);
     (window_height - FOOTER - y).clamp(DOCK_MIN, max)
 }
 
-/// A thin split bar. Drag to resize, double-click to restore the default size.
+/// Drag to resize. Double-click to reset.
 pub(super) fn resize_handle(
     drag: Drag,
     active: Option<Drag>,
@@ -1395,8 +1478,7 @@ pub(super) fn resize_handle(
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
 
-/// Whether a scan failed only because the folder has no Git repository, as on
-/// a first launch from a download folder.
+/// Check if the folder is outside a Git repo.
 fn outside_git(error: &str) -> bool {
     error.contains("not a git repository")
 }
@@ -1436,7 +1518,7 @@ mod resize_tests {
             old: 103,
             text: "x".into(),
         });
-        // Same columns as the original single-string rows.
+        // Keep the original row spacing.
         assert_eq!(context, "  104   105    x");
         assert_eq!(added, "        105  + x");
         assert_eq!(removed, "  104        - x");
@@ -1450,7 +1532,7 @@ mod resize_tests {
         assert_eq!(resize_sidebar(300., 1600.), 300.);
         assert_eq!(resize_sidebar(20., 1600.), SIDEBAR_MIN);
         assert_eq!(resize_sidebar(1500., 1000.), 600.);
-        // 1000 high window: footer at 975, pointer at 575 leaves a 400 dock.
+        // The footer starts at 975. Dragging to 575 leaves 400px.
         assert_eq!(resize_dock(575., 1000.), 400.);
         assert_eq!(resize_dock(970., 1000.), DOCK_MIN);
         assert_eq!(resize_dock(0., 1000.), 1000. - FOOTER - 140.);

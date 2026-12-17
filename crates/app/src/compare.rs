@@ -1,4 +1,4 @@
-//! One change at a time. Both sides share a vertical scroll position.
+//! Keep both sides of the change in sync as you scroll.
 use super::*;
 use crate::controls::{icon_button, separator};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
@@ -52,7 +52,7 @@ fn code_cell(
                     })
                     .into(),
                 ),
-                // Keep syntax colors readable inside a changed word.
+                // Keep syntax colors visible under the highlight.
                 color: plain.then(|| rgb(0xffffff).into()),
                 ..Default::default()
             },
@@ -126,7 +126,9 @@ impl Workspace {
     pub fn compare(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.current();
         let toggle = button(
-            if p.expanded {
+            if p.expanded && p.focus_topics.is_some() {
+                "Back to topics"
+            } else if p.expanded {
                 "Back to decisions"
             } else {
                 "Show all steps"
@@ -151,8 +153,12 @@ impl Workspace {
                 .flex_col()
                 .items_start()
                 .gap_3()
-                .child("No architecture or infrastructure decisions in Focus.")
-                .child("Use Continuous to review the full diff.")
+                .child(match &p.focus_topics {
+                    Some(topics) if topics.is_empty() => "No Focus topics selected.",
+                    Some(_) => "No changes match your Focus topics.",
+                    None => "No architecture or infrastructure decisions in Focus.",
+                })
+                .child("Choose Topics to change the filter or use Continuous for the full diff.")
                 .child(toggle)
                 .into_any_element();
         };
@@ -221,12 +227,14 @@ impl Workspace {
             )
             .when(
                 diff.blocks.len() <= 1
-                    && (p.expanded || step.is_none_or(|s| s.spotlight.len() == s.rows.len())),
+                    && (p.show_full_step()
+                        || step.is_none_or(|s| s.spotlight.len() == s.rows.len())),
                 |d| d.child(self.mark_button(path, cx)),
             )
             .when(
                 diff.blocks.len() > 1
-                    || (!p.expanded && step.is_some_and(|s| s.spotlight.len() < s.rows.len())),
+                    || (!p.show_full_step()
+                        && step.is_some_and(|s| s.spotlight.len() < s.rows.len())),
                 |d| {
                     d.child(button("Review whole file", false).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -261,7 +269,13 @@ impl Workspace {
                 )
                 .child(div().text_sm().child(format!(
                     "{} {} of {}",
-                    if p.expanded { "Step" } else { "Priority" },
+                    if p.expanded {
+                        "Step"
+                    } else if p.focus_topics.is_some() {
+                        "Match"
+                    } else {
+                        "Priority"
+                    },
                     p.pick_position().unwrap_or(0) + 1,
                     total
                 )))
@@ -313,8 +327,27 @@ impl Workspace {
                 .gap_1()
                 .text_sm()
                 .bg(rgb(theme::SURFACE));
+            let topics = p.focus_topics.as_ref().filter(|_| !p.expanded);
+            let (label, question) = step.focus_prompt(topics);
             if step.notes.is_empty() || step.rank == 0 {
-                why = why.child(format!("{}   /   {}", step.label, step.question));
+                why = why.child(format!("{label}   /   {question}"));
+            }
+            if let Some(selected) = topics {
+                let labels = step
+                    .topics
+                    .iter()
+                    .filter(|t| selected.contains(t))
+                    .map(|topic| topic.label())
+                    .filter(|t| *t != label || !step.notes.is_empty())
+                    .collect::<Vec<_>>();
+                if !labels.is_empty() {
+                    why = why.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::ACCENT))
+                            .child(labels.join(" · ")),
+                    );
+                }
             }
             for (line, note) in &step.notes {
                 why = why.child(format!("Agent note   ·   Line {line}     {note}"));
@@ -374,7 +407,7 @@ impl Workspace {
                     }
                     _ => None,
                 });
-                // A bar marks the step once other code surrounds it.
+                // Mark the step when surrounding code is visible.
                 let surrounded = view.step.len() < view.rows.len();
                 let own = view.step.contains(&i);
                 let path = s.path.clone();
@@ -431,7 +464,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Links to the files this step connects to.
+    /// Link to related files.
     fn related_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let files = self.current().related_files();
         if files.is_empty() {
@@ -500,7 +533,7 @@ impl Workspace {
         Some(bar.into_any_element())
     }
 
-    /// Open an image file as a picture.
+    /// Preview the image.
     pub fn preview_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         crate::pictures::format(path)?;
         let path = path.to_owned();
@@ -514,7 +547,7 @@ impl Workspace {
         )
     }
 
-    /// Open a changed Markdown file as a formatted page.
+    /// Preview the changed Markdown.
     pub fn read_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         store_code_core::document::document(path)?;
         let path = path.to_owned();

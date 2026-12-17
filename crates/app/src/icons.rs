@@ -1,6 +1,4 @@
-//! File and folder icons for the Folder view. The default asset bundle has
-//! only generic file icons, so the file-type icons used here are embedded
-//! explicitly, and everything else falls back to the default bundle.
+//! Embed file type icons for Folder view. Use bundled icons for everything else.
 use crate::theme;
 use gpui_kit::assets::{icon_assets, Assets, IconName};
 use gpui_kit::{AssetSource, SharedString};
@@ -21,6 +19,7 @@ icon_assets!(
         FileTerminal,
         Database,
         GitBranch,
+        ListFilter,
         Pencil,
         Settings,
         Undo2,
@@ -30,7 +29,7 @@ icon_assets!(
     ]
 );
 
-/// The app's asset source: the extra icons, then the default bundle.
+/// Check embedded icons first.
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -50,7 +49,7 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// Icon and color for a file kind, after common editor icon themes.
+/// Match the icon and color to the file type.
 pub fn file_icon(kind: FileKind) -> (IconName, u32) {
     match kind {
         FileKind::Rust => (IconName::FileCode, 0xdea584),
@@ -74,17 +73,17 @@ pub fn file_icon(kind: FileKind) -> (IconName, u32) {
     }
 }
 
-/// An icon the component set does not name.
+/// Load an icon missing from the component set.
 pub fn extra(name: IconName) -> gpui_kit::component::Icon {
     gpui_kit::component::Icon::new(name)
 }
 
-/// The edit action. The component icon set has no pencil.
+/// Use our pencil icon for edits.
 pub fn pencil() -> gpui_kit::component::Icon {
     extra(IconName::Pencil)
 }
 
-/// Folder icon for an open or closed folder.
+/// Pick the open or closed folder icon.
 pub fn folder_icon(open: bool) -> IconName {
     if open {
         IconName::FolderOpen
@@ -124,6 +123,7 @@ mod tests {
             .map(|k| file_icon(k).0)
             .chain([folder_icon(true), folder_icon(false)])
             .chain([
+                IconName::ListFilter,
                 IconName::Undo2,
                 IconName::Redo2,
                 IconName::CloudCheck,

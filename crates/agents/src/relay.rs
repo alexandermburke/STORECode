@@ -1,5 +1,5 @@
-//! One in-memory, loopback-only mailbox per project. Terminal children inherit
-//! a bearer token. The listener resolves identity and never runs message text.
+//! One in-memory mailbox per project on loopback. Terminal children inherit a bearer
+//! token. The relay checks identity and never runs message text.
 
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -30,22 +30,22 @@ pub enum Command {
         body: String,
         reply_to: Option<u64>,
     },
-    /// Replace the sender's reported status. Advisory: the app cross-checks it.
+    /// Replace the sender's report. The app still checks it.
     Report {
         status: Status,
     },
 }
 
-/// What an agent says it is doing.
+/// Self-reported agent status.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
     Working,
-    /// Waiting on the reviewer. Put the question in `question`.
+    /// Waiting for the reviewer. Include `question`.
     NeedsInput,
-    /// Cannot continue without outside help.
+    /// Needs outside help to continue.
     Blocked,
-    /// Finished and ready for review.
+    /// Ready for review.
     Done,
 }
 
@@ -70,14 +70,14 @@ pub enum CheckOutcome {
     Pass,
     Fail,
     Pending,
-    /// Intentionally not run. Say why in `detail`.
+    /// Skipped on purpose. Explain why in `detail`.
     Skipped,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckReport {
-    /// The command or check name, such as `cargo test --workspace`.
+    /// Check name or command, like `cargo test --workspace`.
     pub name: String,
     pub outcome: CheckOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,18 +88,24 @@ pub struct CheckReport {
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub state: AgentState,
-    /// One line about the current step.
+    /// Current step in one line.
     pub activity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Editable suggestion only. The reviewer decides what to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_reply: Option<String>,
+    /// Full summary when done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanItem>,
-    /// Repository-relative files the agent owns or changed.
+    /// Owned or changed files relative to the repo root.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckReport>,
-    /// Set by the relay: order of this report among all reports.
+    /// Relay sequence number across all reports.
     #[serde(default)]
     pub revision: u64,
 }
@@ -112,7 +118,7 @@ fn plain(text: &str, max: usize, multiline: bool) -> bool {
 }
 
 impl Status {
-    /// Bounded plain text only. Reports render in the reviewer's UI.
+    /// Limit reports to plain text that fits the review UI.
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.activity.trim().is_empty() && plain(&self.activity, 300, false),
@@ -122,6 +128,18 @@ impl Status {
             ensure!(
                 !q.trim().is_empty() && plain(q, 2000, true),
                 "Question must be 1 to 2000 bytes"
+            );
+        }
+        if let Some(reply) = &self.suggested_reply {
+            ensure!(
+                !reply.trim().is_empty() && plain(reply, 320, false),
+                "Suggested reply must be one line of 1 to 320 bytes"
+            );
+        }
+        if let Some(text) = &self.summary {
+            ensure!(
+                !text.trim().is_empty() && plain(text, 4000, true),
+                "Summary must be 1 to 4000 bytes of plain text"
             );
         }
         ensure!(
@@ -163,12 +181,12 @@ impl Status {
 pub struct Snapshot {
     pub peers: Vec<String>,
     pub messages: Vec<Message>,
-    /// Latest report per agent. Reviewer snapshots only.
+    /// Latest report per agent. Only the reviewer sees it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub statuses: BTreeMap<String, Status>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub status_revision: u64,
-    /// Highest message ID each connected peer has read. Reviewer snapshots only.
+    /// Last read message ID per connected peer. Only the reviewer sees it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub read: BTreeMap<String, u64>,
 }
@@ -180,10 +198,34 @@ fn is_zero(n: &u64) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
     pub id: u64,
+    /// Relay receipt time in Unix milliseconds. IDs still determine order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     pub from: String,
     pub to: String,
     pub body: String,
     pub reply_to: Option<u64>,
+}
+
+fn local_zone() -> &'static jiff::tz::TimeZone {
+    static ZONE: std::sync::OnceLock<jiff::tz::TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(jiff::tz::TimeZone::system)
+}
+
+impl Message {
+    pub fn time_label(&self) -> Option<String> {
+        self.time_in(local_zone())
+    }
+
+    fn time_in(&self, zone: &jiff::tz::TimeZone) -> Option<String> {
+        let timestamp = jiff::Timestamp::from_millisecond(self.sent_at_ms?).ok()?;
+        Some(
+            timestamp
+                .to_zoned(zone.clone())
+                .strftime("%b %-d · %-I:%M:%S %p")
+                .to_string(),
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -198,7 +240,7 @@ type Response = Result<Snapshot, String>;
 struct Peer {
     token: String,
     joined_after: u64,
-    /// Highest message ID this peer has read through its inbox.
+    /// Last message ID read in this inbox.
     read: u64,
 }
 
@@ -259,6 +301,7 @@ impl State {
                 self.last_id += 1;
                 let message = Message {
                     id: self.last_id,
+                    sent_at_ms: Some(jiff::Timestamp::now().as_millisecond()),
                     from: id.clone(),
                     to,
                     body,
@@ -276,7 +319,7 @@ impl State {
                 status.revision = self.status_revision;
                 let id = id.clone();
                 self.statuses.insert(id, status);
-                // Keep reports from exited sessions, but bound the total.
+                // Cap stored reports, including closed sessions.
                 while self.statuses.len() > STATUSES {
                     let oldest = self
                         .statuses
@@ -328,6 +371,8 @@ pub struct Relay {
 
 impl Relay {
     pub fn start() -> Result<Self> {
+        // Resolve the system zone off the UI thread.
+        local_zone();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -411,9 +456,13 @@ impl Relay {
         Ok(())
     }
 
-    /// Send one reviewer message to each listed peer. Checks every recipient
-    /// before delivering the first copy.
+    /// Check all recipients before sending any reviewer messages.
     pub fn send_review_each(&self, to: &[String], body: &str) -> Result<()> {
+        self.send_review_batch(to, body).map(|_| ())
+    }
+
+    /// Each agent gets its own message ID for the same request.
+    pub fn send_review_batch(&self, to: &[String], body: &str) -> Result<BTreeMap<String, u64>> {
         ensure!(!to.is_empty(), "No open agents to message.");
         let token = self.reviewer.clone().context("Missing reviewer")?;
         let mut state = self
@@ -426,6 +475,7 @@ impl Relay {
                 "Session {name} is no longer connected."
             );
         }
+        let mut sent = BTreeMap::new();
         for name in to {
             state.handle(Request {
                 token: token.clone(),
@@ -435,12 +485,12 @@ impl Relay {
                     reply_to: None,
                 },
             })?;
+            sent.insert(name.clone(), state.last_id);
         }
-        Ok(())
+        Ok(sent)
     }
 
-    /// Ask connected agents to save before their terminals close. Returns the
-    /// request's message ID for each one. An agent that just left is skipped.
+    /// Ask connected agents to save and return each request ID. Skip disconnected agents.
     pub fn ask_to_save(&self, agents: &[String]) -> Result<BTreeMap<String, u64>> {
         let token = self.reviewer.as_ref().context("Missing reviewer")?;
         let mut state = self
@@ -465,8 +515,7 @@ impl Relay {
         Ok(asked)
     }
 
-    /// Assign existing sessions through their inboxes. No terminal input is
-    /// injected. Check the entire group before delivering the first assignment.
+    /// Check the whole group first. Send assignments to inboxes only, never as keystrokes.
     pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<()> {
         let plan = crate::team::TeamPlan::new(goal, lead, workers)?;
         let token = self.reviewer.as_ref().context("Missing reviewer")?;
@@ -509,7 +558,7 @@ impl Relay {
         Some(state.reviewer_snapshot())
     }
 
-    /// Human view only. Never include terminal tokens in the snapshot.
+    /// Reviewer only. Never include terminal tokens.
     pub fn try_snapshot(&self) -> Option<Snapshot> {
         let state = self.state.try_lock().ok()?;
         Some(state.reviewer_snapshot())
@@ -518,8 +567,8 @@ impl Relay {
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        // Never wait for an idle client on the UI thread. The worker only
-        // holds a weak reference between requests and exits on the next wake.
+        // Keep idle clients off the UI thread. The worker holds a weak reference
+        // between requests and exits on its next wake.
         self.worker.thread().unpark();
     }
 }
@@ -547,8 +596,8 @@ fn serve(listener: TcpListener, state: Weak<Mutex<State>>) {
     }
 }
 
-/// Read one newline-terminated JSON value per connection, with both a total
-/// time limit and a byte limit. A trickle of bytes cannot renew the deadline.
+/// Read one newline-terminated JSON value per connection. Cap bytes and total time.
+/// More bytes don't extend the deadline.
 fn read_frame<T: DeserializeOwned>(stream: &mut TcpStream, limit: usize) -> Result<T> {
     let deadline = Instant::now() + TIMEOUT;
     let mut bytes = Vec::new();
@@ -579,7 +628,7 @@ fn write_frame(stream: &mut TcpStream, value: &impl Serialize, limit: usize) -> 
     Ok(())
 }
 
-/// Send a single request from an integrated terminal, including its children.
+/// Send one request from a terminal or its child process.
 pub fn request(cmd: Command) -> Result<Snapshot> {
     let port = std::env::var(PORT)
         .context("Run this command inside a STORE Code terminal")?
@@ -644,12 +693,14 @@ mod tests {
         let c = client(&relay, "c")?;
         assert_eq!(a(Command::List)?.peers, ["a", "b", "c"]);
         let direct = a(send("b", "review line 3\nrésumé", None))?.messages;
+        assert!(direct[0].sent_at_ms.is_some());
         assert_eq!(direct[0].from, "a");
         assert_eq!(direct[0].id, 1);
         assert_eq!(b(Command::Inbox { after: 0 })?.messages, direct);
         assert!(c(Command::Inbox { after: 0 })?.messages.is_empty());
         assert!(c(send("a", "private", Some(1))).is_err());
         let reply = b(send("a", "done", Some(1)))?.messages;
+        assert!(reply[0].sent_at_ms.is_some());
         assert_eq!(reply[0].reply_to, Some(1));
         assert_eq!(a(Command::Inbox { after: 0 })?.messages, reply);
         let broadcast = c(send("all", "status", None))?.messages;
@@ -707,10 +758,47 @@ mod tests {
             state,
             activity: activity.into(),
             question: None,
+            suggested_reply: None,
+            summary: None,
             plan: Vec::new(),
             files: Vec::new(),
             checks: Vec::new(),
             revision: 0,
+        }
+    }
+
+    #[test]
+    fn message_times_use_the_selected_zone_and_allow_older_messages() -> Result<()> {
+        let mut msg: Message =
+            serde_json::from_str(r#"{"id":1,"from":"a","to":"b","body":"ok","reply_to":null}"#)?;
+        assert_eq!(msg.time_label(), None);
+        msg.sent_at_ms = Some(0);
+        assert_eq!(
+            msg.time_in(&jiff::tz::TimeZone::UTC).as_deref(),
+            Some("Jan 1 · 12:00:00 AM")
+        );
+        let pacific = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
+        assert_eq!(
+            msg.time_in(&pacific).as_deref(),
+            Some("Dec 31 · 4:00:00 PM")
+        );
+        assert_eq!(
+            serde_json::from_str::<Message>(&serde_json::to_string(&msg)?)?,
+            msg
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn suggested_replies_are_optional_and_one_line() {
+        let mut status = report(AgentState::NeedsInput, "Choose a layout");
+        status.question = Some("Which layout?".into());
+        assert!(status.validate().is_ok());
+        status.suggested_reply = Some("Compare both layouts first.".into());
+        assert!(status.validate().is_ok());
+        for invalid in [" ".into(), "one\ntwo".into(), "a".repeat(321)] {
+            status.suggested_reply = Some(invalid);
+            assert!(status.validate().is_err());
         }
     }
 
@@ -752,7 +840,7 @@ mod tests {
         assert!(latest.statuses["a"].plan.is_empty());
         assert_eq!(latest.statuses["b"].revision, 2);
         assert_eq!(latest.status_revision, 3);
-        // Agents cannot read other reports through the relay.
+        // Agents can't see other agents' reports.
         assert!(b(Command::List)?.statuses.is_empty());
         for bad in [
             report(AgentState::NeedsInput, "Need a decision"),
@@ -776,7 +864,8 @@ mod tests {
             .send_review_each(&["a".into(), "gone".into()], "hi")
             .is_err());
         assert!(relay.try_snapshot().unwrap().messages.is_empty());
-        relay.send_review_each(&["a".into(), "b".into()], "Plan the parser")?;
+        let ids = relay.send_review_batch(&["a".into(), "b".into()], "Plan the parser")?;
+        assert_eq!((ids["a"], ids["b"]), (1, 2));
         let before = relay.try_snapshot().unwrap();
         assert_eq!(before.messages.len(), 2);
         assert_eq!((before.read["a"], before.read["b"]), (0, 0));
@@ -788,7 +877,7 @@ mod tests {
             .expect("a read is a change");
         assert_eq!(after.read["a"], inbox.messages[0].id);
         assert_eq!(after.read["b"], 0);
-        // Asking past the newest message cannot mark future messages read.
+        // A future ID can't mark later messages read.
         b(Command::Inbox { after: 999 })?;
         assert_eq!(relay.try_snapshot().unwrap().read["b"], 2);
         assert!(a(Command::List)?.read.is_empty());

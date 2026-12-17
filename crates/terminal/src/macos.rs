@@ -1,5 +1,5 @@
-//! Finder starts apps with a short system PATH. Supplement it for PTY children
-//! only, keeping the caller's search order and passing agent arguments literally.
+//! Finder limits PATH. Add CLI folders only for PTY children.
+//! Keep the original search order and pass arguments literally.
 use std::{
     env,
     ffi::{OsStr, OsString},

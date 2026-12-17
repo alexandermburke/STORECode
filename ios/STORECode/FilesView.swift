@@ -13,7 +13,7 @@ struct FilesView: View {
 
   init(snapshot: Snapshot) {
     self.snapshot = snapshot
-    // Project IDs are unique to a particular computer and open checkout.
+    // Project IDs only apply to this computer and checkout.
     _stored = SceneStorage(wrappedValue: Data(), "open-folders-\(snapshot.active)")
   }
 

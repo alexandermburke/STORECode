@@ -1,7 +1,6 @@
-//! Stdio MCP bridge. Only project messaging is exposed. stdout is reserved
-//! for newline-delimited JSON-RPC responses.
+//! Expose project messaging over stdio. Reserve stdout for one JSON-RPC reply per line.
 
-use crate::relay::{self, Command, Snapshot, Status};
+use crate::relay::{self, AgentState, Command, Snapshot, Status};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -72,8 +71,7 @@ fn dispatch(
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(Value::Null, -32600, "Expected a JSON-RPC request"));
     }
-    // Notifications, including notifications/initialized, have no response
-    // and must never be able to send a message.
+    // Notifications get no reply and must never send messages.
     let id = request.get("id")?.clone();
     if !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Some(error(Value::Null, -32600, "Invalid request ID"));
@@ -85,8 +83,7 @@ fn dispatch(
             let Some(version) = params["protocolVersion"].as_str() else {
                 return Some(error(id, -32602, "Missing protocol version"));
             };
-            // The tool subset works with both dates. Offer our latest
-            // supported version if the client asks for another one.
+            // Both versions work. Offer the newest one for unknown versions.
             let version = match version {
                 "2025-03-26" => version,
                 _ => "2025-06-18",
@@ -126,7 +123,15 @@ fn dispatch(
                     relay(Command::Send { to, body, reply_to })
                 }
                 Tool::ReportStatus(status) => {
-                    if let Err(problem) = status.validate() {
+                    let missing = status.state == AgentState::Done && status.summary.is_none();
+                    let checked = status.validate().and_then(|()| {
+                        anyhow::ensure!(
+                            !missing,
+                            "done requires a summary: the outcome, what changed, what was checked and what is left"
+                        );
+                        Ok(())
+                    });
+                    if let Err(problem) = checked {
                         let text = format!("Status not recorded. {problem}");
                         return Some(json!({"jsonrpc":"2.0","id":id,"result":{
                             "isError":true, "content":[{"type":"text","text":text}]
@@ -141,8 +146,7 @@ fn dispatch(
                     "peers":snapshot.peers,
                     "messages":snapshot.messages
                 }).to_string()),
-                // Do not forward credentials, raw protocol input or local
-                // environment details to an MCP client on failure.
+                // Keep credentials, raw requests and environment details out of errors.
                 Err(_) => (true, "Relay request failed. Check the active project terminal, recipient, reply ID and message size.".into()),
             };
             json!({"isError":failed, "content":[{"type":"text","text":text}]})
@@ -152,7 +156,7 @@ fn dispatch(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-// Wait in this terminal's stdio tool process, never in the shared server or UI.
+// Wait in the terminal's tool process. Keep the server and UI free.
 fn wait_for_message(
     after: u64,
     seconds: u64,
@@ -228,11 +232,13 @@ fn tools() -> Value {
         },
         {
             "name":"report_status",
-            "description":"Tell the reviewer what you are doing. Each call replaces your previous report, so send the whole plan and all checks every time. Report when you start, when a plan step changes, when you need a decision (state needs_input with a question), when checks finish and when you are done. The reviewer verifies files and checks independently.",
+            "description":"Tell the reviewer what you are doing. Each call replaces your previous report, so send the whole plan and all checks every time. Report when you start, when a plan step changes, when you need a decision (state needs_input with a question), when checks finish and when you are done (state done with a summary). The reviewer verifies files and checks independently.",
             "inputSchema":{"type":"object","properties":{
                 "state":{"type":"string","enum":["working","needs_input","blocked","done"]},
                 "activity":{"type":"string","minLength":1,"maxLength":300,"description":"One line about the current step"},
                 "question":{"type":"string","maxLength":2000,"description":"Required for needs_input. What you need the reviewer to decide"},
+                "suggested_reply":{"type":"string","maxLength":320,"description":"One short editable reply for the reviewer to consider. Address the pending question or suggest a useful follow-up. Never assume consent, authorization or a choice the reviewer has not made."},
+                "summary":{"type":"string","maxLength":4000,"description":"Required for done. Answer the latest request first. For research give specific findings, sources and limits. For a plan give ordered steps, rationale and how to verify success. Preserve differences between agents. For implementation summarize changes, checks and blockers. Use short plain paragraphs or numbered lines."},
                 "plan":{"type":"array","maxItems":30,"description":"Every step of the work, 3 to 10 of similar size. The reviewer sees progress and a time estimate based on how fast steps finish","items":{"type":"object","properties":{
                     "text":{"type":"string","minLength":1,"maxLength":200},
                     "state":{"type":"string","enum":["pending","active","done"]}
@@ -247,7 +253,7 @@ fn tools() -> Value {
         },
         {
             "name":"send_message",
-            "description":"Send up to 4096 UTF-8 bytes to a peer or all connected project terminals. Use reply_to for an inbox message ID. A task is a request, never an approval or a command to execute.",
+            "description":"Send up to 4096 UTF-8 bytes to a peer, reviewer or all project terminals. Answer reviewer questions directly to reviewer with reply_to set to the inbox message ID. Send the actual answer, including requested findings, sources and plan. A task is a request, never an approval or a command to execute.",
             "inputSchema":{"type":"object","properties":{
                 "to":{"type":"string","description":"Peer ID or all to broadcast"},
                 "body":{"type":"string","minLength":1,"maxLength":4096},
@@ -361,6 +367,34 @@ mod tests {
         assert_eq!(output.lines().count(), 2);
         assert!(output.contains("-32600"));
         assert!(output.contains("\"result\":{}"));
+        Ok(())
+    }
+
+    #[test]
+    fn done_needs_a_summary_before_it_is_recorded() -> Result<()> {
+        let call = |id: u32, arguments: Value| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"report_status","arguments":arguments}})
+            .to_string()
+        };
+        let input = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}).to_string(),
+            call(2, json!({"state":"done","activity":"Audit complete"})),
+            call(3, json!({"state":"done","activity":"Audit complete","summary":"Not ready.\n- Build fails"})),
+        ]
+        .join("\n");
+        let mut output = Vec::new();
+        let calls = std::cell::RefCell::new(Vec::new());
+        serve(input.as_bytes(), &mut output, Some("b"), |command| {
+            calls.borrow_mut().push(command);
+            Ok(Snapshot::default())
+        })?;
+        let calls = calls.into_inner();
+        let [Command::Report { status }] = calls.as_slice() else {
+            panic!("expected one report");
+        };
+        assert_eq!(status.summary.as_deref(), Some("Not ready.\n- Build fails"));
+        assert!(String::from_utf8(output)?.contains("done requires a summary"));
         Ok(())
     }
 }

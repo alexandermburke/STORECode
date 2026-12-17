@@ -1,5 +1,4 @@
-//! Decode on the authenticated transport thread. A terminal takes text, so
-//! transfer the file to the computer and insert its local path into the input.
+//! Decode on the authenticated transport thread. Send the local path to the terminal.
 use super::{Action, Request};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};

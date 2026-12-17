@@ -1,18 +1,18 @@
-//! Line diffs using imara-diff (Histogram algorithm, same family as git).
+//! Histogram line diffs via imara-diff.
 
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
 
-/// One changed region between two versions of a file.
+/// One changed region.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
-    /// Line range in the old text (0-based, end exclusive).
+    /// Old lines, zero-based with an exclusive end.
     pub before: Range<u32>,
-    /// Line range in the new text (0-based, end exclusive).
+    /// New lines, zero-based with an exclusive end.
     pub after: Range<u32>,
 }
 
-/// A single rendered diff line.
+/// One displayed diff line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffLine {
     Context {
@@ -28,14 +28,13 @@ pub enum DiffLine {
         new: u32,
         text: String,
     },
-    /// Start of a hunk, e.g. `@@ -3,4 +3,6 @@`.
+    /// Hunk header, like `@@ -3,4 +3,6 @@`.
     Header(String),
 }
 
-/// Compute hunks between two texts.
+/// Find changed regions.
 pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
-    // Keep original text in the review snapshots. Compare canonical line
-    // endings so a Windows checkout does not turn edits into whole-file diffs.
+    // Normalize line endings only for comparison so a Windows checkout doesn't flag every line.
     let normalize = |text: &str| text.contains("\r\n").then(|| text.replace("\r\n", "\n"));
     let old = normalize(before);
     let new = normalize(after);
@@ -53,15 +52,14 @@ pub fn hunks(before: &str, after: &str) -> Vec<Hunk> {
         .collect()
 }
 
-/// Build a unified-style list of lines with `context` lines around each hunk.
+/// Show `context` lines around each unified hunk.
 pub fn unified(before: &str, after: &str, context: u32) -> Vec<DiffLine> {
     let old: Vec<&str> = before.lines().collect();
     let new: Vec<&str> = after.lines().collect();
     let mut out = Vec::new();
 
     let changes = hunks(before, after);
-    // Context windows that touch or overlap form one display hunk. Otherwise
-    // adjacent edits can appear a second time as supposedly unchanged text.
+    // Merge touching or overlapping windows so edits don't show up again as context.
     for group in changes.chunk_by(|a, b| b.before.start - a.before.end <= context.saturating_mul(2))
     {
         let first = &group[0];

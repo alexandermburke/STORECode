@@ -1,8 +1,7 @@
-//! Recognize the conventional trailing Rust test module without assuming that
-//! every line after an arbitrary test attribute is test code.
+//! Only treat a standard trailing Rust test module as test code.
 
-/// Zero-based line of the attribute. Fall back to ordinary review for unusual
-/// formatting, nested modules, external test files or subsequent production code.
+/// Return the zero-based attribute line. Keep normal review for unusual formatting,
+/// nested or external modules and production code after tests.
 pub fn test_start(path: &str, text: &str) -> Option<usize> {
     if !path.ends_with(".rs") || !text.contains("#[cfg(test)]") {
         return None;
@@ -16,8 +15,7 @@ pub fn test_start(path: &str, text: &str) -> Option<usize> {
     if end.trim_end() != "}" {
         return None;
     }
-    // Require Rustfmt's module indentation. This avoids counting braces in
-    // strings and makes an earlier top-level closing brace end the search.
+    // Use rustfmt indentation to find the module without counting braces in strings.
     let (_, declaration) = lines.find(|(_, line)| !line.starts_with(char::is_whitespace))?;
     let name = declaration
         .trim_end()

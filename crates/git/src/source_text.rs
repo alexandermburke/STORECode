@@ -1,14 +1,14 @@
-//! Edit source text without changing its line endings or byte order mark.
+//! Keep line endings and the byte order mark on save.
 use crate::{inventory::SOURCE_LIMIT, Repo};
 use anyhow::{ensure, Context, Result};
 use std::path::{Component, Path};
 
-/// One version of a file on disk and how to write edits back in its format.
+/// File contents and original format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceText {
-    /// Exact contents on disk.
+    /// Original text on disk.
     pub raw: String,
-    /// What the editor shows, with LF line endings and no byte order mark.
+    /// Editor text with LF endings and no byte order mark.
     pub text: String,
     crlf: bool,
     bom: bool,
@@ -18,7 +18,7 @@ pub struct SourceText {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveOutcome {
     Saved,
-    /// The file no longer matches the version the edit started from.
+    /// The file changed on disk during editing.
     Conflict,
 }
 
@@ -39,7 +39,7 @@ impl SourceText {
         }
     }
 
-    /// Saving a file with mixed line endings would rewrite untouched lines.
+    /// Mixed endings would change untouched lines on save.
     pub fn editable(&self) -> bool {
         !self.mixed
     }
@@ -60,8 +60,7 @@ impl SourceText {
 }
 
 impl Repo {
-    /// Write an edited source file. `expected` is the version the edit started
-    /// from. Pass `None` only after the user chose to overwrite a newer one.
+    /// Pass the original text in `expected`. Use `None` only after the user confirms an overwrite.
     pub fn write_source(
         &self,
         path: &str,

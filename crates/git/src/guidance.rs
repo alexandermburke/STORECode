@@ -1,5 +1,4 @@
-//! Optional, untrusted agent guidance for the exact text under review.
-//! Manifest paths are only lookup keys. Never use them for filesystem reads.
+//! Treat agent notes as untrusted. Only use manifest paths as lookup keys, never for file reads.
 
 use crate::Repo;
 use anyhow::{ensure, Context, Result};
@@ -42,7 +41,7 @@ fn plain(text: &str) -> bool {
 }
 
 impl Guide {
-    /// Read the per-worktree guide. Guidance for another base is inactive.
+    /// Load this worktree's guide. Ignore notes for other bases.
     pub fn load(repo: &Repo, base: &str) -> Result<Self> {
         let name = repo.git(&["rev-parse", "--git-path", "store-code-review.json"])?;
         let path = repo.root().join(name.trim_end_matches(['\r', '\n']));
@@ -101,7 +100,7 @@ impl Guide {
         Ok(guide)
     }
 
-    /// Match exact working bytes, including CRLF, before exposing any note.
+    /// Match every byte, including CRLF, before showing a note.
     pub fn for_file<'a>(&'a self, path: &str, after: Option<&str>) -> Vec<(usize, &'a str)> {
         let (Some(notes), Some(text)) = (self.by_path.get(path), after) else {
             return Vec::new();

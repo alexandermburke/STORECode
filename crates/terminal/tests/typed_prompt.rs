@@ -1,5 +1,4 @@
-//! Exercise committed text and the separate Enter key against a local PTY.
-//! The fixture reads literal lines, so the response never runs as shell code.
+//! Test text and Enter separately in a local PTY. The fixture reads replies as plain text.
 #![cfg(any(windows, target_os = "macos"))]
 
 use anyhow::Result;
@@ -65,8 +64,7 @@ fn typed_reply_replaces_suggestion_and_is_submitted_once() -> Result<()> {
     })?;
     wait_for(&terminal, "Suggested reply: Accept");
 
-    // Combine single-character commits with a multi-character text commit.
-    // A second line detects a second submission or an extra Enter.
+    // Mix single and multi-character input. A second line catches duplicate submissions.
     for chunks in [
         &["N", "o", ", ", "Review PR #42", " first!", "  OK?"][..],
         &["END"],

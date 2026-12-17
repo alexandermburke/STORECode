@@ -3,8 +3,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Decode at the target size, apply camera orientation and export just the pixels.
-// The receiver accepts up to three JPEGs of 1.5 MiB each in its 8 MiB frame.
+// Resize, rotate and strip metadata. Allow three JPEGs up to 1.5 MiB each in the 8 MiB frame.
 enum ImageExport {
   static func jpeg(_ data: Data) throws -> Data {
     guard data.count <= 40 * 1024 * 1024,

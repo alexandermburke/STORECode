@@ -1,7 +1,7 @@
 import CoreImage
 import Foundation
 
-/// In-memory replacement for the device-only Keychain in the macOS CLI test.
+/// Use memory for the macOS CLI test in place of the device Keychain.
 private final class MemoryStore: PairingStore {
   var item: Computers?
   func load() -> Computers? { item }
@@ -29,7 +29,10 @@ enum LinkSmoke {
   }
 
   @MainActor static func main() async throws {
-    // Decode the PNG using Apple's scanner, independent of the Rust QR encoder.
+    let old = try JSONDecoder().decode(Message.self, from: Data(#"{"id":1,"from":"a","to":"b","body":"hello"}"#.utf8))
+    let timed = try JSONDecoder().decode(Message.self, from: Data(#"{"id":2,"from":"b","to":"a","body":"hi","sent_at_ms":1500}"#.utf8))
+    precondition(old.sentAt == nil && timed.sentAt == Date(timeIntervalSince1970: 1.5))
+    // Check Rust's QR output with Apple's scanner.
     func decodeQR() throws -> String {
       guard let input = readLine(), let bytes = Data(base64Encoded: input),
         let image = CIImage(data: bytes),
@@ -79,7 +82,7 @@ enum LinkSmoke {
     precondition(phone.state?.revision == 1)
     await reject(pair)
     await reject(pair, resume: true)
-    // Two foreground transitions and one recreation, all without the original code.
+    // Resume twice and recreate the session without the pairing code.
     for expected in 2...3 {
       phone.setActive(true)
       try await waitFor { phone.state?.revision == UInt64(expected) && !phone.reconnecting }
@@ -89,7 +92,7 @@ enum LinkSmoke {
     let restored = Session(store: store)
     restored.setActive(true)
     try await waitFor { restored.state?.revision == 4 && !restored.reconnecting }
-    // The host breaks this socket. A fresh snapshot must arrive automatically.
+    // Drop the socket and expect a fresh snapshot automatically.
     try await waitFor { restored.state?.revision == 5 && !restored.reconnecting }
     precondition(restored.state?.review?.pendingFocus.count == 2)
     precondition(restored.state?.review?.pendingFocus.first?.priority == "Medium")
@@ -113,9 +116,14 @@ enum LinkSmoke {
     precondition(restored.current?.name == "Work laptop")
     precondition(restored.state?.review?.pending.first?.status == "Changed")
     precondition(restored.state?.review?.pendingFocus.count == 2)
+    let usage = restored.state?.usage
+    precondition(usage?.count == 2 && usage?.first?.windows.isEmpty == true)
+    precondition(usage?.last?.windows.first?.used == 21)
+    precondition(usage?.last?.windows.first?.resets == "2h 0m")
     let summary = restored.state?.dock.outlook
     precondition(summary?.goal == "Test release" && summary?.progress?.done == 1)
     precondition(summary?.progress?.total == 4 && summary?.now.first?.name == "worker")
+    precondition(summary?.result?.notes.first?.text == "All tests pass")
     precondition(summary?.updated == "Last update just now")
     guard let team = restored.state?.dock.team, team.phase == .running else {
       fatalError("Missing team")

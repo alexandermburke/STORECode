@@ -1,21 +1,22 @@
-//! A project owns one coordinated group alongside its independent terminals.
+//! One team per project. Other terminals run independently.
 use super::*;
 use gpui_kit::component::input::{Enter, IndentInline, Textarea, TextareaState};
 use std::time::{Duration, Instant};
+use store_code_agents::orchestrate::{self as plan, TeamRequest};
 use store_code_agents::wrap_up::{WrapUp, RESUME};
 
-/// How long to wait before offering to end without every confirmation.
+/// Wait this long before allowing a forced close.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
 
-/// The reviewer pressed End team and agents are saving.
+/// End team is waiting on saves.
 pub(super) struct Ending {
     #[cfg(any(windows, target_os = "macos"))]
     id: u64,
     wrap: WrapUp,
     since: Instant,
-    /// The request is still on its way.
+    /// Save request in progress.
     asking: bool,
-    /// Offer a way out, so a stuck agent cannot hold the team open.
+    /// Don't let a stuck agent hold the team open.
     overdue: bool,
 }
 
@@ -23,25 +24,26 @@ pub(super) struct Ending {
 pub(super) struct Team {
     pub visible: bool,
     pub running: Option<TeamRun>,
-    /// The goal draft, or the next message once a team runs.
+    /// Goal before launch, message after.
     pub goal: Option<Entity<TextareaState>>,
-    /// The shared goal the draft started from. An untouched draft follows it.
+    /// Follow the shared goal until someone edits the draft.
     seeded: String,
     lead_claude: bool,
     codex: usize,
     claude: usize,
     pub(super) ending: Option<Ending>,
     pub(super) recipient: Option<String>,
-    /// A suggestion picked the recipient. Return to every agent after sending.
+    /// Reset to everyone after sending a suggested prompt.
     borrowed: bool,
     pub(super) sending: bool,
     notice: Option<String>,
-    /// Placeholder the message box shows now.
+    /// Current placeholder.
     pub(super) ghost: Option<String>,
     existing_lead: Option<String>,
 }
 
 pub(super) struct TeamRun {
+    pub request: Option<TeamRequest>,
     #[cfg(any(windows, target_os = "macos"))]
     pub id: u64,
     pub owned: bool,
@@ -50,11 +52,15 @@ pub(super) struct TeamRun {
 }
 
 const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
-/// The same box once a team runs, when it sends messages instead.
+/// Reuse the goal box for team messages.
 pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
 
 impl Team {
-    /// Follow save confirmations. Returns true when the panel should redraw.
+    fn show_usage_warning(&self, acknowledged: bool) -> bool {
+        !acknowledged && self.running.is_none()
+    }
+
+    /// Redraw when save confirmations change.
     pub(super) fn follow_ending(&mut self, messages: &[Message]) -> bool {
         let Some(ending) = &mut self.ending else {
             return false;
@@ -95,6 +101,7 @@ impl Team {
     ) -> Entity<TextareaState> {
         cx.new(|cx| {
             TextareaState::new(window, cx)
+                .auto_grow(2, 7)
                 .placeholder(hint)
                 .default_value(initial)
         })
@@ -143,7 +150,8 @@ impl Workspace {
     fn start_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.current();
         let d = &p.dock;
-        if d.starting
+        if !self.settings.team_usage_acknowledged
+            || d.starting
             || d.team_images.loading.is_some()
             || d.team.running.is_some()
             || p.loading()
@@ -158,7 +166,7 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
-        // Review notes and Team share one goal, so starting a team updates it.
+        // Keep the team goal in sync with Review notes.
         if p.changes.evidence.goal != text {
             let index = self.active;
             let root = p.path.clone();
@@ -177,7 +185,7 @@ impl Workspace {
                         ));
                         cx.notify();
                     }
-                    // Reload either way, so the shown goal matches the saved one.
+                    // Reload the saved goal even if the write fails.
                     p.pending.store(true, std::sync::atomic::Ordering::Release);
                 });
             })
@@ -206,6 +214,7 @@ impl Workspace {
                     .coordinate(&assignment, &members[0], &members[1..])
                     .map_err(|e| e.to_string())?;
                 Ok(TeamRun {
+                    request: None,
                     #[cfg(any(windows, target_os = "macos"))]
                     id: getrandom::u64().expect("Team identity requires OS randomness"),
                     owned: false,
@@ -242,7 +251,7 @@ impl Workspace {
         self.launch_group(programs, Some(text), LaunchInput::TeamDraft, window, cx);
     }
 
-    /// Team members whose terminals are still running.
+    /// Team members with live terminals.
     fn live_members(&self) -> Vec<&str> {
         let d = &self.current().dock;
         let members = d.team.running.as_ref().map(|group| &group.members);
@@ -253,7 +262,7 @@ impl Workspace {
             .collect()
     }
 
-    /// Ask the team to save. The terminals close only after a second click.
+    /// Ask everyone to save. Close terminals on confirmation.
     fn ask_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
@@ -263,7 +272,7 @@ impl Workspace {
             return;
         }
         if !owned {
-            // Detaching leaves every terminal open, so nothing needs saving.
+            // Detaching keeps terminals open. Skip the save request.
             self.stop_team(false, window, cx);
             return;
         }
@@ -305,7 +314,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Cancel End team and tell the agents to carry on.
+    /// Cancel shutdown and let the team resume.
     fn keep_team(&mut self, cx: &mut Context<Self>) {
         let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
         let index = self.active;
@@ -344,7 +353,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Close the team's terminals. `force` skips missing confirmations.
+    /// Close team terminals. `force` skips missing replies.
     fn stop_team(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.goal().to_owned();
         let live = self.live_members();
@@ -386,8 +395,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The proposed prompt Tab would accept: from the chosen agent, else from
-    /// the lead, else from the first agent that has one.
+    /// Tab prefers the selected agent, then the lead, then the first suggestion.
     fn offered(&self) -> Option<&(String, String)> {
         let d = &self.current().dock;
         let run = d.team.running.as_ref()?;
@@ -402,8 +410,9 @@ impl Workspace {
         }
     }
 
-    /// Show the offered prompt as ghost text in the empty message box.
+    /// Preview suggestions only in an empty box.
     pub fn ghost_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_reply_hint(window, cx);
         let offered = self.offered().map(|(_, text)| text.clone());
         let team = &mut self.projects[self.active].dock.team;
         let Some(input) = team
@@ -424,7 +433,7 @@ impl Workspace {
         });
     }
 
-    /// Put a proposed prompt in the box, addressed to the agent it came from.
+    /// Address the prompt to the agent that suggested it.
     fn use_suggestion(
         &mut self,
         (agent, text): (String, String),
@@ -437,6 +446,16 @@ impl Workspace {
         };
         team.borrowed |= team.recipient.is_none();
         team.recipient = Some(agent);
+        Self::fill_suggestion(&input, text, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn fill_suggestion(
+        input: &Entity<TextareaState>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let end = text.encode_utf16().count() as u32;
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -447,7 +466,6 @@ impl Workspace {
             );
             state.focus(window, cx);
         });
-        cx.notify();
     }
 
     fn send_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,7 +484,7 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        // No chosen recipient means every open agent tab, never shells.
+        // Default to all agents. Skip shells.
         let targets = match d.team.recipient.clone() {
             Some(one) => vec![one],
             None => d
@@ -484,8 +502,8 @@ impl Workspace {
         let job = cx.background_spawn(async move {
             match relay.get() {
                 Some(Ok(relay)) => relay
-                    .send_review_each(&targets, &body)
-                    .map(|()| targets.len())
+                    .send_review_batch(&targets, &body)
+                    .map(|sent| TeamRequest { prompt: body, sent })
                     .map_err(|e| e.to_string()),
                 _ => Err("Relay unavailable".into()),
             }
@@ -500,7 +518,11 @@ impl Workspace {
                 let team = &mut dock.team;
                 team.sending = false;
                 team.notice = Some(match result {
-                    Ok(count) => {
+                    Ok(request) => {
+                        let count = request.sent.len();
+                        if let Some(group) = &mut team.running {
+                            group.request = Some(request);
+                        }
                         team.goal = Some(Team::editor(w, cx, String::new(), MESSAGE));
                         team.ghost = None;
                         if std::mem::take(&mut team.borrowed) {
@@ -526,14 +548,53 @@ impl Workspace {
         let p = self.current();
         let d = &p.dock;
         let t = &d.team;
-        let mut body = div()
-            .id(("team-panel", self.active))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_4()
-            .py_2()
-            .text_sm();
+        let request_id = t
+            .running
+            .as_ref()
+            .and_then(|run| run.request.as_ref())
+            .and_then(|request| request.sent.values().min())
+            .copied()
+            .unwrap_or_default();
+        let panel_id = ElementId::Name(format!("team-panel-{}-{request_id}", self.active).into());
+        let mut body = div().px_4().py_2().text_sm();
+        if t.show_usage_warning(self.settings.team_usage_acknowledged) {
+            let warning = body
+                .child(
+                    div()
+                        .max_w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(theme::WARNING_BORDER))
+                        .bg(rgb(theme::WARNING_BG))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::WARNING))
+                                .child(crate::controls::glyph(IconName::TriangleAlert))
+                                .child("Team mode uses tokens faster"),
+                        )
+                        .child("Each agent uses tokens to work and coordinate with the team. You may reach your usage limits sooner.")
+                        .child(
+                            button("Got it", true)
+                                .bg(rgb(theme::PRIMARY))
+                                .text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.team_usage_acknowledged = true;
+                                    this.save_session(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            return VerticalPane::new(panel_id, warning).into_any_element();
+        }
         if let Some(group) = &t.running {
             let recipient = t.recipient.clone();
             let one_agent = recipient.is_some();
@@ -632,28 +693,45 @@ impl Workspace {
                     );
                 }
             }
+            let replies = group
+                .request
+                .as_ref()
+                .map(|r| r.replies(&d.snapshot.messages))
+                .unwrap_or_default();
             for (i, name) in group.members.iter().enumerate() {
                 let tab = d.tabs.iter().position(|t| t.name == *name);
                 let alive = tab.is_some_and(|index| !d.tabs[index].exited);
-                let latest = d
-                    .snapshot
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|msg| msg.from == *name || msg.to == *name);
-                let text = latest
-                    .map(|msg| {
-                        // The row has a fixed height, so only one line fits.
-                        let body = store_code_agents::orchestrate::one_line(&msg.body, 240);
-                        format!("{} → {}   {body}", msg.from, msg.to)
-                    })
-                    .unwrap_or_else(|| "No messages yet".to_owned());
+                let waiting = group
+                    .request
+                    .as_ref()
+                    .is_some_and(|r| r.sent.contains_key(name))
+                    && t.ending.is_none();
+                let direct = if waiting {
+                    replies
+                        .iter()
+                        .copied()
+                        .filter(|m| m.from == *name)
+                        .collect::<Vec<_>>()
+                } else {
+                    plan::latest_to_reviewer(name, &d.snapshot.messages)
+                        .into_iter()
+                        .collect()
+                };
+                let status = d.snapshot.statuses.get(name);
+                let fallback = if direct.is_empty() && !waiting && status.is_none() {
+                    plan::activity(name, &d.snapshot.messages, 1)
+                        .first()
+                        .map(|(m, _)| *m)
+                } else {
+                    None
+                };
                 let id = name.clone();
                 body = body.child(
                     div()
                         .flex()
-                        .items_center()
-                        .h(px(32.))
+                        .items_start()
+                        .py_1()
+                        .min_h(px(32.))
                         .gap_2()
                         .child(
                             div()
@@ -676,7 +754,7 @@ impl Workspace {
                                 .child(name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
-                                    // A second click goes back to everyone.
+                                    // Click again to message everyone.
                                     let chosen = team.recipient.as_ref() == Some(&id);
                                     team.recipient = (!chosen).then(|| id.clone());
                                     team.borrowed = false;
@@ -700,7 +778,44 @@ impl Workspace {
                                     None => "Open",
                                 }),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(direct.is_empty() && fallback.is_none(), |d| {
+                                    d.child(div().text_color(rgb(theme::TEXT_MUTED)).child(
+                                        if waiting && alive {
+                                            "Waiting for a reply".to_owned()
+                                        } else {
+                                            status.map_or_else(
+                                                || "No messages yet".into(),
+                                                |s| s.activity.clone(),
+                                            )
+                                        },
+                                    ))
+                                })
+                                .children(direct.into_iter().chain(fallback).map(|m| {
+                                    div()
+                                        .pb_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .when(fallback.is_some(), |bar| {
+                                                    bar.child(format!("{} → {}", m.from, m.to))
+                                                })
+                                                .children(m.time_label()),
+                                        )
+                                        .child(super::orchestrate::message_text(
+                                            &format!("team-{i}"),
+                                            m,
+                                            cx,
+                                        ))
+                                })),
+                        )
                         .when_some(tab, |b, index| {
                             b.child(
                                 icon_button(
@@ -721,6 +836,17 @@ impl Workspace {
                         }),
                 );
             }
+            let messages = VerticalPane::new(panel_id, body);
+            let mut body = div()
+                .id(("team-composer", self.active))
+                .overflow_y_scroll()
+                .max_h(relative(0.65))
+                .flex_none()
+                .px_4()
+                .pb_2()
+                .text_sm()
+                .border_t_1()
+                .border_color(rgb(theme::BORDER));
             if let Some(input) = &t.goal {
                 if !d.team_images.pending.is_empty() || d.team_images.loading.is_some() {
                     body = body.child(self.previews(Target::Team, cx));
@@ -740,7 +866,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .capture_action(cx.listener(|this, key: &Enter, w, cx| {
-                                    // Shift+Enter still adds a line.
+                                    // Shift+Enter adds a line.
                                     if !key.shift {
                                         cx.stop_propagation();
                                         this.send_direction(w, cx);
@@ -758,7 +884,7 @@ impl Workspace {
                                         this.use_suggestion(offered, w, cx);
                                     }
                                 }))
-                                .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
+                                .child(Textarea::new(input).disabled(t.sending)),
                         )
                         .when(one_agent, |d| {
                             d.child(button("To all", false).on_click(cx.listener(
@@ -827,6 +953,14 @@ impl Workspace {
             if let Some(note) = &t.notice {
                 body = body.child(div().text_xs().py_1().child(note.clone()));
             }
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(messages)
+                .child(body)
+                .into_any_element();
         } else {
             let available = self.open_agents();
             let use_existing = t.existing_lead.is_some();
@@ -971,7 +1105,7 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Textarea::new(input).h(px(68.)).disabled(d.starting)),
+                                .child(Textarea::new(input).disabled(d.starting)),
                         ),
                 );
             }
@@ -985,12 +1119,11 @@ impl Workspace {
                 .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(theme::PRIMARY))
                     .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
         }
-        body.into_any_element()
+        VerticalPane::new(panel_id, body).into_any_element()
     }
 }
 
-// Every save request gets a new identity. A confirmation from a stale screen
-// cannot close a replacement team or a later attempt to end the same team.
+// Give each save request its own ID so an old confirmation can't close a new team or retry.
 #[cfg(any(windows, target_os = "macos"))]
 mod phone {
     use super::{Context, Team, Window, Workspace};
@@ -1096,6 +1229,7 @@ mod phone {
         use TeamIntent::*;
         let mut team = Team {
             running: Some(TeamRun {
+                request: None,
                 id: 1,
                 owned: true,
                 goal: String::new(),
@@ -1136,7 +1270,28 @@ mod phone {
 
 #[cfg(test)]
 mod tests {
-    use super::{Program, Team};
+    use super::{Program, Team, TeamRun};
+
+    #[test]
+    fn usage_warning_only_precedes_setup_and_is_shared_across_projects() {
+        let mut team = Team::default();
+        let mut settings = store_code_git::session::Settings::default();
+        assert!(team.show_usage_warning(settings.team_usage_acknowledged));
+        team.running = Some(TeamRun {
+            request: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            id: 1,
+            owned: true,
+            goal: "Review".into(),
+            members: vec!["lead".into(), "worker".into()],
+        });
+        assert!(!team.show_usage_warning(settings.team_usage_acknowledged));
+        team.running = None;
+        settings.team_usage_acknowledged = true;
+        assert!(!team.show_usage_warning(settings.team_usage_acknowledged));
+        assert!(!Team::default().show_usage_warning(settings.team_usage_acknowledged));
+    }
+
     #[test]
     fn roster_is_bounded_and_lead_is_always_first() {
         let mut t = Team {

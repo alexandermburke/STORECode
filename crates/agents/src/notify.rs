@@ -1,10 +1,8 @@
-//! Inbox notices typed into agent terminals. Agents only see relay mail when
-//! they call read_inbox, so an unread message can sit unnoticed. The notice
-//! carries IDs and sender names only, never message text, so a peer cannot use
-//! it to type instructions into another agent's prompt.
+//! Agents call `read_inbox` to see new mail.
+//! Only paste IDs and sender names so peers can't inject prompt text.
 use crate::relay::Message;
 
-/// Messages for `name` that it has not read and has not been told about.
+/// Unread messages for `name` that still need a notice.
 pub fn unread<'a>(
     name: &str,
     messages: &'a [Message],
@@ -18,7 +16,7 @@ pub fn unread<'a>(
         .collect()
 }
 
-/// One line to type into the agent's prompt, or `None` when nothing is new.
+/// One prompt line, or `None` if there's no new mail.
 pub fn notice(unread: &[&Message], read: u64) -> Option<String> {
     let first = unread.first()?;
     let last = unread.last()?;
@@ -49,6 +47,7 @@ mod tests {
     fn msg(id: u64, from: &str, to: &str, body: &str) -> Message {
         Message {
             id,
+            sent_at_ms: None,
             from: from.into(),
             to: to.into(),
             body: body.into(),
@@ -73,7 +72,7 @@ mod tests {
             "[STORE Code] 2 new inbox messages (#2 to #4 from codex-1, reviewer). Call read_inbox with after=1, handle them, then continue your task."
         );
         assert!(!text.contains("rm -rf") && !text.contains('\n'));
-        // Already notified up to 4, or already read: nothing new.
+        // Skip messages already read or covered by the notice through ID 4.
         assert!(unread("claude-2", &messages, 1, 4).is_empty());
         assert!(unread("claude-2", &messages, 4, 0).is_empty());
         let other = unread("codex-9", &messages, 3, 0);
