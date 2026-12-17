@@ -6,13 +6,13 @@ use gpui_kit::prelude::FluentBuilder;
 use std::time::Instant;
 use store_code_agents::limits::{self, Limits};
 
-/// Claude usage refresh interval.
+/// How often to read Claude usage saved by tabs and checks.
 const CHECK: Duration = Duration::from_secs(5);
-/// Space out Codex checks. Each one starts a local process.
-const ASK_CODEX: Duration = Duration::from_secs(180);
+/// Space out CLI checks. Each one starts local processes.
+const ASK: Duration = Duration::from_secs(180);
 /// Treat the phone as inactive after this long without a request.
 const PHONE_GONE: Duration = Duration::from_secs(15);
-const CLAUDE_WAITING: &str = "appears after Claude replies in a STORE Code tab";
+const CLAUDE_WAITING: &str = "waiting for Claude";
 const CODEX_WAITING: &str = "waiting for Codex";
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -21,9 +21,15 @@ pub struct Usage {
     codex: Limits,
 }
 
-/// Usage file written by Claude's status line.
+/// Usage file shared by Claude tabs and CLI checks.
 pub fn claude_path() -> anyhow::Result<PathBuf> {
     Ok(store_code_git::session::default_path()?.with_file_name("claude-usage-v1.json"))
+}
+
+fn ask_claude() {
+    if let (Some(tool), Ok(file)) = (store_code_terminal::program::tool("claude"), claude_path()) {
+        let _ = limits::check_claude(&tool.program, &tool.path, &file);
+    }
 }
 
 fn ask_codex() -> Option<Limits> {
@@ -43,14 +49,22 @@ pub fn follow(cx: &mut Context<Workspace>) {
                 break;
             };
             if active {
-                let ask = asked.is_none_or(|at| at.elapsed() >= ASK_CODEX);
+                let ask = asked.is_none_or(|at| at.elapsed() >= ASK);
                 if ask {
                     asked = Some(Instant::now());
                 }
                 let (claude, codex) = cx
                     .background_spawn(async move {
+                        let codex = std::thread::scope(|s| {
+                            let claude = ask.then(|| s.spawn(ask_claude));
+                            let codex = ask.then(ask_codex).flatten();
+                            if let Some(claude) = claude {
+                                let _ = claude.join();
+                            }
+                            codex
+                        });
                         let claude = claude_path().ok().and_then(|path| limits::load(&path));
-                        (claude, ask.then(ask_codex).flatten())
+                        (claude, codex)
                     })
                     .await;
                 let updated = this.update(cx, |this, cx| {
@@ -120,7 +134,7 @@ pub fn phone_usage(usage: Usage, now: u64) -> serde_json::Value {
             .collect();
         let age = now.saturating_sub(limits.seen);
         let note = if windows.is_empty() {
-            Some(format!("Usage {waiting}"))
+            Some(format!("Usage is {waiting}"))
         } else {
             (age >= 600).then(|| format!("Reported {} ago", limits::remaining(age)))
         };
@@ -128,7 +142,7 @@ pub fn phone_usage(usage: Usage, now: u64) -> serde_json::Value {
     };
     serde_json::json!([
         provider("Claude", usage.claude, CLAUDE_WAITING),
-        provider("Codex", usage.codex, "is waiting for Codex"),
+        provider("Codex", usage.codex, CODEX_WAITING),
     ])
 }
 
@@ -237,7 +251,10 @@ mod tests {
         let sent = phone_usage(usage, 1_000);
         assert_eq!(sent[0]["name"], "Claude");
         assert_eq!(sent[0]["windows"], serde_json::json!([]));
-        assert!(sent[0]["note"].as_str().unwrap().contains("Claude replies"));
+        assert!(sent[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("waiting for Claude"));
         assert_eq!(
             sent[1],
             serde_json::json!({"name":"Codex","note":null,

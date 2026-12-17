@@ -1,9 +1,9 @@
-//! Read limits from Claude's status line and the local Codex app server.
+//! Read limits from the local Claude and Codex CLIs and Claude's status line.
 //! Checking limits here doesn't read credentials or use quota.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -67,6 +67,26 @@ impl Limits {
         (limits.five_hour.is_some() || limits.weekly.is_some()).then_some(limits)
     }
 
+    /// The CLI uses different field names and date strings.
+    fn from_claude_cli(usage: &Value, now: u64) -> Option<Self> {
+        let read = |name: &str| {
+            let value = &usage["rate_limits"][name];
+            let exact = window(value, "utilization_precise", "");
+            let mut found = exact.or_else(|| window(value, "utilization", ""))?;
+            found.resets_at = value["resets_at"]
+                .as_str()
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .and_then(|at| at.as_second().try_into().ok());
+            Some(found)
+        };
+        let limits = Self {
+            five_hour: read("five_hour"),
+            weekly: read("seven_day"),
+            seen: now,
+        };
+        (limits.five_hour.is_some() || limits.weekly.is_some()).then_some(limits)
+    }
+
     /// Match by duration. Window order varies by plan.
     fn from_codex(result: &Value, now: u64) -> Self {
         let mut limits = Self {
@@ -112,9 +132,14 @@ impl Limits {
 /// Save only the limits from Claude's status record.
 pub fn record_claude(status: &[u8], path: &Path, now: u64) -> Result<()> {
     let status = serde_json::from_slice(status)?;
-    let Some(limits) = Limits::from_claude(&status, now) else {
-        return Ok(());
-    };
+    match Limits::from_claude(&status, now) {
+        Some(limits) => save(limits, path, now),
+        None => Ok(()),
+    }
+}
+
+/// Merge with the last report so tabs and checks share one file.
+fn save(limits: Limits, path: &Path, now: u64) -> Result<()> {
     let limits = limits.after(load(path).unwrap_or_default().current(now));
     let dir = path.parent().context("Invalid usage path")?;
     std::fs::create_dir_all(dir)?;
@@ -128,11 +153,51 @@ pub fn load(path: &Path) -> Option<Limits> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Ask the Codex CLI and wait up to 20 seconds. npm installs use `path` to find Node.
-pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
+/// Ask the Claude CLI for usage and save it. This sends no prompt.
+/// Skip settings, hooks and MCP servers so the check stays small.
+pub fn check_claude(program: &Path, path: &OsStr, file: &Path) -> Result<()> {
     let mut command = Command::new(program);
     command
-        .arg("app-server")
+        .args(["-p", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--no-session-persistence", "--strict-mcp-config"])
+        .args([OsString::from("--setting-sources"), OsString::new()])
+        .current_dir(std::env::temp_dir());
+    let request = |id: &str, kind: &str| json!({"type":"control_request","request_id":id,"request":{"subtype":kind}});
+    let messages = [request("1", "initialize"), request("2", "get_usage")];
+    let answer = ask(command, path, &messages, |message| {
+        message["type"] == "control_response" && message["response"]["request_id"] == "2"
+    })
+    .context("Could not read Claude limits")?;
+    let now = now();
+    let limits = Limits::from_claude_cli(&answer["response"]["response"], now)
+        .context("Claude limits unavailable")?;
+    save(limits, file, now)
+}
+
+/// Ask the Codex CLI.
+pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
+    let mut command = Command::new(program);
+    command.arg("app-server");
+    let messages = [
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"store_code","version":"0.1.0"}}}),
+        json!({"method":"initialized"}),
+        json!({"id":2,"method":"account/rateLimits/read"}),
+    ];
+    let answer = ask(command, path, &messages, |message| message["id"] == 2)
+        .context("Could not read Codex limits")?;
+    anyhow::ensure!(answer["result"].is_object(), "Codex limits unavailable");
+    Ok(Limits::from_codex(&answer["result"], now()))
+}
+
+/// Send JSON lines and wait up to 20 seconds. npm installs use `path` to find Node.
+fn ask(
+    mut command: Command,
+    path: &OsStr,
+    messages: &[Value],
+    wanted: fn(&Value) -> bool,
+) -> Result<Value> {
+    command
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -143,15 +208,11 @@ pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = command.spawn().context("Could not start Codex")?;
+    let mut child = command.spawn().context("Could not start the CLI")?;
     let answer = (|| {
-        let mut stdin = child.stdin.take().context("Missing Codex input")?;
-        let stdout = child.stdout.take().context("Missing Codex output")?;
-        for message in [
-            json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"store_code","version":"0.1.0"}}}),
-            json!({"method":"initialized"}),
-            json!({"id":2,"method":"account/rateLimits/read"}),
-        ] {
+        let mut stdin = child.stdin.take().context("Missing CLI input")?;
+        let stdout = child.stdout.take().context("Missing CLI output")?;
+        for message in messages {
             writeln!(stdin, "{message}")?;
         }
         let (send, receive) = mpsc::channel();
@@ -160,21 +221,19 @@ pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
                 .lines()
                 .map_while(Result::ok)
                 .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-                .find(|message| message["id"] == 2);
+                .find(wanted);
             let _ = send.send(answer);
         });
-        // Closing stdin stops the server before it can reply.
+        // Closing stdin stops the CLI before it can reply.
         let answer = receive.recv_timeout(TIMEOUT);
         drop(stdin);
         answer
-            .context("Codex did not answer in time")?
-            .context("Codex closed without an answer")
+            .context("The CLI did not answer in time")?
+            .context("The CLI closed without an answer")
     })();
     let _ = child.kill();
     let _ = child.wait();
-    let answer = answer?;
-    anyhow::ensure!(answer["result"].is_object(), "Codex limits unavailable");
-    Ok(Limits::from_codex(&answer["result"], now()))
+    answer
 }
 
 /// Time left, like `2h 14m`.
@@ -226,6 +285,35 @@ mod tests {
     }
 
     #[test]
+    fn claude_cli_limits_merge_with_reports_from_tabs() -> Result<()> {
+        let reset = "2026-12-18T17:00:00+00:00";
+        let at = 1_797_613_200;
+        let usage = json!({"rate_limits":{
+            "five_hour":{"utilization":null,"resets_at":null},
+            "seven_day":{"utilization":62,"utilization_precise":61.8,"resets_at":reset}}});
+        let limits = Limits::from_claude_cli(&usage, at - 500).unwrap();
+        assert_eq!(limits.five_hour, None);
+        let weekly = limits.weekly.unwrap();
+        assert_eq!((weekly.used, weekly.resets_at), (61.8, Some(at)));
+        let rounded = json!({"rate_limits":{"seven_day":{"utilization":62}}});
+        let weekly = Limits::from_claude_cli(&rounded, 1).unwrap().weekly;
+        assert_eq!(weekly.unwrap().used, 62.);
+        assert_eq!(
+            Limits::from_claude_cli(&json!({"rate_limits":null}), 1),
+            None
+        );
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("usage.json");
+        save(limits, &path, at - 500)?;
+        // A tab that has been idle reports less.
+        let idle = json!({"rate_limits":{"seven_day":{"used_percentage":40,"resets_at":at}}});
+        record_claude(idle.to_string().as_bytes(), &path, at - 490)?;
+        assert_eq!(load(&path).unwrap().weekly.unwrap().used, 61.8);
+        Ok(())
+    }
+
+    #[test]
     fn codex_windows_go_by_length_not_position() {
         let weekly = json!({"usedPercent":20,"windowDurationMins":10080,"resetsAt":900});
         let short = json!({"usedPercent":7,"windowDurationMins":300,"resetsAt":500});
@@ -245,6 +333,23 @@ mod tests {
         assert_eq!(remaining(30), "1m");
         assert_eq!(remaining(2 * 3600 + 14 * 60), "2h 14m");
         assert_eq!(remaining(3 * 86400 + 4 * 3600), "3d 4h");
+    }
+
+    /// Sign in to Claude first.
+    #[test]
+    #[ignore]
+    fn live_claude_reports_limits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("usage.json");
+        check_claude(
+            Path::new("claude"),
+            &std::env::var_os("PATH").unwrap(),
+            &file,
+        )?;
+        let limits = load(&file).unwrap();
+        println!("{limits:?}");
+        assert!(limits.weekly.is_some());
+        Ok(())
     }
 
     /// Sign in to Codex first.
