@@ -56,7 +56,11 @@ const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Ent
 pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
 
 impl Team {
-    /// Follow save confirmations. Returns true when the panel should redraw.
+    fn show_usage_warning(&self, acknowledged: bool) -> bool {
+        !acknowledged && self.running.is_none()
+    }
+
+    /// Redraw when save confirmations change.
     pub(super) fn follow_ending(&mut self, messages: &[Message]) -> bool {
         let Some(ending) = &mut self.ending else {
             return false;
@@ -146,7 +150,8 @@ impl Workspace {
     fn start_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.current();
         let d = &p.dock;
-        if d.starting
+        if !self.settings.team_usage_acknowledged
+            || d.starting
             || d.team_images.loading.is_some()
             || d.team.running.is_some()
             || p.loading()
@@ -552,6 +557,44 @@ impl Workspace {
             .unwrap_or_default();
         let panel_id = ElementId::Name(format!("team-panel-{}-{request_id}", self.active).into());
         let mut body = div().px_4().py_2().text_sm();
+        if t.show_usage_warning(self.settings.team_usage_acknowledged) {
+            let warning = body
+                .child(
+                    div()
+                        .max_w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(theme::WARNING_BORDER))
+                        .bg(rgb(theme::WARNING_BG))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::WARNING))
+                                .child(crate::controls::glyph(IconName::TriangleAlert))
+                                .child("Team mode uses tokens faster"),
+                        )
+                        .child("Each agent uses tokens to work and coordinate with the team. You may reach your usage limits sooner.")
+                        .child(
+                            button("Got it", true)
+                                .bg(rgb(theme::PRIMARY))
+                                .text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.team_usage_acknowledged = true;
+                                    this.save_session(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            return VerticalPane::new(panel_id, warning).into_any_element();
+        }
         if let Some(group) = &t.running {
             let recipient = t.recipient.clone();
             let one_agent = recipient.is_some();
@@ -1227,7 +1270,28 @@ mod phone {
 
 #[cfg(test)]
 mod tests {
-    use super::{Program, Team};
+    use super::{Program, Team, TeamRun};
+
+    #[test]
+    fn usage_warning_only_precedes_setup_and_is_shared_across_projects() {
+        let mut team = Team::default();
+        let mut settings = store_code_git::session::Settings::default();
+        assert!(team.show_usage_warning(settings.team_usage_acknowledged));
+        team.running = Some(TeamRun {
+            request: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            id: 1,
+            owned: true,
+            goal: "Review".into(),
+            members: vec!["lead".into(), "worker".into()],
+        });
+        assert!(!team.show_usage_warning(settings.team_usage_acknowledged));
+        team.running = None;
+        settings.team_usage_acknowledged = true;
+        assert!(!team.show_usage_warning(settings.team_usage_acknowledged));
+        assert!(!Team::default().show_usage_warning(settings.team_usage_acknowledged));
+    }
+
     #[test]
     fn roster_is_bounded_and_lead_is_always_first() {
         let mut t = Team {

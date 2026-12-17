@@ -225,6 +225,7 @@ struct AgentsView: View {
   @StateObject private var goalImages = ImageDraft()
   @State private var launching = false
   @State private var starting = false
+  @AppStorage("teamUsageAcknowledged") private var teamUsageAcknowledged = false
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
@@ -292,6 +293,7 @@ struct AgentsView: View {
       "Start \(1+codex+claude) agent sessions on the computer?", isPresented: $starting
     ) {
       Button("Start team") {
+        teamUsageAcknowledged = true
         let programs =
           [lead] + Array(repeating: "codex", count: codex)
           + Array(repeating: "claude", count: claude)
@@ -305,7 +307,11 @@ struct AgentsView: View {
         }
       }
     } message: {
-      Text("Uses your configured CLI accounts and may incur charges.")
+      if teamUsageAcknowledged {
+        Text("Uses your configured CLI accounts and may incur charges.")
+      } else {
+        Text("Team mode uses tokens faster because each agent works and coordinates with the team. Your configured CLI accounts may incur charges.")
+      }
     }
   }
 }

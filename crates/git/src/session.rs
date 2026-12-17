@@ -23,6 +23,8 @@ pub struct Settings {
     pub context: u32,
     /// Access for new Codex and Claude sessions.
     pub access: AgentAccess,
+    /// One warning across all projects.
+    pub team_usage_acknowledged: bool,
     /// None keeps the automatic shortlist.
     pub focus_topics: Option<BTreeSet<Topic>>,
 }
@@ -36,6 +38,7 @@ impl Default for Settings {
             lotus: true,
             context: 10,
             access: AgentAccess::Ask,
+            team_usage_acknowledged: false,
             focus_topics: None,
         }
     }
@@ -141,6 +144,7 @@ mod tests {
                 lotus: false,
                 context: 40,
                 access: AgentAccess::Full,
+                team_usage_acknowledged: true,
                 focus_topics: Some(BTreeSet::from([Topic::Ui, Topic::Math])),
             },
         };
@@ -149,6 +153,7 @@ mod tests {
         let loaded = load(&path)?.unwrap();
         assert_eq!(loaded, session);
         let kept = loaded.existing();
+        assert!(kept.settings.team_usage_acknowledged);
         assert_eq!(kept.projects, vec![keep]);
         assert_eq!(kept.active, 0);
         let fallback = Session {
@@ -165,6 +170,7 @@ mod tests {
             br#"{"projects":[],"active":0,"settings":{"wrap":false}}"#,
         )?;
         let legacy = load(&path)?.unwrap();
+        assert!(!legacy.settings.team_usage_acknowledged);
         assert_eq!(legacy.settings.focus_topics, None);
         assert!(!legacy.settings.wrap);
         let huge = Session {
