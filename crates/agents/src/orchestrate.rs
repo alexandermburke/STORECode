@@ -318,6 +318,7 @@ mod tests {
     fn msg(id: u64, from: &str, to: &str, body: &str) -> Message {
         Message {
             id,
+            sent_at_ms: None,
             from: from.into(),
             to: to.into(),
             body: body.into(),

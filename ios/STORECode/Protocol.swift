@@ -233,6 +233,10 @@ struct Terminal: Decodable, Identifiable {
 struct Message: Decodable, Identifiable {
   let id: UInt64
   let from, to, body: String
+  let sent_at_ms: Int64?
+  var sentAt: Date? {
+    sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+  }
 }
 struct Status: Decodable {
   let state, activity: String

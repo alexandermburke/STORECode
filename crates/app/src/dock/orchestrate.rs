@@ -6,6 +6,28 @@ use store_code_agents::relay::{CheckOutcome, StepState};
 
 const MUTED: u32 = theme::TEXT_MUTED;
 
+/// Wrap the full answer and keep the original text available to copy.
+pub(super) fn message_text(place: &str, message: &Message, cx: &mut Context<Workspace>) -> Div {
+    let text = message.body.clone();
+    div()
+        .flex()
+        .items_start()
+        .min_w_0()
+        .gap_2()
+        .max_w(px(980.))
+        .child(VerticalPane::message(place, message.id, text.clone()))
+        .child(
+            icon_button(
+                ElementId::Name(format!("copy-{place}-{}", message.id).into()),
+                IconName::Copy,
+                "Copy full message",
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+            })),
+        )
+}
+
 fn group_color(group: Group) -> u32 {
     match group {
         Group::NeedsYou => theme::WARNING,
@@ -260,12 +282,7 @@ impl Workspace {
     pub fn orchestrate_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let rows = self.agent_rows();
-        let mut list = div()
-            .id(("agents", self.active))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pb_2();
+        let mut list = div().pb_2();
         list = list.child(
             crate::motion::hover("team-overview")
                 .radius(px(6.))
@@ -356,7 +373,7 @@ impl Workspace {
                 );
             }
         }
-        list.into_any_element()
+        VerticalPane::new(("agents", self.active), list).into_any_element()
     }
 
     /// Show the team or one agent. Width excludes the sidebar.
@@ -371,11 +388,13 @@ impl Workspace {
             Some(row) => self.agent_detail(row, cx),
             None => self.team_overview(&rows, cx),
         };
+        // Open the agent at the top so the question stays visible.
+        let key = format!(
+            "orchestrate-{}-{}",
+            self.active,
+            d.agent.as_deref().unwrap_or_default()
+        );
         let page = div()
-            .id(("orchestrate", self.active))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .px_6()
             .py_5()
             .text_sm()
@@ -403,7 +422,7 @@ impl Workspace {
             .when(self.settings.lotus, |d| {
                 d.child(crate::lotus::backdrop(tick, &stage, place))
             })
-            .child(page)
+            .child(VerticalPane::new(ElementId::Name(key.into()), page))
             .into_any_element()
     }
 
@@ -467,6 +486,9 @@ impl Workspace {
                         .items_center()
                         .gap_3()
                         .child(route(m, 1).flex_none().w(px(170.)).truncate())
+                        .when_some(m.time_label(), |row, time| {
+                            row.child(muted(time).flex_none())
+                        })
                         .child(
                             div()
                                 .flex_1()

@@ -29,7 +29,10 @@ enum LinkSmoke {
   }
 
   @MainActor static func main() async throws {
-    // Decode the PNG using Apple's scanner, independent of the Rust QR encoder.
+    let old = try JSONDecoder().decode(Message.self, from: Data(#"{"id":1,"from":"a","to":"b","body":"hello"}"#.utf8))
+    let timed = try JSONDecoder().decode(Message.self, from: Data(#"{"id":2,"from":"b","to":"a","body":"hi","sent_at_ms":1500}"#.utf8))
+    precondition(old.sentAt == nil && timed.sentAt == Date(timeIntervalSince1970: 1.5))
+    // Check Rust's QR output with Apple's scanner.
     func decodeQR() throws -> String {
       guard let input = readLine(), let bytes = Data(base64Encoded: input),
         let image = CIImage(data: bytes),

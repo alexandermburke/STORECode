@@ -1,6 +1,7 @@
 //! Tabs and focus. InteractiveTerminal handles PTY I/O off the UI thread.
 mod images;
 mod orchestrate;
+mod scroll;
 mod team_panel;
 use super::*;
 use crate::controls::{icon_button, separator};
@@ -8,6 +9,7 @@ use crate::{terminal_panel::TerminalPanel, view::button};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use images::{Draft, Target};
+use scroll::VerticalPane;
 use std::sync::{Arc, OnceLock};
 use store_code_agents::{
     launch::Program,
@@ -688,13 +690,7 @@ impl Workspace {
                 .into_any_element();
         }
         if d.feed {
-            let mut log = div()
-                .id(("messages", self.active))
-                .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
-                .px_3()
-                .text_sm();
+            let mut log = div().pl_3().pr_4().text_sm();
             if d.snapshot.messages.is_empty() {
                 log = log.child(
                     div()
@@ -715,17 +711,23 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(rgb(theme::ACCENT))
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
                                 .child(format!(
                                     "#{}   {}  →  {}{}",
                                     message.id, message.from, message.to, reply
-                                )),
+                                ))
+                                .when_some(message.time_label(), |row, time| {
+                                    row.child(div().text_color(rgb(theme::TEXT_MUTED)).child(time))
+                                }),
                         )
-                        .child(div().child(message.body.clone())),
+                        .child(orchestrate::message_text("inbox", message, cx)),
                 );
             }
             dock = dock.child(crate::motion::enter(
                 ElementId::Name(format!("dock-feed-{}", self.active).into()),
-                log,
+                VerticalPane::new(("messages", self.active), log),
             ));
         } else if let Some(tab) = d.tabs.get(d.active) {
             dock = dock.child(crate::motion::enter(

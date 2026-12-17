@@ -351,6 +351,10 @@ struct AgentDetail: View {
         ) { message in
           VStack(alignment: .leading) {
             Text("\(message.from) → \(message.to)").font(.caption.bold())
+            if let time = message.sentAt {
+              Text(time.formatted(date: .abbreviated, time: .standard))
+                .font(.caption).foregroundStyle(.secondary)
+            }
             Text(message.body).textSelection(.enabled)
           }
         }

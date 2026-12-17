@@ -86,6 +86,7 @@ mod tests {
     fn msg(id: u64, from: &str, body: &str, reply_to: Option<u64>) -> Message {
         Message {
             id,
+            sent_at_ms: None,
             from: from.into(),
             to: "reviewer".into(),
             body: body.into(),

@@ -180,10 +180,34 @@ fn is_zero(n: &u64) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Message {
     pub id: u64,
+    /// Relay receipt time in Unix milliseconds. IDs still determine order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at_ms: Option<i64>,
     pub from: String,
     pub to: String,
     pub body: String,
     pub reply_to: Option<u64>,
+}
+
+fn local_zone() -> &'static jiff::tz::TimeZone {
+    static ZONE: std::sync::OnceLock<jiff::tz::TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(jiff::tz::TimeZone::system)
+}
+
+impl Message {
+    pub fn time_label(&self) -> Option<String> {
+        self.time_in(local_zone())
+    }
+
+    fn time_in(&self, zone: &jiff::tz::TimeZone) -> Option<String> {
+        let timestamp = jiff::Timestamp::from_millisecond(self.sent_at_ms?).ok()?;
+        Some(
+            timestamp
+                .to_zoned(zone.clone())
+                .strftime("%b %-d · %-I:%M:%S %p")
+                .to_string(),
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +283,7 @@ impl State {
                 self.last_id += 1;
                 let message = Message {
                     id: self.last_id,
+                    sent_at_ms: Some(jiff::Timestamp::now().as_millisecond()),
                     from: id.clone(),
                     to,
                     body,
@@ -328,6 +353,8 @@ pub struct Relay {
 
 impl Relay {
     pub fn start() -> Result<Self> {
+        // Resolve the system zone off the UI thread.
+        local_zone();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -641,12 +668,14 @@ mod tests {
         let c = client(&relay, "c")?;
         assert_eq!(a(Command::List)?.peers, ["a", "b", "c"]);
         let direct = a(send("b", "review line 3\nrésumé", None))?.messages;
+        assert!(direct[0].sent_at_ms.is_some());
         assert_eq!(direct[0].from, "a");
         assert_eq!(direct[0].id, 1);
         assert_eq!(b(Command::Inbox { after: 0 })?.messages, direct);
         assert!(c(Command::Inbox { after: 0 })?.messages.is_empty());
         assert!(c(send("a", "private", Some(1))).is_err());
         let reply = b(send("a", "done", Some(1)))?.messages;
+        assert!(reply[0].sent_at_ms.is_some());
         assert_eq!(reply[0].reply_to, Some(1));
         assert_eq!(a(Command::Inbox { after: 0 })?.messages, reply);
         let broadcast = c(send("all", "status", None))?.messages;
@@ -709,6 +738,28 @@ mod tests {
             checks: Vec::new(),
             revision: 0,
         }
+    }
+
+    #[test]
+    fn message_times_use_the_selected_zone_and_allow_older_messages() -> Result<()> {
+        let mut msg: Message =
+            serde_json::from_str(r#"{"id":1,"from":"a","to":"b","body":"ok","reply_to":null}"#)?;
+        assert_eq!(msg.time_label(), None);
+        msg.sent_at_ms = Some(0);
+        assert_eq!(
+            msg.time_in(&jiff::tz::TimeZone::UTC).as_deref(),
+            Some("Jan 1 · 12:00:00 AM")
+        );
+        let pacific = jiff::tz::TimeZone::fixed(jiff::tz::offset(-8));
+        assert_eq!(
+            msg.time_in(&pacific).as_deref(),
+            Some("Dec 31 · 4:00:00 PM")
+        );
+        assert_eq!(
+            serde_json::from_str::<Message>(&serde_json::to_string(&msg)?)?,
+            msg
+        );
+        Ok(())
     }
 
     #[test]

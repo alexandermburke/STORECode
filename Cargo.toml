@@ -16,6 +16,7 @@ store_code_git = { path = "crates/git" }
 store_code_terminal = { path = "crates/terminal" }
 store_code_agents = { path = "crates/agents" }
 getrandom = "0.3"
+jiff = "0.2"
 
 gpui-kit = { version = "1", features = [
     "tree-sitter-rust",
