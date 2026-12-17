@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use store_code_core::AgentAccess;
 
-/// Display preferences shared by every project.
+/// Preferences shared by every project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -20,6 +21,8 @@ pub struct Settings {
     pub lotus: bool,
     /// Extra lines Focus shows on each side of a change.
     pub context: u32,
+    /// Permissions for new Codex and Claude sessions.
+    pub access: AgentAccess,
 }
 
 impl Default for Settings {
@@ -30,6 +33,7 @@ impl Default for Settings {
             auto_save: true,
             lotus: true,
             context: 10,
+            access: AgentAccess::Ask,
         }
     }
 }
@@ -134,6 +138,7 @@ mod tests {
                 auto_save: false,
                 lotus: false,
                 context: 40,
+                access: AgentAccess::Full,
             },
         };
         save(&path, &session)?;

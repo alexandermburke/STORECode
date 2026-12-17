@@ -8,6 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 use store_code_agents::{launch::Program, relay::Relay, team::TeamPlan};
+use store_code_core::AgentAccess;
 
 const EXE: &str = env!("CARGO_BIN_EXE_store-code");
 type Env = BTreeMap<String, String>;
@@ -132,7 +133,7 @@ fn native_launch_keeps_each_assignment_literal_and_enables_usage() -> Result<()>
             .iter()
             .zip([Program::Codex, Program::Claude, Program::Codex])
     {
-        let args = provider.interactive(Path::new(EXE), Some(prompt.clone()));
+        let args = provider.interactive(Path::new(EXE), Some(prompt.clone()), AgentAccess::Ask);
         assert_eq!(args[0], provider.name());
         assert!(prompt.contains(id) && prompt.ends_with(goal));
         assert_eq!(args.iter().filter(|arg| *arg == prompt).count(), 1);

@@ -38,6 +38,40 @@ impl AgentKind {
     }
 }
 
+/// How much an agent may do before it asks. Chosen by the user and applied
+/// when a session starts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+    /// Each CLI keeps its own configured permissions.
+    #[default]
+    Ask,
+    /// The provider's automatic reviewer answers permission prompts.
+    ApproveForMe,
+    /// No permission prompts and no sandbox.
+    Full,
+}
+
+impl AgentAccess {
+    pub const ALL: [Self; 3] = [Self::Ask, Self::ApproveForMe, Self::Full];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask first",
+            Self::ApproveForMe => "Approve for me",
+            Self::Full => "Full access",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Ask => "Use your Codex and Claude settings",
+            Self::ApproveForMe => "Automatic review, asks only when needed",
+            Self::Full => "Never asks, no sandbox",
+        }
+    }
+}
+
 /// Where a task sits on the Mission Control board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TaskStatus {

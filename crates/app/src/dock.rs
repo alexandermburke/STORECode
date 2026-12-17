@@ -13,6 +13,7 @@ use store_code_agents::{
     launch::Program,
     relay::{Message, Relay, Snapshot},
 };
+use store_code_core::AgentAccess;
 use team_panel::{Team, TeamRun};
 
 #[derive(Clone, Copy)]
@@ -264,6 +265,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let index = self.active;
+        let access = self.settings.access;
         let p = &mut self.projects[index];
         let dock = &mut p.dock;
         if dock.starting {
@@ -293,6 +295,7 @@ impl Workspace {
                 serial,
                 &launchers,
                 assignment.as_deref(),
+                access,
             )
             .map_err(|e| e.to_string())
         });
@@ -409,6 +412,47 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Permissions for the next Codex and Claude sessions. Full access stays
+    /// visible as a warning color while it is on.
+    fn access_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants},
+            menu::{DropdownMenu, PopupMenuItem},
+        };
+        let current = self.settings.access;
+        let full = current == AgentAccess::Full;
+        let workspace = cx.weak_entity();
+        Button::new("agent-access")
+            .ghost()
+            .icon(if full {
+                IconName::TriangleAlert
+            } else {
+                IconName::CircleCheck
+            })
+            .when(full, |b| b.text_color(rgb(theme::WARNING)))
+            .when(!compact, |b| b.label(current.label()))
+            .tooltip(format!("Agent permissions: {}", current.label()))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                menu = menu.label("New Codex and Claude sessions");
+                for access in AgentAccess::ALL {
+                    let workspace = workspace.clone();
+                    let label = format!("{} - {}", access.label(), access.detail());
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(access == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.settings.access = access;
+                                    this.save_session(cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
     pub fn terminal_view(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let mut bar = div()
@@ -460,6 +504,7 @@ impl Workspace {
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
+        bar = bar.child(self.access_button(compact, cx));
         if d.open && !d.tabs.is_empty() {
             let mut tabs = div()
                 .id(("term-tabs", self.active))
