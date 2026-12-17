@@ -115,6 +115,8 @@ impl Repo {
         let mut child = git_command(self.root(), &["cat-file", "--batch-command"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            // The app's own stderr is invalid after it drops its console.
+            .stderr(Stdio::null())
             .spawn()
             .context("Starting git cat-file")?;
         let result = (|| -> Result<()> {
