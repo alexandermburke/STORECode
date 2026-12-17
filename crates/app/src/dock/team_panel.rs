@@ -2,6 +2,7 @@
 use super::*;
 use gpui_kit::component::input::{Enter, IndentInline, Textarea, TextareaState};
 use std::time::{Duration, Instant};
+use store_code_agents::orchestrate::{self as plan, TeamRequest};
 use store_code_agents::wrap_up::{WrapUp, RESUME};
 
 /// Wait this long before allowing a forced close.
@@ -42,6 +43,7 @@ pub(super) struct Team {
 }
 
 pub(super) struct TeamRun {
+    pub request: Option<TeamRequest>,
     #[cfg(any(windows, target_os = "macos"))]
     pub id: u64,
     pub owned: bool,
@@ -95,6 +97,7 @@ impl Team {
     ) -> Entity<TextareaState> {
         cx.new(|cx| {
             TextareaState::new(window, cx)
+                .auto_grow(2, 7)
                 .placeholder(hint)
                 .default_value(initial)
         })
@@ -206,6 +209,7 @@ impl Workspace {
                     .coordinate(&assignment, &members[0], &members[1..])
                     .map_err(|e| e.to_string())?;
                 Ok(TeamRun {
+                    request: None,
                     #[cfg(any(windows, target_os = "macos"))]
                     id: getrandom::u64().expect("Team identity requires OS randomness"),
                     owned: false,
@@ -403,6 +407,7 @@ impl Workspace {
 
     /// Preview suggestions only in an empty box.
     pub fn ghost_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_reply_hint(window, cx);
         let offered = self.offered().map(|(_, text)| text.clone());
         let team = &mut self.projects[self.active].dock.team;
         let Some(input) = team
@@ -436,6 +441,16 @@ impl Workspace {
         };
         team.borrowed |= team.recipient.is_none();
         team.recipient = Some(agent);
+        Self::fill_suggestion(&input, text, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn fill_suggestion(
+        input: &Entity<TextareaState>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let end = text.encode_utf16().count() as u32;
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -446,7 +461,6 @@ impl Workspace {
             );
             state.focus(window, cx);
         });
-        cx.notify();
     }
 
     fn send_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,8 +497,8 @@ impl Workspace {
         let job = cx.background_spawn(async move {
             match relay.get() {
                 Some(Ok(relay)) => relay
-                    .send_review_each(&targets, &body)
-                    .map(|()| targets.len())
+                    .send_review_batch(&targets, &body)
+                    .map(|sent| TeamRequest { prompt: body, sent })
                     .map_err(|e| e.to_string()),
                 _ => Err("Relay unavailable".into()),
             }
@@ -499,7 +513,11 @@ impl Workspace {
                 let team = &mut dock.team;
                 team.sending = false;
                 team.notice = Some(match result {
-                    Ok(count) => {
+                    Ok(request) => {
+                        let count = request.sent.len();
+                        if let Some(group) = &mut team.running {
+                            group.request = Some(request);
+                        }
                         team.goal = Some(Team::editor(w, cx, String::new(), MESSAGE));
                         team.ghost = None;
                         if std::mem::take(&mut team.borrowed) {
@@ -525,14 +543,15 @@ impl Workspace {
         let p = self.current();
         let d = &p.dock;
         let t = &d.team;
-        let mut body = div()
-            .id(("team-panel", self.active))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_4()
-            .py_2()
-            .text_sm();
+        let request_id = t
+            .running
+            .as_ref()
+            .and_then(|run| run.request.as_ref())
+            .and_then(|request| request.sent.values().min())
+            .copied()
+            .unwrap_or_default();
+        let panel_id = ElementId::Name(format!("team-panel-{}-{request_id}", self.active).into());
+        let mut body = div().px_4().py_2().text_sm();
         if let Some(group) = &t.running {
             let recipient = t.recipient.clone();
             let one_agent = recipient.is_some();
@@ -631,28 +650,45 @@ impl Workspace {
                     );
                 }
             }
+            let replies = group
+                .request
+                .as_ref()
+                .map(|r| r.replies(&d.snapshot.messages))
+                .unwrap_or_default();
             for (i, name) in group.members.iter().enumerate() {
                 let tab = d.tabs.iter().position(|t| t.name == *name);
                 let alive = tab.is_some_and(|index| !d.tabs[index].exited);
-                let latest = d
-                    .snapshot
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|msg| msg.from == *name || msg.to == *name);
-                let text = latest
-                    .map(|msg| {
-                        // The row has a fixed height, so only one line fits.
-                        let body = store_code_agents::orchestrate::one_line(&msg.body, 240);
-                        format!("{} → {}   {body}", msg.from, msg.to)
-                    })
-                    .unwrap_or_else(|| "No messages yet".to_owned());
+                let waiting = group
+                    .request
+                    .as_ref()
+                    .is_some_and(|r| r.sent.contains_key(name))
+                    && t.ending.is_none();
+                let direct = if waiting {
+                    replies
+                        .iter()
+                        .copied()
+                        .filter(|m| m.from == *name)
+                        .collect::<Vec<_>>()
+                } else {
+                    plan::latest_to_reviewer(name, &d.snapshot.messages)
+                        .into_iter()
+                        .collect()
+                };
+                let status = d.snapshot.statuses.get(name);
+                let fallback = if direct.is_empty() && !waiting && status.is_none() {
+                    plan::activity(name, &d.snapshot.messages, 1)
+                        .first()
+                        .map(|(m, _)| *m)
+                } else {
+                    None
+                };
                 let id = name.clone();
                 body = body.child(
                     div()
                         .flex()
-                        .items_center()
-                        .h(px(32.))
+                        .items_start()
+                        .py_1()
+                        .min_h(px(32.))
                         .gap_2()
                         .child(
                             div()
@@ -699,7 +735,44 @@ impl Workspace {
                                     None => "Open",
                                 }),
                         )
-                        .child(div().flex_1().min_w_0().truncate().child(text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when(direct.is_empty() && fallback.is_none(), |d| {
+                                    d.child(div().text_color(rgb(theme::TEXT_MUTED)).child(
+                                        if waiting && alive {
+                                            "Waiting for a reply".to_owned()
+                                        } else {
+                                            status.map_or_else(
+                                                || "No messages yet".into(),
+                                                |s| s.activity.clone(),
+                                            )
+                                        },
+                                    ))
+                                })
+                                .children(direct.into_iter().chain(fallback).map(|m| {
+                                    div()
+                                        .pb_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .text_xs()
+                                                .text_color(rgb(theme::TEXT_MUTED))
+                                                .when(fallback.is_some(), |bar| {
+                                                    bar.child(format!("{} → {}", m.from, m.to))
+                                                })
+                                                .children(m.time_label()),
+                                        )
+                                        .child(super::orchestrate::message_text(
+                                            &format!("team-{i}"),
+                                            m,
+                                            cx,
+                                        ))
+                                })),
+                        )
                         .when_some(tab, |b, index| {
                             b.child(
                                 icon_button(
@@ -720,6 +793,17 @@ impl Workspace {
                         }),
                 );
             }
+            let messages = VerticalPane::new(panel_id, body);
+            let mut body = div()
+                .id(("team-composer", self.active))
+                .overflow_y_scroll()
+                .max_h(relative(0.65))
+                .flex_none()
+                .px_4()
+                .pb_2()
+                .text_sm()
+                .border_t_1()
+                .border_color(rgb(theme::BORDER));
             if let Some(input) = &t.goal {
                 if !d.team_images.pending.is_empty() || d.team_images.loading.is_some() {
                     body = body.child(self.previews(Target::Team, cx));
@@ -757,7 +841,7 @@ impl Workspace {
                                         this.use_suggestion(offered, w, cx);
                                     }
                                 }))
-                                .child(Textarea::new(input).h(px(54.)).disabled(t.sending)),
+                                .child(Textarea::new(input).disabled(t.sending)),
                         )
                         .when(one_agent, |d| {
                             d.child(button("To all", false).on_click(cx.listener(
@@ -826,6 +910,14 @@ impl Workspace {
             if let Some(note) = &t.notice {
                 body = body.child(div().text_xs().py_1().child(note.clone()));
             }
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(messages)
+                .child(body)
+                .into_any_element();
         } else {
             let available = self.open_agents();
             let use_existing = t.existing_lead.is_some();
@@ -970,7 +1062,7 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Textarea::new(input).h(px(68.)).disabled(d.starting)),
+                                .child(Textarea::new(input).disabled(d.starting)),
                         ),
                 );
             }
@@ -984,7 +1076,7 @@ impl Workspace {
                 .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(theme::PRIMARY))
                     .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
         }
-        body.into_any_element()
+        VerticalPane::new(panel_id, body).into_any_element()
     }
 }
 
@@ -1094,6 +1186,7 @@ mod phone {
         use TeamIntent::*;
         let mut team = Team {
             running: Some(TeamRun {
+                request: None,
                 id: 1,
                 owned: true,
                 goal: String::new(),

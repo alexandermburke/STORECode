@@ -704,6 +704,7 @@ mod tests {
                 ]);
                 data["dock"]["goal"] = json!("Test release");
                 data["dock"]["outlook"] = json!({
+                    "result":{"notes":[{"name":"worker","text":"All tests pass"}],"failing":[]},
                     "headline":"1 agent working","eta":"Estimating","phase":"working",
                     "progress":{"done":1,"total":4},"goal":"Test release","updated":"Last update just now",
                     "now":[{"name":"worker","task":"Run tests"}],"more":0

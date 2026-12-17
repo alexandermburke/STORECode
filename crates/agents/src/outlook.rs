@@ -267,6 +267,8 @@ mod tests {
             state,
             activity: "Working on it".into(),
             question: matches!(state, AgentState::NeedsInput).then(|| "Which port?".into()),
+            summary: None,
+            suggested_reply: None,
             plan: (0..total)
                 .map(|i| PlanItem {
                     text: format!("Step {}", i + 1),

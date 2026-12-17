@@ -1,5 +1,6 @@
 //! Orchestrate uses tab state and relay updates for the team and agent views.
 use super::*;
+use gpui_kit::component::input::{IndentInline, TextareaState};
 use store_code_agents::orchestrate::{self as plan, Agent, Group, Row, REVIEWER};
 use store_code_agents::outlook::{self, Phase};
 use store_code_agents::relay::{CheckOutcome, StepState};
@@ -26,6 +27,10 @@ pub(super) fn message_text(place: &str, message: &Message, cx: &mut Context<Work
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             })),
         )
+}
+
+fn reply_completion<'a>(hint: Option<&'a str>, draft: &str, sending: bool) -> Option<&'a str> {
+    hint.filter(|_| draft.is_empty() && !sending)
 }
 
 fn group_color(group: Group) -> u32 {
@@ -186,17 +191,57 @@ impl Workspace {
                 } else {
                     d.reply_images.pending.clear();
                 }
-                let hint = format!("Reply to {name}. It is notified in its terminal.");
+                d.reply_ghost = None;
                 d.reply = Some(cx.new(|cx| {
-                    gpui_kit::component::input::TextareaState::new(window, cx).placeholder(hint)
+                    TextareaState::new(window, cx)
+                        .auto_grow(2, 8)
+                        .placeholder("Write a reply")
                 }));
+            }
+            if let Some(input) = &d.reply {
+                window.focus(&input.focus_handle(cx), cx);
             }
         }
         d.agent = name;
         cx.notify();
     }
 
-    /// Send the reply box to the selected agent's inbox.
+    pub(super) fn refresh_reply_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = &self.current().dock;
+        let Some(name) = dock.agent.as_deref().filter(|_| dock.orchestrate) else {
+            return;
+        };
+        let Some(input) = dock.reply.clone() else {
+            return;
+        };
+        let hint = self
+            .agent_rows()
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|row| row.suggested_reply(&dock.snapshot.messages));
+        if hint == dock.reply_ghost {
+            return;
+        }
+        self.projects[self.active].dock.reply_ghost = hint.clone();
+        input.update(cx, |state, cx| {
+            state.set_placeholder(hint.unwrap_or_else(|| "Write a reply".into()), window, cx);
+        });
+    }
+
+    fn complete_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = &self.current().dock;
+        let Some(input) = &d.reply else { return };
+        if let Some(text) = reply_completion(
+            d.reply_ghost.as_deref(),
+            &input.read(cx).value(),
+            d.reply_sending,
+        ) {
+            cx.stop_propagation();
+            Self::fill_suggestion(input, text.to_owned(), window, cx);
+        }
+    }
+
+    /// Send the reply to this agent.
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let d = &mut self.projects[index].dock;
@@ -232,10 +277,11 @@ impl Workspace {
                     Ok(()) => {
                         d.reply_images.sent();
                         d.reply_notice = Some(format!("Sent. {name} is notified in its terminal."));
-                        let hint = format!("Reply to {name}. It is notified in its terminal.");
+                        d.reply_ghost = None;
                         d.reply = Some(cx.new(|cx| {
-                            gpui_kit::component::input::TextareaState::new(window, cx)
-                                .placeholder(hint)
+                            TextareaState::new(window, cx)
+                                .auto_grow(2, 8)
+                                .placeholder("Write a reply")
                         }));
                     }
                     Err(e) => d.reply_notice = Some(e),
@@ -448,6 +494,8 @@ impl Workspace {
             );
         }
         view = view.children(self.outlook_card(rows));
+        view = view.children(self.team_replies(cx));
+        view = view.children(self.final_update(rows, cx));
         let mut agents = card();
         for (i, row) in rows.iter().enumerate() {
             agents = agents.child(self.agent_line(row, i > 0, cx));
@@ -503,8 +551,169 @@ impl Workspace {
         view
     }
 
-    /// What the agents are working toward: the running team's goal, else the
-    /// first assignment an agent received, else the goal in Review notes.
+    fn team_replies(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let d = &self.current().dock;
+        let run = d.team.running.as_ref()?;
+        let request = run.request.as_ref()?;
+        let replies = request.replies(&d.snapshot.messages);
+        let mut body = card()
+            .p_4()
+            .gap_3()
+            .bg(rgb(theme::SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(muted("Your message"))
+                    .when_some(
+                        d.snapshot
+                            .messages
+                            .iter()
+                            .find(|m| request.sent.get(&m.to) == Some(&m.id))
+                            .and_then(Message::time_label),
+                        |row, time| row.child(muted(time)),
+                    ),
+            )
+            .child(div().child(request.prompt.clone()));
+        if replies.is_empty() {
+            body = body.child(muted("No direct replies yet."));
+        }
+        for message in replies {
+            let name = message.from.clone();
+            let role = if run.members.first() == Some(&name) {
+                " · Lead"
+            } else {
+                ""
+            };
+            body =
+                body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgb(theme::BORDER))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("{name}{role}")),
+                                )
+                                .when(message.reply_to.is_none(), |bar| {
+                                    bar.child(muted("Direct message"))
+                                })
+                                .when_some(message.time_label(), |bar, time| bar.child(muted(time)))
+                                .when(
+                                    d.tabs.iter().any(|tab| tab.name == name && !tab.exited),
+                                    |bar| {
+                                        bar.child(
+                                            crate::motion::hover(ElementId::Name(
+                                                format!("answer-{}", message.id).into(),
+                                            ))
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .rounded_md()
+                                            .text_color(rgb(theme::ACCENT))
+                                            .child("Reply")
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.select_agent(Some(name.clone()), w, cx);
+                                            })),
+                                        )
+                                    },
+                                ),
+                        )
+                        .child(message_text("overview", message, cx)),
+                );
+        }
+        Some(section("Team replies", None, body))
+    }
+
+    /// Show the full update once the team finishes.
+    fn final_update(&self, rows: &[Row], cx: &mut Context<Self>) -> Option<Div> {
+        let d = &self.current().dock;
+        let look = outlook::outlook(rows, &d.paces, std::time::Instant::now())?;
+        if look.phase != Phase::Finished {
+            return None;
+        }
+        let update = plan::final_update(rows, &d.snapshot.messages)?;
+        let mut body = card().p_4().gap_4().bg(rgb(theme::SURFACE));
+        for (name, text) in update.notes {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(muted(name))
+                    .child(div().child(text)),
+            );
+        }
+        if !update.reports.is_empty() {
+            body = body.child(
+                div().flex().child(
+                    button(
+                        if d.show_reports {
+                            "Hide individual reports"
+                        } else {
+                            "Show individual reports"
+                        },
+                        false,
+                    )
+                    .text_color(rgb(theme::ACCENT))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let d = &mut this.projects[this.active].dock;
+                        d.show_reports = !d.show_reports;
+                        cx.notify();
+                    })),
+                ),
+            );
+            if d.show_reports {
+                for (name, text) in update.reports {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(muted(name))
+                            .child(div().child(text)),
+                    );
+                }
+            }
+        }
+        if !update.failing.is_empty() {
+            let mut list = div().flex().flex_col().gap_2().child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::DANGER))
+                    .child("Failing checks"),
+            );
+            for (name, check, detail) in update.failing {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_xs().font_family(theme::MONO_FONT).child(check))
+                        .child(muted(match detail {
+                            Some(detail) => format!("{name}: {detail}"),
+                            None => format!("{name} gave no reason"),
+                        })),
+                );
+            }
+            body = body.child(list);
+        }
+        Some(section(
+            "Final update",
+            Some("Reported by the agents".into()),
+            body,
+        ))
+    }
+
+    /// Use the team goal, then the first assignment, then Review notes.
     fn working_toward(&self, rows: &[Row]) -> Option<String> {
         let d = &self.current().dock;
         let goal = self.goal();
@@ -544,8 +753,24 @@ impl Workspace {
             Phase::Finished => "finished",
             Phase::Stopped => "stopped",
         };
+        let update = (look.phase == Phase::Finished)
+            .then(|| plan::final_update(&rows, &self.current().dock.snapshot.messages))
+            .flatten()
+            .map(|update| {
+                let notes: Vec<_> = update
+                    .notes
+                    .iter()
+                    .map(|(name, text)| json!({"name":name,"text":text}))
+                    .collect();
+                let failing: Vec<_> = update
+                    .failing
+                    .iter()
+                    .map(|(name, check, detail)| json!({"name":name,"check":check,"detail":detail}))
+                    .collect();
+                json!({"notes":notes,"failing":failing})
+            });
         Some(json!({
-            "headline":look.headline, "eta":look.eta, "phase":phase,
+            "result":update, "headline":look.headline, "eta":look.eta, "phase":phase,
             "progress":look.steps.map(|(done,total)| json!({"done":done, "total":total})),
             "goal":self.working_toward(&rows), "updated":self.last_update(&rows),
             "now":now, "more":look.more,
@@ -724,6 +949,34 @@ impl Workspace {
                     .child(div().child(reason.to_owned())),
             );
         }
+        let dock = &self.current().dock;
+        if let Some(message) = plan::latest_to_reviewer(&row.name, &dock.snapshot.messages) {
+            view = view.child(section(
+                "Latest message to you",
+                Some(
+                    message
+                        .time_label()
+                        .map_or_else(|| row.name.clone(), |time| format!("{} · {time}", row.name)),
+                ),
+                card()
+                    .p_4()
+                    .bg(rgb(theme::SURFACE))
+                    .child(message_text("detail", message, cx)),
+            ));
+        }
+        if let Some(input) = dock.reply.as_ref().filter(|_| row.running) {
+            view = view.child(self.reply_box(input, cx));
+        }
+        if let Some(summary) = row.status.as_ref().and_then(|s| s.summary.as_ref()) {
+            view = view.child(section(
+                "Final update",
+                Some("Reported by the agent".into()),
+                card()
+                    .p_4()
+                    .bg(rgb(theme::SURFACE))
+                    .child(div().child(summary.clone())),
+            ));
+        }
         let concerns = self.agent_concerns(row);
         if !concerns.is_empty() {
             let mut list = div().flex().flex_col().gap_1();
@@ -821,74 +1074,74 @@ impl Workspace {
             })
     }
 
-    /// The reply box above the agent's messages, newest first.
+    fn reply_box(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
+        let d = &self.current().dock;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .capture_action(cx.listener(|this, _: &IndentInline, w, cx| this.complete_reply(w, cx)))
+            .when(
+                !d.reply_images.pending.is_empty() || d.reply_images.loading.is_some(),
+                |d| d.child(self.previews(Target::Reply, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .capture_action(cx.listener(
+                        |this, _: &gpui_kit::component::input::Paste, _, cx| {
+                            this.paste_image(Target::Reply, cx)
+                        },
+                    ))
+                    .child(self.image_button(Target::Reply, cx))
+                    .child(div().flex_1().min_w_0().child(
+                        gpui_kit::component::input::Textarea::new(input).disabled(d.reply_sending),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        muted(d.reply_notice.clone().unwrap_or_else(|| {
+                            if d.reply_ghost.is_some() {
+                                "Tab to fill the suggested reply. Edit before sending.".into()
+                            } else {
+                                String::new()
+                            }
+                        }))
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        button("Send", true)
+                            .bg(rgb(theme::PRIMARY))
+                            .text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|this, _, w, cx| this.send_reply(w, cx))),
+                    ),
+            )
+    }
+
     fn conversation(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         const SHOWN: usize = 12;
         let d = &self.current().dock;
         let mut body = div().flex().flex_col().gap_3().min_w_0();
-        if let Some(input) = d.reply.as_ref().filter(|_| row.running) {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .when(
-                        !d.reply_images.pending.is_empty() || d.reply_images.loading.is_some(),
-                        |d| d.child(self.previews(Target::Reply, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .capture_action(cx.listener(
-                                |this, _: &gpui_kit::component::input::Paste, _, cx| {
-                                    this.paste_image(Target::Reply, cx)
-                                },
-                            ))
-                            .child(self.image_button(Target::Reply, cx))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    gpui_kit::component::input::Textarea::new(input)
-                                        .h(px(58.))
-                                        .disabled(d.reply_sending),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                muted(d.reply_notice.clone().unwrap_or_default())
-                                    .flex_1()
-                                    .min_w_0(),
-                            )
-                            .child(
-                                button("Send", true)
-                                    .bg(rgb(theme::PRIMARY))
-                                    .text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(|this, _, w, cx| this.send_reply(w, cx))),
-                            ),
-                    ),
-            );
-        }
-        let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN + 1);
+        let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN + 2);
+        let pinned = plan::latest_to_reviewer(&row.name, &d.snapshot.messages);
+        feed.retain(|(m, _)| pinned.is_none_or(|latest| latest.id != m.id));
         let more = feed.len() > SHOWN;
         feed.truncate(SHOWN);
         if feed.is_empty() {
-            body = body.child(muted(
-                "No messages yet. Open the terminal to see what it is doing.",
-            ));
+            body = body.child(muted(if pinned.is_some() {
+                "No earlier messages."
+            } else {
+                "No messages yet. Open the terminal to see what it is doing."
+            }));
         }
         for (m, count) in feed {
-            // Messages to you keep their full text. Agent traffic is a summary.
-            let text = if m.to == REVIEWER {
-                m.body.clone()
-            } else {
-                plan::one_line(&m.body, 240)
-            };
             body = body.child(
                 div()
                     .flex()
@@ -897,8 +1150,15 @@ impl Workspace {
                     .pt_3()
                     .border_t_1()
                     .border_color(rgb(theme::BORDER))
-                    .child(route(m, count))
-                    .child(div().child(text)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(route(m, count))
+                            .when_some(m.time_label(), |row, time| row.child(muted(time))),
+                    )
+                    .child(message_text("history", m, cx)),
             );
         }
         if more {
@@ -906,7 +1166,7 @@ impl Workspace {
                 "Older messages are under Project messages in the panel below.",
             ));
         }
-        section("Messages", None, body)
+        section("Message history", None, body)
     }
 
     /// Flag issues in the agent's report.
@@ -1061,4 +1321,19 @@ fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
         text.push_str(&format!(" ×{count}"));
     }
     muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::ACCENT)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reply_completion;
+
+    #[test]
+    fn tab_only_fills_an_empty_idle_reply() {
+        let hint = Some("Compare the two options first.");
+        assert_eq!(reply_completion(hint, "", false), hint);
+        assert_eq!(reply_completion(hint, "draft", false), None);
+        assert_eq!(reply_completion(hint, " ", false), None);
+        assert_eq!(reply_completion(hint, "", true), None);
+        assert_eq!(reply_completion(None, "", false), None);
+    }
 }

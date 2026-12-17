@@ -207,6 +207,18 @@ struct AgentOutlook: Decodable {
   struct Activity: Decodable {
     let name, task: String
   }
+  struct FinalUpdate: Decodable {
+    struct Note: Decodable {
+      let name, text: String
+    }
+    struct Failure: Decodable {
+      let name, check: String
+      let detail: String?
+    }
+    let notes: [Note]
+    let failing: [Failure]
+  }
+  let result: FinalUpdate?
   let headline, eta, phase: String
   let goal, updated: String?
   let progress: Progress?
@@ -240,7 +252,7 @@ struct Message: Decodable, Identifiable {
 }
 struct Status: Decodable {
   let state, activity: String
-  let question: String?
+  let question, summary: String?
   let plan: [Step]?
   let checks: [Check]?
   let files: [String]?

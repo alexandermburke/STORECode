@@ -70,6 +70,35 @@ pub struct Row {
 }
 
 impl Row {
+    /// Never imply approval when the agent didn't propose a reply.
+    pub fn suggested_reply(&self, messages: &[Message]) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        let question = self.group.needs_attention();
+        let last = messages.iter().rev().find(|m| {
+            (m.from == self.name && m.to == REVIEWER) || (m.from == REVIEWER && m.to == self.name)
+        });
+        if !question && last.is_none_or(|m| m.from == REVIEWER) {
+            return None;
+        }
+        if let Some(reply) = self
+            .status
+            .as_ref()
+            .and_then(|s| s.suggested_reply.as_ref())
+        {
+            return Some(reply.clone());
+        }
+        Some(
+            match self.group {
+                Group::NeedsYou => "Which option do you recommend and why?",
+                Group::Blocked => "What do you need from me to unblock this?",
+                _ => "Thanks for the update. What would you prioritize next and why?",
+            }
+            .into(),
+        )
+    }
+
     /// Opening a message doesn't clear the question or blocker.
     pub fn attention(&self) -> Option<&str> {
         let status = self.status.as_ref()?;
@@ -108,8 +137,98 @@ impl Row {
     }
 }
 
-/// Rule-based reasons to look closer at a report. `changed` says whether Git
-/// shows the repository-relative path as changed in the working tree.
+/// One Team send. Each recipient gets a separate inbox ID.
+pub struct TeamRequest {
+    pub prompt: String,
+    pub sent: BTreeMap<String, u64>,
+}
+
+impl TeamRequest {
+    /// Keep multipart replies in order. Older clients can omit reply_to.
+    pub fn replies<'a>(&self, messages: &'a [Message]) -> Vec<&'a Message> {
+        let mut superseded = std::collections::HashSet::new();
+        let mut replies = Vec::new();
+        for m in messages {
+            if m.from == REVIEWER && self.sent.get(&m.to).is_some_and(|id| m.id > *id) {
+                superseded.insert(m.to.as_str());
+            }
+            let Some(&id) = self.sent.get(&m.from) else {
+                continue;
+            };
+            if m.to == REVIEWER
+                && m.id > id
+                && match m.reply_to {
+                    Some(parent) => parent == id,
+                    None => !superseded.contains(m.from.as_str()),
+                }
+            {
+                replies.push(m);
+            }
+        }
+        replies
+    }
+}
+
+/// Results reported by finished agents.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FinalUpdate {
+    /// Agent name and full update.
+    pub notes: Vec<(String, String)>,
+    /// Individual reports behind the lead's summary.
+    pub reports: Vec<(String, String)>,
+    /// Agent, failed check and reported reason.
+    pub failing: Vec<(String, String, Option<String>)>,
+}
+
+/// Use the lead's summary if available. Otherwise show each finished agent's full
+/// summary, latest message to the reviewer or final activity, in that order.
+pub fn final_update(rows: &[Row], messages: &[Message]) -> Option<FinalUpdate> {
+    let done: Vec<(&Row, &Status)> = rows
+        .iter()
+        .filter_map(|row| Some((row, row.status.as_ref()?)))
+        .filter(|(_, status)| status.state == AgentState::Done)
+        .collect();
+    if done.is_empty() {
+        return None;
+    }
+    let lead = done
+        .iter()
+        .find(|(row, status)| row.lead && status.summary.is_some());
+    let mut notes = Vec::new();
+    let mut reports = Vec::new();
+    for (row, status) in &done {
+        let text = status.summary.clone().unwrap_or_else(|| {
+            messages
+                .iter()
+                .rev()
+                .find(|m| m.from == row.name && m.to == REVIEWER)
+                .map_or_else(|| status.activity.clone(), |m| m.body.clone())
+        });
+        let target = if lead.is_some() && !row.lead {
+            &mut reports
+        } else {
+            &mut notes
+        };
+        target.push((row.name.clone(), text));
+    }
+    let failing = done
+        .iter()
+        .flat_map(|(row, status)| {
+            status
+                .checks
+                .iter()
+                .filter(|check| check.outcome == CheckOutcome::Fail)
+                .map(|check| (row.name.clone(), check.name.clone(), check.detail.clone()))
+        })
+        .collect();
+    Some(FinalUpdate {
+        notes,
+        reports,
+        failing,
+    })
+}
+
+/// Flag gaps in the report. `changed` checks repo-relative paths against Git's working tree.
 pub fn concerns(status: &Status, running: bool, changed: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     let failing: Vec<_> = status
@@ -413,6 +532,8 @@ mod tests {
             state,
             activity: "Parser tests".into(),
             question: None,
+            suggested_reply: None,
+            summary: None,
             plan: Vec::new(),
             files: Vec::new(),
             checks: Vec::new(),
@@ -485,6 +606,123 @@ mod tests {
         assert_eq!(rows[0].headline(), report.activity);
         assert_eq!(rows[0].attention(), Some(report.activity.as_str()));
         assert_eq!(shots(&rows, None)[0].scene, Scene::Blocked);
+    }
+
+    #[test]
+    fn followup_keeps_full_replies_separate_from_other_traffic() {
+        let request = TeamRequest {
+            prompt: "Plan and sources?".into(),
+            sent: BTreeMap::from([("lead".into(), 2), ("worker".into(), 3)]),
+        };
+        let long = format!(
+            "{}\n1. Review\n2. Test\nhttps://example.com",
+            "Finding ".repeat(200)
+        );
+        let mut messages = [
+            msg(1, "worker", REVIEWER, "Old"),
+            msg(2, REVIEWER, "lead", &request.prompt),
+            msg(3, REVIEWER, "worker", &request.prompt),
+            msg(4, "worker", REVIEWER, &long),
+            msg(5, "worker", "lead", "Reported"),
+            msg(6, "lead", REVIEWER, "Lead answer"),
+            msg(7, "other", REVIEWER, "Unrelated"),
+            msg(8, "lead", REVIEWER, "Old thread"),
+            msg(9, REVIEWER, "worker", "Another question"),
+            msg(10, "worker", REVIEWER, "Different answer"),
+            msg(11, "worker", REVIEWER, "Second part"),
+        ];
+        messages[4 - 1].reply_to = Some(3);
+        messages[8 - 1].reply_to = Some(1);
+        messages[11 - 1].reply_to = Some(3);
+        let replies = request.replies(&messages);
+        assert_eq!(replies.iter().map(|m| m.id).collect::<Vec<_>>(), [4, 6, 11]);
+        assert_eq!(replies[0].body, long);
+    }
+
+    #[test]
+    fn suggestions_follow_the_selected_agent_and_pending_request() {
+        let agents = [Agent {
+            name: "a",
+            provider: "codex",
+            running: true,
+        }];
+        let mut s = status(AgentState::NeedsInput);
+        s.question = Some("Which layout?".into());
+        s.suggested_reply = Some("Compare both layouts first.".into());
+        let reports = BTreeMap::from([("a".into(), s)]);
+        let mut row = rows(&agents, None, &[], &HashMap::new(), &reports).remove(0);
+        assert_eq!(
+            row.suggested_reply(&[]).as_deref(),
+            Some("Compare both layouts first.")
+        );
+        row.status = None;
+        assert!(row.suggested_reply(&[]).unwrap().contains("recommend"));
+        row.group = Group::Working;
+        let messages = [
+            msg(1, "b", REVIEWER, "Other"),
+            msg(2, "a", REVIEWER, "Ready"),
+            msg(3, REVIEWER, "a", "Thanks"),
+        ];
+        assert!(row.suggested_reply(&messages[..1]).is_none());
+        assert!(row.suggested_reply(&messages[..2]).is_some());
+        assert!(row.suggested_reply(&messages).is_none());
+        row.running = false;
+        assert!(row.suggested_reply(&messages[..2]).is_none());
+    }
+
+    #[test]
+    fn the_final_update_prefers_the_lead_and_never_shortens() {
+        use crate::relay::CheckReport;
+        let agent = |name| Agent {
+            name,
+            provider: "codex",
+            running: true,
+        };
+        let agents = [agent("lead"), agent("worker")];
+        let long = "Audit complete. ".repeat(18);
+        let mut lead = status(AgentState::Done);
+        lead.activity = long.clone();
+        lead.checks = vec![CheckReport {
+            name: "gradlew build".into(),
+            outcome: CheckOutcome::Fail,
+            detail: Some("Missing symbol".into()),
+        }];
+        let mut worker = status(AgentState::Done);
+        worker.summary = Some("Flight checked".into());
+        let update = |lead: &Status, worker: &Status, messages: &[Message]| {
+            let statuses = BTreeMap::from([
+                ("lead".to_owned(), lead.clone()),
+                ("worker".to_owned(), worker.clone()),
+            ]);
+            let rows = rows(&agents, Some("lead"), messages, &HashMap::new(), &statuses);
+            final_update(&rows, messages)
+        };
+        // Without a lead summary, show both updates in full.
+        let both = update(&lead, &worker, &[]).unwrap();
+        assert!(both.notes.contains(&("lead".into(), long)));
+        assert!(both
+            .notes
+            .contains(&("worker".into(), "Flight checked".into())));
+        assert_eq!(
+            both.failing,
+            [(
+                "lead".into(),
+                "gradlew build".into(),
+                Some("Missing symbol".into())
+            )]
+        );
+        let sent = [msg(1, "lead", REVIEWER, "Full findings")];
+        let messaged = update(&lead, &worker, &sent).unwrap();
+        assert!(messaged
+            .notes
+            .contains(&("lead".into(), "Full findings".into())));
+        lead.summary = Some("Not ready to ship".into());
+        let team = update(&lead, &worker, &sent).unwrap();
+        assert_eq!(team.notes, [("lead".into(), "Not ready to ship".into())]);
+        assert_eq!(team.reports, [("worker".into(), "Flight checked".into())]);
+        assert_eq!(team.failing.len(), 1);
+        let busy = status(AgentState::Working);
+        assert_eq!(update(&busy, &busy, &[]), None);
     }
 
     #[test]

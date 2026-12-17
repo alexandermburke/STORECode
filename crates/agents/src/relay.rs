@@ -92,6 +92,12 @@ pub struct Status {
     pub activity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Editable suggestion only. The reviewer decides what to send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_reply: Option<String>,
+    /// Full summary when done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanItem>,
     /// Owned or changed files relative to the repo root.
@@ -122,6 +128,18 @@ impl Status {
             ensure!(
                 !q.trim().is_empty() && plain(q, 2000, true),
                 "Question must be 1 to 2000 bytes"
+            );
+        }
+        if let Some(reply) = &self.suggested_reply {
+            ensure!(
+                !reply.trim().is_empty() && plain(reply, 320, false),
+                "Suggested reply must be one line of 1 to 320 bytes"
+            );
+        }
+        if let Some(text) = &self.summary {
+            ensure!(
+                !text.trim().is_empty() && plain(text, 4000, true),
+                "Summary must be 1 to 4000 bytes of plain text"
             );
         }
         ensure!(
@@ -440,6 +458,11 @@ impl Relay {
 
     /// Check all recipients before sending any reviewer messages.
     pub fn send_review_each(&self, to: &[String], body: &str) -> Result<()> {
+        self.send_review_batch(to, body).map(|_| ())
+    }
+
+    /// Each agent gets its own message ID for the same request.
+    pub fn send_review_batch(&self, to: &[String], body: &str) -> Result<BTreeMap<String, u64>> {
         ensure!(!to.is_empty(), "No open agents to message.");
         let token = self.reviewer.clone().context("Missing reviewer")?;
         let mut state = self
@@ -452,6 +475,7 @@ impl Relay {
                 "Session {name} is no longer connected."
             );
         }
+        let mut sent = BTreeMap::new();
         for name in to {
             state.handle(Request {
                 token: token.clone(),
@@ -461,8 +485,9 @@ impl Relay {
                     reply_to: None,
                 },
             })?;
+            sent.insert(name.clone(), state.last_id);
         }
-        Ok(())
+        Ok(sent)
     }
 
     /// Ask connected agents to save and return each request ID. Skip disconnected agents.
@@ -733,6 +758,8 @@ mod tests {
             state,
             activity: activity.into(),
             question: None,
+            suggested_reply: None,
+            summary: None,
             plan: Vec::new(),
             files: Vec::new(),
             checks: Vec::new(),
@@ -760,6 +787,19 @@ mod tests {
             msg
         );
         Ok(())
+    }
+
+    #[test]
+    fn suggested_replies_are_optional_and_one_line() {
+        let mut status = report(AgentState::NeedsInput, "Choose a layout");
+        status.question = Some("Which layout?".into());
+        assert!(status.validate().is_ok());
+        status.suggested_reply = Some("Compare both layouts first.".into());
+        assert!(status.validate().is_ok());
+        for invalid in [" ".into(), "one\ntwo".into(), "a".repeat(321)] {
+            status.suggested_reply = Some(invalid);
+            assert!(status.validate().is_err());
+        }
     }
 
     #[test]
@@ -824,7 +864,8 @@ mod tests {
             .send_review_each(&["a".into(), "gone".into()], "hi")
             .is_err());
         assert!(relay.try_snapshot().unwrap().messages.is_empty());
-        relay.send_review_each(&["a".into(), "b".into()], "Plan the parser")?;
+        let ids = relay.send_review_batch(&["a".into(), "b".into()], "Plan the parser")?;
+        assert_eq!((ids["a"], ids["b"]), (1, 2));
         let before = relay.try_snapshot().unwrap();
         assert_eq!(before.messages.len(), 2);
         assert_eq!((before.read["a"], before.read["b"]), (0, 0));

@@ -115,6 +115,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Action> {
                     state,
                     activity: args.collect::<Vec<_>>().join(" "),
                     question: None,
+                    suggested_reply: None,
+                    summary: None,
                     plan: Vec::new(),
                     files: Vec::new(),
                     checks: Vec::new(),

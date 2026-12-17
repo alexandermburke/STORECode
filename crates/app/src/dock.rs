@@ -75,6 +75,8 @@ pub struct Dock {
     clock: Option<std::time::Instant>,
     /// Reply box for the selected agent.
     reply: Option<Entity<gpui_kit::component::input::TextareaState>>,
+    reply_ghost: Option<String>,
+    show_reports: bool,
     reply_sending: bool,
     reply_notice: Option<String>,
 }
@@ -319,6 +321,7 @@ impl Workspace {
                                 Some(Team::editor(window, cx, String::new(), team_panel::MESSAGE));
                             dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
+                                request: None,
                                 #[cfg(any(windows, target_os = "macos"))]
                                 id: getrandom::u64().expect("Team identity requires OS randomness"),
                                 owned: true,

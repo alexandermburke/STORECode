@@ -248,6 +248,8 @@ mod tests {
                 state: AgentState::Working,
                 activity: activity.into(),
                 question: None,
+                suggested_reply: None,
+                summary: None,
                 plan: vec![
                     step("Read the code", StepState::Done),
                     step("Compile it", StepState::Active),

@@ -230,6 +230,7 @@ struct AgentsView: View {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
       if let outlook = snapshot.dock.outlook {
         Section("Status") { AgentSummary(outlook: outlook, teamGoal: snapshot.dock.goal) }
+        if let result = outlook.result { FinalUpdateSection(result: result) }
       }
       if let running = snapshot.dock.goal {
         if snapshot.dock.outlook == nil {
@@ -325,6 +326,9 @@ struct AgentDetail: View {
           Text(status.activity)
           if let question = status.question { Text(question).foregroundStyle(.orange) }
         }
+        if let summary = status.summary {
+          Section("Final update") { Text(summary).textSelection(.enabled) }
+        }
         if let plan = status.plan {
           Section("Plan") {
             ForEach(plan.indices, id: \.self) { i in Text("\(plan[i].state) · \(plan[i].text)") }
@@ -380,6 +384,30 @@ struct AgentDetail: View {
           sending = false
         }
       }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
+    }
+  }
+}
+
+private struct FinalUpdateSection: View {
+  let result: AgentOutlook.FinalUpdate
+  var body: some View {
+    Section("Final update") {
+      ForEach(result.notes, id: \.name) { note in
+        VStack(alignment: .leading, spacing: 4) {
+          Text(note.name).font(.caption.bold()).foregroundStyle(.secondary)
+          Text(note.text).font(.subheadline).textSelection(.enabled)
+        }
+      }
+      ForEach(result.failing.indices, id: \.self) { i in
+        let failure = result.failing[i]
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Failing · \(failure.name)").font(.caption.bold()).foregroundStyle(.red)
+          Text(failure.check).font(.caption.monospaced())
+          if let detail = failure.detail {
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
     }
   }
 }

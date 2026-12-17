@@ -123,6 +123,7 @@ enum LinkSmoke {
     let summary = restored.state?.dock.outlook
     precondition(summary?.goal == "Test release" && summary?.progress?.done == 1)
     precondition(summary?.progress?.total == 4 && summary?.now.first?.name == "worker")
+    precondition(summary?.result?.notes.first?.text == "All tests pass")
     precondition(summary?.updated == "Last update just now")
     guard let team = restored.state?.dock.team, team.phase == .running else {
       fatalError("Missing team")
