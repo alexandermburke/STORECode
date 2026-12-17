@@ -19,11 +19,12 @@ pub enum Scene {
     Team,
     /// Waiting for the reviewer's answer.
     Ask,
+    Blocked,
     Done,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 14] = [
+    pub const ALL: [Scene; 15] = [
         Scene::Lotus,
         Scene::Read,
         Scene::Search,
@@ -37,6 +38,7 @@ impl Scene {
         Scene::Data,
         Scene::Team,
         Scene::Ask,
+        Scene::Blocked,
         Scene::Done,
     ];
 
@@ -55,7 +57,8 @@ impl Scene {
             Scene::Write => "writing",
             Scene::Data => "data",
             Scene::Team => "coordinating",
-            Scene::Ask => "needs you",
+            Scene::Ask => "question for you",
+            Scene::Blocked => "blocked",
             Scene::Done => "done",
         }
     }
@@ -158,6 +161,7 @@ pub fn classify(text: &str) -> Scene {
 fn shot(row: &Row) -> Shot {
     let scene = match (row.group, &row.status) {
         (Group::NeedsYou, _) => Scene::Ask,
+        (Group::Blocked, _) => Scene::Blocked,
         (Group::ReadyForReview, _) => Scene::Done,
         (_, Some(status)) => match classify(&status.activity) {
             Scene::Lotus => status
@@ -193,7 +197,7 @@ pub fn shots(rows: &[Row], selected: Option<&str>) -> Vec<Shot> {
             .map(shot)
             .collect()
     };
-    let busy = of(&[Group::NeedsYou, Group::Working]);
+    let busy = of(&[Group::NeedsYou, Group::Blocked, Group::Working]);
     if busy.is_empty() {
         of(&[Group::ReadyForReview])
     } else {
@@ -238,7 +242,7 @@ mod tests {
             running: true,
             group,
             activity: None,
-            waiting: None,
+            unread_preview: None,
             unread: 0,
             status: Some(Status {
                 state: AgentState::Working,

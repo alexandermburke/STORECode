@@ -30,7 +30,7 @@ pub(super) fn message_text(place: &str, message: &Message, cx: &mut Context<Work
 
 fn group_color(group: Group) -> u32 {
     match group {
-        Group::NeedsYou => theme::WARNING,
+        Group::NeedsYou | Group::Blocked => theme::WARNING,
         Group::ReadyForReview => theme::ACCENT,
         Group::Working => theme::SUCCESS,
         Group::Exited => theme::TEXT_FAINT,
@@ -97,7 +97,7 @@ fn provider(row: &Row) -> &'static str {
 /// Show only the most urgent badge.
 fn badge(row: &Row) -> Option<(String, u32)> {
     if row.unread > 0 {
-        Some((format!("{} new", row.unread), theme::WARNING))
+        Some((format!("{} unread", row.unread), theme::ACCENT))
     } else if row.failing_checks() > 0 {
         Some((format!("{} failing", row.failing_checks()), theme::DANGER))
     } else {
@@ -161,7 +161,7 @@ impl Workspace {
     pub fn needs_you(&self) -> usize {
         self.agent_rows()
             .iter()
-            .filter(|r| r.group == Group::NeedsYou)
+            .filter(|r| r.group.needs_attention())
             .count()
     }
 
@@ -177,8 +177,8 @@ impl Workspace {
         d.stop_confirm = false;
         d.reply_notice = None;
         if let Some(name) = &name {
-            if let Some(id) = plan::latest_to_reviewer(name, &d.snapshot.messages) {
-                d.agent_seen.insert(name.clone(), id);
+            if let Some(message) = plan::latest_to_reviewer(name, &d.snapshot.messages) {
+                d.agent_seen.insert(name.clone(), message.id);
             }
             if d.agent.as_ref() != Some(name) {
                 if d.reply_sending {
@@ -671,7 +671,9 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .line_clamp(2)
-                    .when(row.waiting.is_some(), |d| d.text_color(rgb(theme::WARNING)))
+                    .when(row.group.needs_attention(), |d| {
+                        d.text_color(rgb(theme::WARNING))
+                    })
                     .child(row.headline()),
             )
             .child(
@@ -705,20 +707,21 @@ impl Workspace {
             .flex_col()
             .gap_5()
             .child(self.agent_header(row, cx));
-        if let Some(question) = row.status.as_ref().and_then(|s| s.question.clone()) {
+        if let Some(reason) = row.attention() {
             view = view.child(
                 card()
                     .p_4()
                     .gap_1()
                     .border_color(rgb(theme::WARNING_BORDER))
                     .bg(rgb(theme::WARNING_BG))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(theme::WARNING))
-                            .child("Question for you"),
-                    )
-                    .child(question),
+                    .child(div().text_xs().text_color(rgb(theme::WARNING)).child(
+                        if row.group == Group::Blocked {
+                            "Blocked · No question reported"
+                        } else {
+                            "Question for you"
+                        },
+                    ))
+                    .child(div().child(reason.to_owned())),
             );
         }
         let concerns = self.agent_concerns(row);
@@ -749,6 +752,11 @@ impl Workspace {
         let open = row.name.clone();
         let stop = row.name.clone();
         let mut facts = vec![row.group.label().to_owned(), provider(row).to_owned()];
+        if !row.group.needs_attention()
+            && plan::latest_to_reviewer(&row.name, &d.snapshot.messages).is_some()
+        {
+            facts.push("No pending question reported".into());
+        }
         if row.lead {
             facts.push("Lead".into());
         }
@@ -807,7 +815,9 @@ impl Workspace {
             )
             .child(muted(facts.join(" · ")))
             .when_some(row.status.as_ref(), |d, status| {
-                d.child(div().child(status.activity.clone()))
+                d.when(row.group != Group::Blocked, |d| {
+                    d.child(div().child(status.activity.clone()))
+                })
             })
     }
 
@@ -1050,5 +1060,5 @@ fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     if count > 1 {
         text.push_str(&format!(" ×{count}"));
     }
-    muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::WARNING)))
+    muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::ACCENT)))
 }

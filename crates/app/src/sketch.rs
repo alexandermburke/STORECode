@@ -515,14 +515,17 @@ fn team(p: Point2, t: f32) -> Ink {
     person(m, (23., 62.), 11.5).map(|light| (2, light))
 }
 
-fn ask(p: Point2, t: f32) -> Ink {
+fn speech_bubble(p: Point2, t: f32, scene: Scene) -> Ink {
     let bob = 1.5 * (t * TAU).sin();
     let p = (p.0, p.1 - bob);
-    let hook = ring(p, (64., 41.), 17., 7.5) && (p.0 > 64. || p.1 < 41.);
-    let hook = hook || disc(p, (50.8, 41.), 3.7);
-    let stem = stroke(p, (64., 54.2), (64., 62.), 3.8);
+    let mark = if scene == Scene::Blocked {
+        stroke(p, (64., 28.), (64., 61.), 4.5)
+    } else {
+        let hook = ring(p, (64., 41.), 17., 7.5) && (p.0 > 64. || p.1 < 41.);
+        hook || disc(p, (50.8, 41.), 3.7) || stroke(p, (64., 54.2), (64., 62.), 3.8)
+    };
     let dot = disc(p, (64., 76.), 5.);
-    if hook || stem || (dot && (t * 4.).fract() < 0.75) {
+    if mark || (dot && (t * 4.).fract() < 0.75) {
         return Some((0, 1.));
     }
     let tail = |grow: f32| {
@@ -578,7 +581,7 @@ pub fn sample(scene: Scene, p: Point2, t: f32) -> Ink {
         Scene::Write => write(p, t),
         Scene::Data => data(p, t),
         Scene::Team => team(p, t),
-        Scene::Ask => ask(p, t),
+        Scene::Ask | Scene::Blocked => speech_bubble(p, t, scene),
         Scene::Done => done(p, t),
     }
 }
@@ -593,6 +596,17 @@ mod tests {
             scene,
             steps,
         }
+    }
+
+    #[test]
+    fn blockers_use_an_exclamation_mark_instead_of_the_question_hook() {
+        let hook = (50.8, 41.);
+        let stem = (64., 40.);
+        let mark = Some((0, 1.));
+        assert_eq!(sample(Scene::Ask, hook, 0.), mark);
+        assert_ne!(sample(Scene::Blocked, hook, 0.), mark);
+        assert_ne!(sample(Scene::Ask, stem, 0.), mark);
+        assert_eq!(sample(Scene::Blocked, stem, 0.), mark);
     }
 
     #[test]

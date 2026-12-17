@@ -1,8 +1,6 @@
-//! Orchestrate's running summary: what the agents are doing now, how far along
-//! their plans are and roughly how long is left. Progress comes from reported
-//! plan steps. The time left comes from how fast the app saw those steps
-//! finish, so nothing is estimated until an agent has finished one.
-use crate::orchestrate::{one_line, Row};
+//! Show current work and reported progress. Estimate time left only after
+//! we've seen an agent finish a step.
+use crate::orchestrate::{one_line, Group, Row};
 use crate::relay::{AgentState, Status, StepState};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -130,22 +128,23 @@ pub fn outlook(rows: &[Row], paces: &HashMap<String, Pace>, now: Instant) -> Opt
     if rows.is_empty() {
         return None;
     }
-    let state = |r: &Row| r.status.as_ref().map(|s| s.state);
     let (mut asking, mut working, mut finished) = (Vec::new(), Vec::new(), Vec::new());
     for row in rows {
-        match state(row) {
-            Some(AgentState::Done) => finished.push(row),
-            Some(AgentState::NeedsInput | AgentState::Blocked) if row.running => asking.push(row),
-            _ if row.running => working.push(row),
-            _ => {}
+        match row.group {
+            Group::ReadyForReview => finished.push(row),
+            Group::NeedsYou | Group::Blocked => asking.push(row),
+            Group::Working => working.push(row),
+            Group::Exited => {}
         }
     }
+    let blocked = asking.iter().any(|r| r.group == Group::Blocked);
     let (phase, mut headline) = if !asking.is_empty() {
         let names: Vec<_> = asking.iter().map(|r| r.name.as_str()).collect();
+        let need = if blocked { "attention" } else { "an answer" };
         (
             Phase::Waiting,
             format!(
-                "{} {} an answer",
+                "{} {} {need}",
                 names.join(" and "),
                 if names.len() == 1 { "needs" } else { "need" }
             ),
@@ -168,6 +167,7 @@ pub fn outlook(rows: &[Row], paces: &HashMap<String, Pace>, now: Instant) -> Opt
     let eta = match phase {
         Phase::Finished => "Finished".to_owned(),
         Phase::Stopped => "Not running".to_owned(),
+        Phase::Waiting if working.is_empty() && blocked => "Blocked".to_owned(),
         Phase::Waiting if working.is_empty() => "Paused until you answer".to_owned(),
         _ => time_left(&working, !asking.is_empty(), paces, now),
     };
@@ -176,7 +176,7 @@ pub fn outlook(rows: &[Row], paces: &HashMap<String, Pace>, now: Instant) -> Opt
     let (mut done, mut total) = (0, 0);
     for (d, t) in rows
         .iter()
-        .filter(|r| r.running || state(r) == Some(AgentState::Done))
+        .filter(|r| r.group != Group::Exited)
         .filter_map(Row::progress)
     {
         done += d;
@@ -363,6 +363,18 @@ mod tests {
         assert_eq!(look.now[0].1, "Which port?");
         team.report(5000, "a", report(AgentState::Working, 1, 3));
         assert_eq!(team.look(5000, true).eta, "About 4 min left");
+    }
+
+    #[test]
+    fn a_blocker_without_a_question_does_not_request_an_answer() {
+        let mut team = Team::new(&["a"]);
+        let mut blocked = report(AgentState::Blocked, 0, 2);
+        blocked.activity = "Build server offline".into();
+        team.report(0, "a", blocked);
+        let look = team.look(60, true);
+        assert_eq!(look.headline, "a needs attention");
+        assert_eq!(look.eta, "Blocked");
+        assert_eq!(look.now[0].1, "Build server offline");
     }
 
     #[test]
