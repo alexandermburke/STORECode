@@ -60,7 +60,11 @@ of the queue and **All changes** to revisit reviewed files.
 ### Running several agents
 
 Give a lead agent a goal and up to four workers. They can be Codex, Claude or a
-mix. The **Orchestrate** page shows who is stuck, who is done and which checks
+mix. Teams work in parallel by default. While the lead assigns files, each
+worker can start a separate read-only check. The lead handles shared files
+and integrates the results.
+
+The **Orchestrate** page shows who is stuck, who is done and which checks
 failed. It also flags files that two agents are both editing. If an agent has a
 question, you can answer it there.
 

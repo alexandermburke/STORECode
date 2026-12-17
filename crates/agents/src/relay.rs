@@ -675,12 +675,16 @@ mod tests {
         assert!(relay.try_snapshot().unwrap().messages.is_empty());
         relay.coordinate("Review", "codex-1", &["claude-2".into()])?;
         let inbox = Command::Inbox { after: 0 };
-        assert!(lead(inbox.clone())?.messages[0]
+        let assignments = lead(inbox.clone())?;
+        let tasks = worker(inbox.clone())?;
+        assert_eq!(assignments.messages.len(), 1);
+        assert_eq!(tasks.messages.len(), 1);
+        assert!(assignments.messages[0].body.contains("lead codex-1"));
+        assert!(assignments.messages[0].body.contains("Work in parallel"));
+        assert!(tasks.messages[0].body.contains("worker claude-2"));
+        assert!(tasks.messages[0]
             .body
-            .contains("lead codex-1"));
-        assert!(worker(inbox.clone())?.messages[0]
-            .body
-            .contains("worker claude-2"));
+            .contains("read-only task immediately"));
         assert!(shell(inbox)?.messages.is_empty());
         Ok(())
     }

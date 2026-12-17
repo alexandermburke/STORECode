@@ -53,7 +53,8 @@ fn shim_target(folder: &Path, shim: &Path) -> Option<PathBuf> {
     let command = text.lines().rev().find(|line| line.contains("%*"))?;
     let quoted = command.trim().strip_prefix('"')?.split('"').next()?;
     let relative = quoted.strip_prefix("%dp0%")?.trim_start_matches('\\');
-    let exe = folder.join(relative);
+    // npm writes Windows separators even when the shim is read on macOS.
+    let exe = folder.join(relative.replace('\\', std::path::MAIN_SEPARATOR_STR));
     let runs = exe
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
