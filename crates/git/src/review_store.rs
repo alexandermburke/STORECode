@@ -121,9 +121,10 @@ impl ReviewStore {
                 if data.base != requested {
                     ensure!(
                         revision == "HEAD"
-                            && repo
-                                .git(&["merge-base", "--is-ancestor", &data.base, requested])
-                                .is_ok(),
+                            && (data.base == repo.empty_tree()?
+                                || repo
+                                    .git(&["merge-base", "--is-ancestor", &data.base, requested])
+                                    .is_ok()),
                         "Saved base is missing or diverged. Reopen with --base and a commit ID"
                     );
                 }
@@ -281,6 +282,32 @@ mod tests {
             .map(|entry| entry.path())
             .find(|path| path.extension().is_some_and(|ext| ext == "bin"))
             .context("No encrypted snapshot written")
+    }
+
+    #[test]
+    fn a_review_started_before_the_first_commit_survives_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let repo = Repo::create_project(temp.path(), "empty")?;
+        let cache = temp.path().join("cache");
+        fs::write(repo.root().join(FILE), "first\n")?;
+        let mut initial = open(&repo, &cache, "HEAD", "local")?;
+        initial.toggle(FILE);
+        initial.save_review()?;
+        repo.git(&["add", FILE])?;
+        repo.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "First",
+        ])?;
+        let resumed = open(&repo, &cache, "HEAD", "local")?;
+        assert_eq!(resumed.base, initial.base);
+        assert_eq!(resumed.status(FILE), ReviewStatus::Reviewed);
+        Ok(())
     }
 
     #[test]

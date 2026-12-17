@@ -40,6 +40,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Stop and Forget iPhone", phone::StopPhone),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Project…", NewProject),
             MenuItem::action("Add Project…", AddProject),
             MenuItem::action("Save", SaveFile),
         ]),

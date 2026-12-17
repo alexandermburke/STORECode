@@ -21,15 +21,43 @@ struct Change {
 }
 
 impl Repo {
-    /// Resolve once at review start so agent commits do not move the baseline.
+    /// Pin the empty tree until the first real commit, even on SHA-256 repos.
+    pub(crate) fn empty_tree(&self) -> Result<String> {
+        Ok(self
+            .git(&["hash-object", "-t", "tree", "--stdin"])?
+            .trim()
+            .to_owned())
+    }
+
+    /// Pin the base before agents can move HEAD.
     pub fn resolve_base(&self, rev: &str) -> Result<String> {
-        let sha = self.git(&[
+        let result = self.git(&[
             "rev-parse",
             "--verify",
             "--end-of-options",
             &format!("{rev}^{{commit}}"),
-        ])?;
-        Ok(sha.trim().to_owned())
+        ]);
+        if let Ok(sha) = result {
+            return Ok(sha.trim().to_owned());
+        }
+        // Only a missing branch counts. Keep errors for broken refs and bad revisions.
+        if rev == "HEAD" {
+            if let Ok(head) = self.git(&["symbolic-ref", "--quiet", "HEAD"]) {
+                let head = head.trim();
+                if head.starts_with("refs/heads/")
+                    && git_command(self.root(), &["show-ref", "--verify", "--quiet", head])
+                        .output()?
+                        .status
+                        .code()
+                        == Some(1)
+                {
+                    return self.empty_tree();
+                }
+            }
+        } else if matches!(rev.len(), 40 | 64) && rev == self.empty_tree()? {
+            return Ok(rev.to_owned());
+        }
+        result
     }
 
     fn changes(&self, base: &str) -> Result<BTreeMap<String, Change>> {

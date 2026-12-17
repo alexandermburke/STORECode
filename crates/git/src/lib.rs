@@ -14,6 +14,7 @@ pub mod pairing;
 pub mod picture;
 pub mod plan;
 mod priority;
+mod project;
 pub mod related;
 mod review;
 mod review_store;
@@ -63,7 +64,8 @@ impl Repo {
 
     pub fn current_branch(&self) -> Result<String> {
         Ok(self
-            .git(&["rev-parse", "--abbrev-ref", "HEAD"])?
+            .git(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .or_else(|_| self.git(&["rev-parse", "--abbrev-ref", "HEAD"]))?
             .trim()
             .to_string())
     }

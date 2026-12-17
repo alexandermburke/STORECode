@@ -40,6 +40,7 @@ actions!(
     store_code,
     [
         Quit,
+        NewProject,
         AddProject,
         ToggleTerminal,
         NewShell,
@@ -91,6 +92,8 @@ struct Workspace {
     active: usize,
     revision: String,
     folder_error: Option<String>,
+    new_project_name: Option<Entity<component::input::InputState>>,
+    opening_project: bool,
     sidebar: bool,
     /// Custom sidebar width. `None` follows the window.
     side_width: Option<f32>,
@@ -142,6 +145,8 @@ impl Workspace {
             active,
             revision,
             folder_error: None,
+            new_project_name: None,
+            opening_project: false,
             sidebar: true,
             side_width: None,
             dock_height: view::DOCK_DEFAULT,

@@ -2,6 +2,7 @@ use super::*;
 use crate::controls::{glyph, icon_button, separator};
 use crate::motion::{self, hover, Hover};
 use crate::splash;
+use gpui_kit::component::input::{Enter, Input};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewStatus;
@@ -581,9 +582,24 @@ impl Workspace {
                     .h(px(44.))
                     .child(
                         div()
+                            .flex_1()
                             .text_xs()
                             .text_color(rgb(theme::TEXT_MUTED))
                             .child("Projects"),
+                    )
+                    .child(
+                        icon_button(
+                            "new-project",
+                            IconName::Plus,
+                            "Create a new local Git project",
+                        )
+                        .when(width >= 216., |b| {
+                            b.w_auto().px_2().gap_1().child("New project")
+                        })
+                        .text_sm()
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.new_project(&NewProject, w, cx)),
+                        ),
                     )
                     .child(
                         icon_button(
@@ -591,10 +607,9 @@ impl Workspace {
                             IconName::FolderOpen,
                             chrome::shortcut("Add project (Ctrl+O)", "Add project (⌘O)"),
                         )
-                        .w_auto()
-                        .px_2()
-                        .gap_2()
-                        .child("Add project")
+                        .when(width >= 300., |b| {
+                            b.w_auto().px_2().gap_1().child("Add project")
+                        })
                         .text_sm()
                         .text_color(rgb(theme::TEXT_MUTED))
                         .on_click(
@@ -602,6 +617,59 @@ impl Workspace {
                         ),
                     ),
             )
+            .when_some(self.new_project_name.as_ref(), |d, input| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px_3()
+                        .pb_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child("Create a folder with local Git."),
+                        )
+                        .child(
+                            div()
+                                .capture_action(cx.listener(|this, _: &Enter, w, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_location(w, cx);
+                                }))
+                                .child(Input::new(input)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    button("Choose location", true)
+                                        .bg(rgb(theme::PRIMARY))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.choose_location(w, cx)
+                                        })),
+                                )
+                                .child(
+                                    icon_button(
+                                        "cancel-project",
+                                        IconName::Close,
+                                        "Cancel new project",
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, w, cx| {
+                                            this.new_project_name = None;
+                                            this.folder_error = None;
+                                            w.focus(&this.focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            })
             .when_some(self.folder_error.as_ref(), |d, err| {
                 d.child(
                     div()
@@ -1020,16 +1088,13 @@ impl Workspace {
             Some("Reading changes...".to_owned())
         } else if p.error.as_deref().is_some_and(outside_git) && p.changes.files().is_empty() {
             Some(format!(
-                "Choose Add project or press {} to open a Git project.",
+                "Choose New project to start or Add project ({}) to open a folder.",
                 chrome::shortcut("Ctrl+O", "⌘O")
             ))
         } else if p.error.is_some() && p.changes.files().is_empty() {
             Some("Waiting for the repository to become available.".to_owned())
         } else if p.changes.files().is_empty() {
-            Some(
-                "No changes from the starting commit. Saved edits will appear here automatically."
-                    .into(),
-            )
+            Some("No changes yet. Saved edits will appear here automatically.".into())
         } else if p.layout.rows == 0 {
             Some(match p.layout.unreadable {
                 0 => "All caught up. Use All changes to revisit reviewed files.".to_owned(),
@@ -1219,6 +1284,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.navigate(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::new_shell)).on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::save_file))
