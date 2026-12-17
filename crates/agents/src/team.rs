@@ -38,6 +38,14 @@ reply_to set to their message ID. Give the actual answer. For research, include 
 source links and uncertainty. For plans, give ordered steps, reasons and acceptance checks. \
 Split long answers into numbered messages with the same reply_to.";
 
+// Workers can make progress while the lead decides who owns each file.
+const START_TASKS: [&str; 4] = [
+    "Trace the relevant code path and identify the entry points.",
+    "Locate the existing tests and identify the smallest useful checks.",
+    "Check interfaces and callers for compatibility constraints.",
+    "Identify edge cases and failure modes against the requested behavior.",
+];
+
 fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -51,7 +59,7 @@ fn valid_id(id: &str) -> bool {
 impl TeamPlan {
     pub fn new(goal: &str, lead: &str, workers: &[String]) -> Result<Self> {
         ensure!(
-            (1..=4).contains(&workers.len()),
+            (1..=START_TASKS.len()).contains(&workers.len()),
             "Choose one to four workers."
         );
         ensure!(valid_id(lead), "Invalid lead ID.");
@@ -75,24 +83,29 @@ impl TeamPlan {
 
         let mut prompts = vec![(lead.to_owned(), format!(
             "You are the lead {lead}. Your workers are {}.\n{SHARED}\n{TOGETHER}\n\
-             Split the goal into disjoint assignments. Reserve integration and shared files for yourself. \
-             As each worker connects, use send_message directly to that worker's exact ID, never all. \
-             Specify its task, owned files, constraints and checks. Request acknowledgment. \
-             Give spare workers independent read-only validation. Work in parallel on your portion.\n\
-             Monitor replies with read_inbox and wait_for_message until each worker reports. \
+             Work in parallel on every independent task, including follow-ups. All worker inboxes \
+             are registered. Send each worker a \
+             direct assignment now using send_message to its exact ID, never all. Dispatch every \
+             independent task before waiting for acknowledgments or results. Specify disjoint file \
+             ownership, constraints and checks. Reserve integration and shared files for yourself. \
+             Give spare workers independent read-only validation. Start your own portion immediately.\n\
+             Check read_inbox between steps. Use wait_for_message only when no independent work \
+             remains. Track each worker through completion. \
              Resolve conflicts before reassigning files. Review and integrate the results, run the \
              combined checks. In the final summary answer the latest request first. Preserve distinct \
              findings and disagreements. Include the team's changes, evidence and blockers.\n\n\
              User goal:\n{goal}", workers.join(", ")
         ))];
-        for worker in workers {
+        for (worker, start) in workers.iter().zip(START_TASKS) {
             prompts.push((worker.clone(), format!(
                 "You are worker {worker}. Your lead is {lead}.\n{SHARED}\n{TOGETHER}\n\
-                 Before starting, read_inbox and then wait_for_message as needed for a direct assignment \
-                 from {lead} to {worker}. Check the actual from and to fields. Do not start the whole \
-                 goal, duplicate work or delegate again. Acknowledge ownership with send_message to {lead}. \
-                 Ask the lead about conflicts before editing. Complete only your assigned portion and \
-                 its checks. Report changes, results and blockers directly to {lead} using send_message.\n\n\
+                 Work in parallel. Check read_inbox for a direct assignment from {lead} to {worker}. \
+                 If none has arrived, start this read-only task immediately. {start} \
+                 Check the inbox between steps. Prioritize the direct assignment when it arrives. \
+                 Wait only when no independent work remains. Verify sender and recipient, acknowledge \
+                 ownership and edit only files assigned by {lead}. Resolve conflicts before editing. \
+                 Do not duplicate the whole goal or delegate again. Report findings, changes, checks \
+                 and blockers directly to {lead} using send_message.\n\n\
                  User goal for context only:\n{goal}"
             )));
         }
@@ -120,6 +133,30 @@ mod tests {
             assert!(prompt.contains("reply_to") && prompt.contains("source links"));
             if i > 0 {
                 assert!(prompt.contains(&format!("from codex-1 to {id}")));
+            }
+        }
+    }
+
+    #[test]
+    fn each_team_size_has_independent_starting_work_before_any_reply() {
+        let names: Vec<_> = (1..=4).map(|i| format!("worker-{i}")).collect();
+        for n in 1..=names.len() {
+            let team = TeamPlan::new("Implement pricing", "lead", &names[..n]).unwrap();
+            assert!(team.prompts[0]
+                .1
+                .contains("before waiting for acknowledgments or results"));
+            assert_eq!(team.prompts.len(), n + 1);
+            for (i, (id, text)) in team.prompts[1..].iter().enumerate() {
+                assert_eq!(id, &names[i]);
+                assert!(text.contains(START_TASKS[i]));
+                assert_eq!(
+                    START_TASKS
+                        .iter()
+                        .filter(|task| text.contains(**task))
+                        .count(),
+                    1
+                );
+                assert!(text.contains("edit only files assigned by lead"));
             }
         }
     }

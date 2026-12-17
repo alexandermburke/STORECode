@@ -60,7 +60,11 @@ of the queue and **All changes** to revisit reviewed files.
 ### Running several agents
 
 Give a lead agent a goal and up to four workers. They can be Codex, Claude or a
-mix. The **Orchestrate** page shows who is stuck, who is done and which checks
+mix. Teams work in parallel by default. While the lead assigns files, each
+worker can start a separate read-only check. The lead handles shared files
+and integrates the results.
+
+The **Orchestrate** page shows who is stuck, who is done and which checks
 failed. It also flags files that two agents are both editing. If an agent has a
 question, you can answer it there.
 
@@ -155,20 +159,10 @@ desktop sessions.
 Review a diff, browse project files and check an agent’s terminal from
 your iPhone. Git, terminals and agent CLIs run on the paired computer.
 
-<p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-review.avif">
-  <img src=".github/images/stills/iphone-review.webp" alt="Open a checkout diff in Focus and mark it reviewed" width="31%">
+  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-walkthrough.avif">
+  <img src=".github/images/stills/iphone-walkthrough.webp" alt="Review a checkout diff, open the pricing plan in Files, then follow an agent’s progress and check its terminal on iPhone" width="100%">
 </picture>
-<picture>
-  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-files.avif">
-  <img src=".github/images/stills/iphone-files.webp" alt="Browse the project folders and read the move-in plan" width="31%">
-</picture>
-<picture>
-  <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/iphone-agents.avif">
-  <img src=".github/images/stills/iphone-agents.webp" alt="Check team progress and open a Codex terminal to see test results" width="31%">
-</picture>
-</p>
 
 The native SwiftUI app requires iOS 17 or later. Use the same revision for
 the desktop and iPhone apps. You can also open and edit UTF-8 text and
