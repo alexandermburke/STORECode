@@ -337,7 +337,13 @@ cargo fmt --all
 
 <div align="center">
 
-© STORE Management LLC
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/images/store-white.png">
+  <img src=".github/images/store-black.png" width="160" alt="STORE">
+</picture>
+
+© STORE Management LLC. Released under the [MIT License](LICENSE).
+Code in `vendor` keeps its own license. The STORE name and logo are not included.
 
 Codex is a product of OpenAI and Claude is a product of Anthropic. VS Code, Zed
 and T3 Code belong to their owners. STORE Code is not affiliated with any of them.

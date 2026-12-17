@@ -3,6 +3,7 @@ name = "store_code_agents"
 description = "Claude Code / Codex / ACP integrations."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
