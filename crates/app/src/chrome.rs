@@ -1,10 +1,9 @@
-//! Native window frame. Windows keeps its own title bar, snap layouts and
-//! caption buttons; DWM only recolors them to match the app's frame.
+//! Use DWM for color. Let Windows handle the title bar, buttons and snap layouts.
 #[cfg(windows)]
 use crate::theme;
 use gpui_kit::Window;
 
-/// Keep visible shortcut hints in sync with the platform keymap.
+/// Match shortcut hints to the platform.
 pub const fn shortcut(default: &'static str, mac: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
@@ -13,15 +12,14 @@ pub const fn shortcut(default: &'static str, mac: &'static str) -> &'static str 
     }
 }
 
-/// Windows COLORREF is 0x00BBGGRR.
+/// Windows expects COLORREF in 0x00BBGGRR order.
 #[cfg(any(windows, test))]
 fn colorref(rgb: u32) -> u32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     u32::from_le_bytes([r, g, b, 0])
 }
 
-/// Paint the caption, caption text and border in the frame colors. Older
-/// Windows builds ignore attributes they do not know, which is harmless.
+/// Match the frame colors. Older Windows builds ignore unsupported settings.
 pub fn match_title_bar(window: &Window) {
     #[cfg(windows)]
     {
@@ -38,8 +36,7 @@ pub fn match_title_bar(window: &Window) {
         };
         let hwnd = win32.hwnd.get() as windows_sys::Win32::Foundation::HWND;
         let set = |attribute: i32, value: u32| {
-            // SAFETY: hwnd belongs to this live window and value is a u32 the
-            // attribute expects (a BOOL or COLORREF).
+            // SAFETY: hwnd is live. Each attribute expects a 32-bit BOOL or COLORREF.
             unsafe {
                 DwmSetWindowAttribute(
                     hwnd,
@@ -58,15 +55,14 @@ pub fn match_title_bar(window: &Window) {
     let _ = window;
 }
 
-/// Close the console that Windows opens when the app starts from Explorer.
-/// A console shared with a shell or `cargo run` stays, and so do the
-/// command-line tools, which never reach this call.
+/// Detach the app's own console on Explorer launch. Leave shared consoles alone.
+/// CLI tools skip this call.
 #[cfg(windows)]
 pub fn drop_own_console() {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
     let mut ids = [0u32; 2];
-    // SAFETY: the pointer and length describe the same array. FreeConsole
-    // takes no arguments and only detaches this process.
+    // SAFETY: The pointer and length match this array.
+    // FreeConsole only detaches this process.
     unsafe {
         if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 {
             FreeConsole();

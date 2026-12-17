@@ -8,7 +8,7 @@ struct Computers: Codable {
   var current: Pairing? { saved.first { $0.id == selected } }
 
   static func decode(_ data: Data) throws -> Computers {
-    // Build 2 stored a single device in the same device-only Keychain slot.
+    // Build 2 saved one device in this Keychain slot.
     if data.starts(with: "store1 ".utf8) {
       let legacy = try Pairing(String(decoding: data, as: UTF8.self))
       return Computers(saved: [legacy], selected: legacy.id)
@@ -33,8 +33,8 @@ protocol PairingStore {
   func clear() throws
 }
 
-/// A paired phone can control terminals. Keep its resume key local to this
-/// device, readable only while unlocked, and never persist the clipboard code.
+/// Keep the terminal access key on this device and require an unlock.
+/// Never save the clipboard code.
 struct KeychainPairing: PairingStore {
   private var query: [String: Any] {
     [
@@ -105,8 +105,7 @@ final class Session: ObservableObject {
     guard active != value else { return }
     active = value
     if !active {
-      // Background suspension is normal. Keep the entire workspace and its
-      // navigation stack, but abandon any socket with uncertain delivery.
+      // Keep the workspace and navigation on suspend. Drop the socket if delivery is uncertain.
       stopTransport()
       return
     }
@@ -163,8 +162,7 @@ final class Session: ObservableObject {
     computers = updated
   }
 
-  /// Switching or returning to the picker releases just the live connection.
-  /// The previous desktop retains its pairing, terminals and review state.
+  /// Disconnect only the socket. Keep pairing, terminals and review state on the desktop.
   func select(_ id: String?) {
     guard !connecting, id != computers.selected,
       id == nil || computers.saved.contains(where: { $0.id == id })
@@ -250,7 +248,7 @@ final class Session: ObservableObject {
     guard var next = try await link.request(query, as: Snapshot.self), self.link === link else {
       throw CancellationError()
     }
-    // A poll queued before a user action may still have the old queue.
+    // A queued poll can predate the last action.
     guard sequence == refreshSequence else { return }
     if next.active == state?.active && next.revision == state?.revision && next.review == nil {
       next.review = state?.review
@@ -270,7 +268,7 @@ final class Session: ObservableObject {
     return value
   }
 
-  // Never replay mutations or terminal input after a connection loss.
+  // Never replay edits or terminal input after reconnecting.
   @discardableResult
   func send(_ command: Command) async -> Bool {
     guard !reconnecting, let link, let project = command.project,
@@ -294,8 +292,7 @@ final class Session: ObservableObject {
           confirmed.review?.acknowledge(command)
           state = confirmed
         }
-        // Sync the remaining decisions and file counts with the host.
-        // A failed read can be retried on the next poll. Never retry a toggle.
+        // Refresh counts and decisions on the next poll. Retry reads only, never toggles.
         requireReview = true
         do { try await refresh() } catch {
           if active && self.link === link {

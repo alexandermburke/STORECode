@@ -1,28 +1,27 @@
-//! The pictures the text-art lotus turns into while agents work. Shapes live
-//! in the icon's 128 unit square. Details stay above about three units, since
-//! one character covers 1.3 by 2.9 units.
+//! Draw agent activity on the icon's 128-unit grid. Keep details over 3 units.
+//! Each character covers about 1.3 by 2.9 units.
 use std::f32::consts::{PI, TAU};
 use store_code_agents::scene::{Scene, Shot};
 
 type Point2 = (f32, f32);
 
-/// Ticks each agent's picture stays, about seven seconds.
+/// Show each agent for about seven seconds.
 const HOLD: usize = 78;
-/// Ticks one picture takes to turn into the next.
+/// Ticks per transition.
 const MORPH: usize = 16;
 
-/// What the backdrop shows now and what it is turning from.
+/// Current and previous scenes.
 #[derive(Clone, Default)]
 pub struct Stage {
     pub shot: Shot,
     pub from: Scene,
-    /// The drawn share of the picture. It eases toward the reported progress.
+    /// Ease the fill toward reported progress.
     pub fill: f32,
     age: usize,
 }
 
 impl Stage {
-    /// A finished frame without motion.
+    /// Static frame.
     pub fn still(shots: &[Shot]) -> Self {
         let shot = shots.first().cloned().unwrap_or_default();
         Self {
@@ -33,13 +32,12 @@ impl Stage {
         }
     }
 
-    /// How far the current picture has replaced the last one.
+    /// Transition progress.
     pub fn morph(&self) -> f32 {
         (self.age as f32 / MORPH as f32).min(1.)
     }
 
-    /// Advance one tick. A change of work shows at once. Agents with nothing
-    /// new take turns.
+    /// Show new activity first. Otherwise rotate through agents.
     pub fn advance(&mut self, shots: &[Shot]) {
         self.age += 1;
         if self.age >= MORPH {
@@ -64,7 +62,7 @@ impl Stage {
     }
 }
 
-/// A color layer and how bright it is there, from 0 to 1.
+/// Color layer and brightness from 0 to 1.
 pub type Ink = Option<(usize, f32)>;
 
 fn length(x: f32, y: f32) -> f32 {
@@ -83,7 +81,7 @@ fn oval((x, y): Point2, (cx, cy): Point2, (rx, ry): Point2) -> bool {
     length((x - cx) / rx, (y - cy) / ry) < 1.
 }
 
-/// A rectangle with round corners, grown or shrunk by `grow`.
+/// Resize a rounded rectangle by `grow`.
 fn panel((x, y): Point2, (x0, y0): Point2, (x1, y1): Point2, round: f32, grow: f32) -> bool {
     let (cx, cy) = ((x0 + x1) / 2., (y0 + y1) / 2.);
     let dx = (x - cx).abs() - (x1 - x0) / 2. + round;
@@ -91,7 +89,7 @@ fn panel((x, y): Point2, (x0, y0): Point2, (x1, y1): Point2, round: f32, grow: f
     length(dx.max(0.), dy.max(0.)) + dx.max(dy).min(0.) < round + grow
 }
 
-/// A thick line with round ends.
+/// Line with rounded ends.
 fn stroke((x, y): Point2, a: Point2, b: Point2, r: f32) -> bool {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let along = ((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(0.001);
@@ -99,43 +97,41 @@ fn stroke((x, y): Point2, a: Point2, b: Point2, r: f32) -> bool {
     disc((x, y), (a.0 + dx * along, a.1 + dy * along), r)
 }
 
-/// Light on a ball, from the upper left.
+/// Light from the upper left.
 fn ball((x, y): Point2, (cx, cy): Point2, r: f32) -> f32 {
     (0.95 - length(x - cx + r * 0.35, y - cy + r * 0.4) / r * 0.55).clamp(0.2, 1.)
 }
 
-/// A gear with tapered teeth. `turn` counts teeth, so whole numbers loop.
+/// One full unit of `turn` moves the gear one tooth.
 fn gear((x, y): Point2, (cx, cy): Point2, root: f32, tip: f32, teeth: f32, turn: f32) -> bool {
     let (dx, dy) = (x - cx, y - cy);
     let wave = (dy.atan2(dx) * teeth - turn * TAU).cos();
     length(dx, dy) < root + (tip - root) * (0.5 + wave * 1.6).clamp(0., 1.)
 }
 
-/// Segments along the turning page.
+/// Page segments.
 const FOLDS: usize = 10;
 
-/// How far and how high each part of the page is.
+/// Distance and height per segment.
 type Page = [Point2; FOLDS + 1];
 
 thread_local! {
     static PAGE: std::cell::Cell<(f32, Option<Page>)> = const { std::cell::Cell::new((-1., None)) };
 }
 
-/// Where the turning page is: how far from the spine and how high above the
-/// book each part sits. `None` while the page lies flat.
+/// Distance from the spine and height above the book. `None` means flat.
 fn turning_page(t: f32) -> Option<Page> {
     let k = (t - 0.42) / 0.52;
     if !(0.01..0.99).contains(&k) {
         return None;
     }
-    // It starts and lands gently, like a page let down by hand.
+    // Ease into and out of the turn.
     let k = k * k * (3. - 2. * k);
     let curl = (k * PI).sin();
     let mut at = [(0., 0.); FOLDS + 1];
     for i in 0..FOLDS {
         let part = (i as f32 + 0.5) / FOLDS as f32;
-        // The hand leads with the outer edge and the paper bends behind it.
-        // Past the top, air holds the edge back instead.
+        // The outer edge leads until it crosses the top, then trails.
         let bend = curl * (1.5 - 2.4 * k) * (part - 0.45);
         let angle = (k * PI + bend).clamp(0., PI);
         let step = 56. / FOLDS as f32;
@@ -145,7 +141,7 @@ fn turning_page(t: f32) -> Option<Page> {
 }
 
 fn read((x, y): Point2, t: f32) -> Ink {
-    // Both pages rise from the spine and fall away to the side.
+    // Curve both pages up from the spine.
     let top = |x: f32| 52. - 11. * (PI * ((x - 64.).abs() / 58.).min(1.).powf(0.75)).sin();
     let text = |deep: f32, across: f32| {
         let line = (deep / 4.5) as usize;
@@ -154,7 +150,7 @@ fn read((x, y): Point2, t: f32) -> Ink {
     };
     let mut shadow = 0.;
     if let Some(page) = PAGE.with(|kept| {
-        // Every point of a frame shares one page.
+        // Reuse one page shape per frame.
         if kept.get().0 != t {
             kept.set((t, turning_page(t)));
         }
@@ -168,12 +164,12 @@ fn read((x, y): Point2, t: f32) -> Ink {
                 continue;
             }
             let lift = (z0 + (z1 - z0) * k) * 0.62;
-            // The raised edge is nearer to the eye, so it looks taller.
+            // Scale up the nearer edge.
             let deep = y - top(x) + lift;
             let tall = 54. + lift * 0.14;
             if (0. ..tall).contains(&deep) {
                 let across = (i as f32 + k) / FOLDS as f32;
-                // Light comes from the upper left, so the slope sets the tone.
+                // Shade the slope from the upper left.
                 let slope = (z1 - z0) / length(x1 - x0, z1 - z0);
                 let facing = if x1 < x0 {
                     0.95 - 0.4 * slope
@@ -190,7 +186,7 @@ fn read((x, y): Point2, t: f32) -> Ink {
     let deep = y - top(x);
     if side < 0.965 && (0. ..54.).contains(&deep) {
         if let Some(line) = text(deep, side) {
-            // The line being read moves down the left page, then the right.
+            // Read down the left page first.
             let now = (t * 24.) as usize;
             let reading = now < 10 && line == now % 5 && (x > 64.) == (now >= 5);
             return Some(if reading {
@@ -201,7 +197,7 @@ fn read((x, y): Point2, t: f32) -> Ink {
         }
         return Some((3, (0.12 + 0.2 * side - shadow).max(0.)));
     }
-    // Page edges and the cover show underneath.
+    // Show the cover and page edges underneath.
     (side < 1.04 && (3. ..62.).contains(&deep)).then_some((2, 0.55))
 }
 
@@ -221,7 +217,7 @@ fn search(p: Point2, t: f32) -> Ink {
         return Some((0, ball(p, c, 38.).max(0.5)));
     }
     if disc(p, c, 32.) {
-        // The lens enlarges what is under it.
+        // Magnify the area inside the lens.
         let zoomed = (c.0 + (p.0 - c.0) / 1.9, c.1 + (p.1 - c.1) / 1.9);
         let glint = ring(p, c, 28., 3.) && p.0 < c.0 - 8. && p.1 < c.1 - 8.;
         return if glint {
@@ -255,7 +251,7 @@ fn plan(p: Point2, t: f32) -> Ink {
     for row in 0..4 {
         let top = 30. + 22. * row as f32;
         let done = ((t * 6. - row as f32 - 0.4) * 2.5).clamp(0., 1.);
-        // The tick draws itself: a short stroke, then a long one.
+        // Draw the short stroke first.
         let (a, b, c) = ((31., top + 6.), (36., top + 11.), (47., top - 2.));
         let first = (done * 3.).min(1.);
         let second = ((done - 0.33) * 1.5).clamp(0., 1.);
@@ -297,7 +293,7 @@ fn debug(p: Point2, t: f32) -> Ink {
         return Some((0, ball(p, (64., 33.), 15.)));
     }
     if oval(p, (64., 78.), (29., 37.)) {
-        // Wing cases meet in the middle, with spots on each side.
+        // Center the wings and mirror the spots.
         if side > 62.2 {
             return Some((3, 0.1));
         }
@@ -364,7 +360,7 @@ fn test(p: Point2, t: f32) -> Ink {
 fn build(p: Point2, t: f32) -> Ink {
     let (big, small): (Point2, Point2) = ((48., 50.), (95., 92.));
     let turn = t * 2.;
-    // A tooth of one gear meets a gap of the other where they touch.
+    // Align each tooth with the other gear's gap.
     let touch = (small.1 - big.1).atan2(small.0 - big.0);
     let mesh = (touch * 10. + (touch + PI) * 6. - PI) / TAU - turn;
     if !disc(p, big, 13.) && gear(p, big, 35., 44., 10., turn) {
@@ -396,7 +392,7 @@ fn paint(p: Point2, t: f32) -> Ink {
     if stroke(p, along(0.34), along(1.), 3.) {
         return Some((2, 0.85));
     }
-    // A palette with a thumb hole and a bite out of its lower edge.
+    // Leave room for the thumb and lower cutout.
     let board = oval(p, (58., 72.), (54., 42.));
     if !board || disc(p, (84., 112.), 17.) || oval(p, (34., 92.), (8., 6.5)) {
         return None;
@@ -413,7 +409,7 @@ fn paint(p: Point2, t: f32) -> Ink {
             return Some((layer, ball(p, c, r)));
         }
     }
-    // Wet paint trails behind the brush.
+    // Trail paint behind the brush.
     let wet = ring(p, (68., 80.), 13., 8.) && oval(p, (68., 80.), (13., 8.));
     Some(if wet { (1, 0.6) } else { (3, 0.15) })
 }
@@ -436,7 +432,7 @@ fn write(p: Point2, t: f32) -> Ink {
     if stroke(p, along(0.94), along(1.02), 4.6) {
         return Some((1, 0.9));
     }
-    // A sheet with a folded corner.
+    // Fold the corner.
     if !panel(p, (16., 8.), (100., 122.), 3., 0.) || x - y > 70. {
         return None;
     }
@@ -468,14 +464,14 @@ fn data(p: Point2, t: f32) -> Ink {
     if !(0. ..80.).contains(&deep) || y < 24. {
         return None;
     }
-    // Light falls on the left of the round side.
+    // Highlight the left curve.
     let light = (0.95 - (reach + 0.45).abs() * 0.62).max(0.15);
     let band = (deep / 27.).floor();
     let inside = deep - band * 27.;
     if inside < 3.5 && band > 0. {
         return None;
     }
-    // A record travels down through the store.
+    // Move one record down the stack.
     let lamp = disc(p, (90., 24. + curve + band * 27. + 14.), 4.);
     let lit = (t * 6.) as usize % 3 == band as usize;
     Some(if lamp {
@@ -488,7 +484,7 @@ fn data(p: Point2, t: f32) -> Ink {
 fn team(p: Point2, t: f32) -> Ink {
     let side = if p.0 > 64. { 128. - p.0 } else { p.0 };
     let m = (side, p.1);
-    // A note hops from the lead to each teammate and back.
+    // Send a note from the lead to each agent and back.
     let leg = (t * 4.) as usize % 4;
     let k = (t * 4.).fract();
     let far = if leg < 2 { 22. } else { 106. };
@@ -512,7 +508,7 @@ fn team(p: Point2, t: f32) -> Ink {
     if let Some(light) = person(p, (64., 52.), 15.5) {
         return Some((1, light));
     }
-    // A gap keeps the lead apart from the people behind.
+    // Leave space behind the lead.
     if person(p, (64., 52.), 17.).is_some() {
         return None;
     }

@@ -1,4 +1,4 @@
-# Measure only the STORE Code process. This command opens a temporary GPUI window.
+# Open a temporary GPUI window and measure STORE Code only.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Destination,

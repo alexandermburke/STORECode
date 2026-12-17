@@ -1,4 +1,4 @@
-//! Folder prompts and on-demand source previews. Disk access stays on workers.
+//! Pick folders and preview files. Keep disk reads off the UI thread.
 use super::*;
 use crate::project::SourcePreview;
 use std::path::Path;
@@ -212,8 +212,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Remove a project from the sidebar. Files and saved review marks stay.
-    /// Ends the project's terminals, so running sessions need a second click.
+    /// Keep files and saved review marks. Confirm if terminals are running or edits are unsaved.
     pub fn close_project(&mut self, index: usize, cx: &mut Context<Self>) {
         let open = self.projects.iter().filter(|p| !p.closed).count();
         let Some(project) = self.projects.get(index).filter(|p| !p.closed) else {
@@ -237,7 +236,7 @@ impl Workspace {
         p.source = None;
         p.buffers.clear();
         p.watch = None;
-        // Dropping the dock ends its terminals and the project relay.
+        // Dropping the dock stops the terminals and relay.
         p.dock = Default::default();
         if self.active == index {
             self.active = next_open(&self.projects, index).unwrap_or(0);
@@ -246,11 +245,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// List Git-ignored entries for the Folder view, off the UI thread.
+    /// List Git-ignored entries in the background.
     pub fn load_ignored(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.projects[index].path.clone();
         let mut opened: Vec<_> = self.projects[index].opened.iter().cloned().collect();
-        // Parents before children, so nested ignored folders resolve in order.
+        // Load parents first so nested folders resolve.
         opened.sort_unstable();
         let job = cx.background_spawn(async move {
             let repo = Repo::discover(root)?;
@@ -281,8 +280,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Open or close a Folder view folder. Opening an ignored folder lists
-    /// its children from disk the first time.
+    /// Toggle a folder. Load ignored children on first open.
     pub fn open_folder(
         &mut self,
         index: usize,

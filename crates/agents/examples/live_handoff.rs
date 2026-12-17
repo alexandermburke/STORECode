@@ -1,4 +1,4 @@
-//! Manual only. Consumes live provider sessions and may incur charges.
+//! Run manually. Live provider sessions may cost money.
 //! cargo run -p store_code_agents --example live_handoff -- EXE FIXTURE
 use anyhow::{bail, ensure, Context, Result};
 use std::fs;
@@ -43,7 +43,7 @@ fn verify_fixture(root: &Path) -> Result<()> {
 
 fn invoke(mut cmd: Command, root: &Path, name: &str) -> Result<()> {
     verify_fixture(root)?;
-    // Neither provider output nor relay credentials belong in test logs.
+    // Keep provider output and relay credentials out of logs.
     let mut child = cmd
         .current_dir(root)
         .stdin(Stdio::null())
@@ -82,7 +82,7 @@ fn main() -> Result<()> {
         .args(["exec", "--json", "--sandbox", "read-only", "--ephemeral"])
         .arg("Call only the store_code MCP tool send_message once with to='claude-2', body='check-500' and no reply_to. Do nothing else. Do not access files or use any other tools.");
     let mut claude = Command::new(Program::Claude.name());
-    // Put the prompt before either variadic flag to keep it out of their values.
+    // Put the prompt first so neither flag takes it as a value.
     claude.envs(relay.register(CLAUDE)?).env("STORE_CODE_AGENT_ID", CLAUDE)
         .arg("--print")
         .arg("Call only mcp__store_code__read_inbox with after=0. If message 1 is from codex-1 with body check-500, call mcp__store_code__send_message once with to='codex-1', body='checked-500', reply_to=1. Otherwise stop. Do not access files or use any other tools.")

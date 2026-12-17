@@ -1,4 +1,4 @@
-//! Exercise separate live terminals without launching the desktop UI.
+//! Test separate live terminals without opening the app.
 #![cfg(any(windows, target_os = "macos"))]
 
 use anyhow::{ensure, Result};

@@ -1,8 +1,8 @@
 use crate::diff::DiffLine;
 use std::ops::Range;
 
-/// Indices into one unified hunk, with UTF-8 byte ranges for paired changes.
-/// A missing index is a gap. An empty range marks an insertion point.
+/// Hunk indices and UTF-8 byte ranges. Missing indices are gaps.
+/// Empty ranges mark insertion points.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FocusRow {
     pub before: Option<usize>,
@@ -11,7 +11,7 @@ pub struct FocusRow {
     pub after_span: Option<Range<usize>>,
 }
 
-/// Align each run of removals with the following additions in display order.
+/// Pair removals with the next additions in display order.
 pub fn focus_rows(lines: &[DiffLine]) -> Vec<FocusRow> {
     let mut rows = Vec::new();
     let mut i = 0;
@@ -64,7 +64,7 @@ fn changed_spans(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
         .take_while(|(a, b)| a == b)
         .map(|(c, _)| c.len_utf8())
         .sum();
-    // Exclude the prefix so repeated characters cannot overlap the suffix.
+    // Skip the prefix so repeated characters can't count twice.
     let suffix: usize = old[prefix..]
         .chars()
         .rev()

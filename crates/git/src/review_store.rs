@@ -1,5 +1,4 @@
-//! Encrypted review marks for one repository, checkout, branch and task.
-//! Only called on workers. The caller always rescans the checkout after restore.
+//! Encrypt marks per repo, checkout, branch and task. Use workers and rescan after restore.
 use crate::Repo;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,8 +78,7 @@ impl ReviewStore {
         let root = repo.root().canonicalize()?;
         let common = repo.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         let git_dir = repo.git(&["rev-parse", "--absolute-git-dir"])?;
-        // A default HEAD follows the original review through later commits.
-        // Explicit bases retain independent marks, even on the same branch.
+        // Default HEAD keeps the original review across commits. Explicit bases get separate marks.
         let selector = if revision == "HEAD" {
             "HEAD"
         } else {
@@ -143,7 +141,7 @@ impl ReviewStore {
         ))
     }
 
-    /// Older workers and another open window must never overwrite newer decisions.
+    /// Reject stale saves from other workers or windows.
     pub(crate) fn save(&self, generation: u64, base: &str, marks: ReviewMarks) -> Result<()> {
         let mut saved = self
             .saved
@@ -205,8 +203,8 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
         pbData: bytes.as_ptr().cast_mut(),
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: DPAPI reads input synchronously. It allocates the output on success.
-    // Use the current user, prohibit prompts and release the allocation after copying.
+    // SAFETY: DPAPI reads input synchronously and allocates output on success.
+    // Use the current user without prompts. Copy the result before calling LocalFree.
     unsafe {
         let ok = if encrypt {
             CryptProtectData(
@@ -299,7 +297,7 @@ mod tests {
         let mut initial = open(&repo, &cache, "HEAD", "local")?;
         initial.toggle(FILE);
         initial.toggle("new.txt");
-        // Disk may advance before the worker writes the mark.
+        // The file can change before the worker saves the mark.
         fs::write(&file, "agent fix\n")?;
         initial.save_review()?;
         let bytes = fs::read(encrypted_file(&cache)?)?;

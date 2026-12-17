@@ -1,4 +1,4 @@
-//! Suggestions only. The full diff and file-level decisions stay independent.
+//! Suggestions leave the full diff and file decisions alone.
 use crate::{
     changeset::Changeset,
     diff::DiffLine,
@@ -7,7 +7,7 @@ use crate::{
     steps::split_steps,
 };
 
-/// How soon a change deserves attention. Sorts with the most urgent first.
+/// Review priority, highest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     High,
@@ -41,7 +41,7 @@ impl Level {
     }
 }
 
-/// The most urgent level among a file's changes.
+/// Highest priority in the file.
 pub fn file_level(path: &str, steps: &[Step]) -> Level {
     let steps = steps.iter().map(Step::level).min();
     steps.unwrap_or_else(|| Level::from_rank(classify(path, &[]).rank))
@@ -89,7 +89,7 @@ pub(crate) fn build_steps(
             let mut targets = Vec::new();
             let mut decision = None;
             for (row, pair) in rows.iter().enumerate() {
-                // Adding a final newline can emit the same declaration twice.
+                // A new trailing newline can repeat the declaration.
                 let formatting = matches!((pair.before.map(|i| &slice[i]), pair.after.map(|i| &slice[i])),
                     (Some(DiffLine::Removed {text: a, ..}), Some(DiffLine::Added {text: b, ..})) if a.trim() == b.trim());
                 let mut check = |text: &str| {
@@ -186,7 +186,7 @@ pub fn shortlist(changes: &Changeset, since: bool) -> Vec<Pick> {
         .take(LIMIT)
         .filter(|(_, _, path)| changes.listed(path, since))
         .filter_map(|(_, _, path)| {
-            // A file can have a different block layout after a later edit.
+            // Later edits can move blocks.
             let (local, level, block) = best(&changes.diff(path, since).blocks)?;
             Some((
                 local,

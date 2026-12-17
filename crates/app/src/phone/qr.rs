@@ -1,11 +1,11 @@
-//! Render locally. A pairing code must never go to an image service or file.
+//! Render locally. Never save or upload the pairing code.
 use anyhow::Result;
 use qrcode::{Color, QrCode};
 
 pub fn png(code: &str) -> Result<Vec<u8>> {
     let qr = QrCode::new(code)?;
     let width = qr.width();
-    // Four clear modules on every side, eight pixels per module.
+    // Leave four modules clear on each side at eight pixels per module.
     let side = (width + 8) * 8;
     let mut pixels = vec![255; side * side];
     for (i, cell) in qr.into_colors().into_iter().enumerate() {

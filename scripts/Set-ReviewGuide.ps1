@@ -1,4 +1,4 @@
-# Publish a complete list of focus notes for this worktree. Pass [] to clear it.
+# Replace this worktree's focus notes. Use [] to clear them.
 param(
     [string]$RepoPath = '.',
     [Parameter(Mandatory)][string]$Base,
@@ -25,7 +25,7 @@ try {
 }
 if (![IO.Path]::IsPathRooted($target)) { $target = Join-Path $root $target }
 
-# Keep single-note and empty arrays intact on Windows PowerShell 5.1.
+# Preserve empty and single-item arrays in Windows PowerShell 5.1.
 $parsed = ConvertFrom-Json -InputObject ('{"notes":' + $NotesJson + '}')
 if ($parsed.notes -isnot [array] -or $parsed.notes.Count -gt 100 -or @($parsed.PSObject.Properties).Count -ne 1) {
     throw 'NotesJson must be an array with at most 100 entries.'
@@ -58,12 +58,12 @@ $notes = foreach ($note in $parsed.notes) {
     [ordered]@{ path = $path; sha256 = $hash; line = $line; reason = $reason.Trim() }
 }
 
-# Exclude overlapping publishers from the read/merge/replace window.
+# Lock the guide through the entire merge.
 $lock = [IO.FileStream]::new("$target.lock", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
     [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
 try {
     if ($Merge) {
-        # Keep original hashes so previously stale notes cannot become current.
+        # Keep old hashes so stale notes stay stale.
         $combined = @()
         if ([IO.File]::Exists($target)) {
             $existing = Get-Item -LiteralPath $target -Force

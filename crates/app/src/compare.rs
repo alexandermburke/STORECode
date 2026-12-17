@@ -1,4 +1,4 @@
-//! One change at a time. Both sides share a vertical scroll position.
+//! Keep both sides of the change in sync as you scroll.
 use super::*;
 use crate::controls::{icon_button, separator};
 use gpui_kit::component::{tooltip::Tooltip, IconName};
@@ -52,7 +52,7 @@ fn code_cell(
                     })
                     .into(),
                 ),
-                // Keep syntax colors readable inside a changed word.
+                // Keep syntax colors visible under the highlight.
                 color: plain.then(|| rgb(0xffffff).into()),
                 ..Default::default()
             },
@@ -374,7 +374,7 @@ impl Workspace {
                     }
                     _ => None,
                 });
-                // A bar marks the step once other code surrounds it.
+                // Mark the step when surrounding code is visible.
                 let surrounded = view.step.len() < view.rows.len();
                 let own = view.step.contains(&i);
                 let path = s.path.clone();
@@ -431,7 +431,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Links to the files this step connects to.
+    /// Link to related files.
     fn related_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let files = self.current().related_files();
         if files.is_empty() {
@@ -500,7 +500,7 @@ impl Workspace {
         Some(bar.into_any_element())
     }
 
-    /// Open an image file as a picture.
+    /// Preview the image.
     pub fn preview_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         crate::pictures::format(path)?;
         let path = path.to_owned();
@@ -514,7 +514,7 @@ impl Workspace {
         )
     }
 
-    /// Open a changed Markdown file as a formatted page.
+    /// Preview the changed Markdown.
     pub fn read_button(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         store_code_core::document::document(path)?;
         let path = path.to_owned();

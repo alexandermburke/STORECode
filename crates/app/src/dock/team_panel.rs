@@ -1,21 +1,21 @@
-//! A project owns one coordinated group alongside its independent terminals.
+//! One team per project. Other terminals run independently.
 use super::*;
 use gpui_kit::component::input::{Enter, IndentInline, Textarea, TextareaState};
 use std::time::{Duration, Instant};
 use store_code_agents::wrap_up::{WrapUp, RESUME};
 
-/// How long to wait before offering to end without every confirmation.
+/// Wait this long before allowing a forced close.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
 
-/// The reviewer pressed End team and agents are saving.
+/// End team is waiting on saves.
 pub(super) struct Ending {
     #[cfg(any(windows, target_os = "macos"))]
     id: u64,
     wrap: WrapUp,
     since: Instant,
-    /// The request is still on its way.
+    /// Save request in progress.
     asking: bool,
-    /// Offer a way out, so a stuck agent cannot hold the team open.
+    /// Don't let a stuck agent hold the team open.
     overdue: bool,
 }
 
@@ -23,20 +23,20 @@ pub(super) struct Ending {
 pub(super) struct Team {
     pub visible: bool,
     pub running: Option<TeamRun>,
-    /// The goal draft, or the next message once a team runs.
+    /// Goal before launch, message after.
     pub goal: Option<Entity<TextareaState>>,
-    /// The shared goal the draft started from. An untouched draft follows it.
+    /// Follow the shared goal until someone edits the draft.
     seeded: String,
     lead_claude: bool,
     codex: usize,
     claude: usize,
     pub(super) ending: Option<Ending>,
     pub(super) recipient: Option<String>,
-    /// A suggestion picked the recipient. Return to every agent after sending.
+    /// Reset to everyone after sending a suggested prompt.
     borrowed: bool,
     pub(super) sending: bool,
     notice: Option<String>,
-    /// Placeholder the message box shows now.
+    /// Current placeholder.
     pub(super) ghost: Option<String>,
     existing_lead: Option<String>,
 }
@@ -50,7 +50,7 @@ pub(super) struct TeamRun {
 }
 
 const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
-/// The same box once a team runs, when it sends messages instead.
+/// Reuse the goal box for team messages.
 pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
 
 impl Team {
@@ -158,7 +158,7 @@ impl Workspace {
         if text.is_empty() {
             return;
         }
-        // Review notes and Team share one goal, so starting a team updates it.
+        // Keep the team goal in sync with Review notes.
         if p.changes.evidence.goal != text {
             let index = self.active;
             let root = p.path.clone();
@@ -177,7 +177,7 @@ impl Workspace {
                         ));
                         cx.notify();
                     }
-                    // Reload either way, so the shown goal matches the saved one.
+                    // Reload the saved goal even if the write fails.
                     p.pending.store(true, std::sync::atomic::Ordering::Release);
                 });
             })
@@ -242,7 +242,7 @@ impl Workspace {
         self.launch_group(programs, Some(text), LaunchInput::TeamDraft, window, cx);
     }
 
-    /// Team members whose terminals are still running.
+    /// Team members with live terminals.
     fn live_members(&self) -> Vec<&str> {
         let d = &self.current().dock;
         let members = d.team.running.as_ref().map(|group| &group.members);
@@ -253,7 +253,7 @@ impl Workspace {
             .collect()
     }
 
-    /// Ask the team to save. The terminals close only after a second click.
+    /// Ask everyone to save. Close terminals on confirmation.
     fn ask_to_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
@@ -263,7 +263,7 @@ impl Workspace {
             return;
         }
         if !owned {
-            // Detaching leaves every terminal open, so nothing needs saving.
+            // Detaching keeps terminals open. Skip the save request.
             self.stop_team(false, window, cx);
             return;
         }
@@ -305,7 +305,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Cancel End team and tell the agents to carry on.
+    /// Cancel shutdown and let the team resume.
     fn keep_team(&mut self, cx: &mut Context<Self>) {
         let live: Vec<String> = self.live_members().into_iter().map(String::from).collect();
         let index = self.active;
@@ -344,7 +344,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Close the team's terminals. `force` skips missing confirmations.
+    /// Close team terminals. `force` skips missing replies.
     fn stop_team(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.goal().to_owned();
         let live = self.live_members();
@@ -386,8 +386,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The proposed prompt Tab would accept: from the chosen agent, else from
-    /// the lead, else from the first agent that has one.
+    /// Tab prefers the selected agent, then the lead, then the first suggestion.
     fn offered(&self) -> Option<&(String, String)> {
         let d = &self.current().dock;
         let run = d.team.running.as_ref()?;
@@ -402,7 +401,7 @@ impl Workspace {
         }
     }
 
-    /// Show the offered prompt as ghost text in the empty message box.
+    /// Preview suggestions only in an empty box.
     pub fn ghost_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let offered = self.offered().map(|(_, text)| text.clone());
         let team = &mut self.projects[self.active].dock.team;
@@ -424,7 +423,7 @@ impl Workspace {
         });
     }
 
-    /// Put a proposed prompt in the box, addressed to the agent it came from.
+    /// Address the prompt to the agent that suggested it.
     fn use_suggestion(
         &mut self,
         (agent, text): (String, String),
@@ -466,7 +465,7 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        // No chosen recipient means every open agent tab, never shells.
+        // Default to all agents. Skip shells.
         let targets = match d.team.recipient.clone() {
             Some(one) => vec![one],
             None => d
@@ -676,7 +675,7 @@ impl Workspace {
                                 .child(name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
-                                    // A second click goes back to everyone.
+                                    // Click again to message everyone.
                                     let chosen = team.recipient.as_ref() == Some(&id);
                                     team.recipient = (!chosen).then(|| id.clone());
                                     team.borrowed = false;
@@ -740,7 +739,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .capture_action(cx.listener(|this, key: &Enter, w, cx| {
-                                    // Shift+Enter still adds a line.
+                                    // Shift+Enter adds a line.
                                     if !key.shift {
                                         cx.stop_propagation();
                                         this.send_direction(w, cx);
@@ -989,8 +988,7 @@ impl Workspace {
     }
 }
 
-// Every save request gets a new identity. A confirmation from a stale screen
-// cannot close a replacement team or a later attempt to end the same team.
+// Give each save request its own ID so an old confirmation can't close a new team or retry.
 #[cfg(any(windows, target_os = "macos"))]
 mod phone {
     use super::{Context, Team, Window, Workspace};

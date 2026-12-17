@@ -1,4 +1,4 @@
-//! Ordered input and resize requests. Only the worker owns and drops the PTY.
+//! Queue input and resizes in order. Only the worker owns and drops the PTY.
 use super::{
     input::{mouse, paste, wheel, MouseAction, MouseButton},
     GridSize, Listener, Screen, SpawnOptions, TerminalEvent, TerminalKey, TerminalSession,
@@ -41,10 +41,10 @@ enum Request {
     },
 }
 
-/// Mouse selection in viewport cells. The grid keeps it stable while scrolling.
+/// Select by viewport cell. The grid tracks the selection while scrolling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Select {
-    /// `clicks`: 1 selects characters, 2 words and 3 or more whole lines.
+    /// Click once for characters, twice for words and three or more times for lines.
     Start {
         column: usize,
         row: usize,
@@ -116,7 +116,7 @@ pub struct Frame {
 }
 
 impl InteractiveTerminal {
-    /// Start on a background executor. Subsequent calls are nonblocking.
+    /// Start on a background thread. Later calls don't block.
     pub fn spawn(opts: SpawnOptions<'_>) -> Result<Self> {
         Self::spawn_with_env(opts, &[])
     }
@@ -149,9 +149,8 @@ impl InteractiveTerminal {
             .name("pty-input".into())
             .spawn(move || {
                 while !worker.lock().exited {
-                    // ConPTY keeps stdout open until the master closes. Poll the
-                    // process on idle, then drop the session here so the reader
-                    // drains the last bytes before publishing Exited.
+                    // ConPTY holds stdout open until the master closes. Poll on idle,
+                    // then drop the session so the reader drains output before Exited.
                     let request = match receiver.recv_timeout(std::time::Duration::from_millis(150))
                     {
                         Ok(request) => request,
@@ -170,7 +169,7 @@ impl InteractiveTerminal {
                     };
                     let result = match request {
                         Request::Key(key) => {
-                            // Typing returns to the live screen and ends a selection.
+                            // Typing clears the selection and returns to live output.
                             let mut term = session.term.lock();
                             term.scroll_display(Scroll::Bottom);
                             term.selection = None;
@@ -248,8 +247,7 @@ impl InteractiveTerminal {
         self.send(Request::Paste(text))
     }
 
-    /// Scroll by whole lines. Positive values move back through history.
-    /// Full-screen programs receive wheel reports or arrow keys instead.
+    /// Positive lines scroll back. Fullscreen apps get wheel events or arrow keys.
     pub fn scroll(&self, lines: i32, column: usize, row: usize, shift: bool) -> Result<()> {
         if lines == 0 {
             return Ok(());
@@ -262,7 +260,7 @@ impl InteractiveTerminal {
         })
     }
 
-    /// Forward a click to a program that enabled mouse reporting. Ignored otherwise.
+    /// Only send clicks to apps that requested them.
     pub fn mouse(
         &self,
         button: MouseButton,
@@ -287,7 +285,7 @@ impl InteractiveTerminal {
         self.send(Request::Resize(size))
     }
 
-    /// Keep the previous frame while idle or while the parser holds the lock.
+    /// Reuse the last frame while idle or while the parser holds the lock.
     pub fn try_frame(&self) -> Option<Frame> {
         let mut status = self.status.try_lock()?;
         if !status.dirty {
@@ -401,7 +399,7 @@ mod tests {
             size: GridSize { cols: 40, rows: 6 },
         })?;
         wait_for(&term, |f| f.screen.text().contains("line-40"));
-        // ConPTY can repaint after the last line. Let it settle before scrolling.
+        // Wait for ConPTY's final repaint before scrolling.
         std::thread::sleep(Duration::from_millis(300));
         term.scroll(20, 0, 0, false)?;
         let back = wait_for(&term, |f| f.screen.display_offset > 0);

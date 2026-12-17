@@ -1,5 +1,4 @@
-//! Project-owned line comments. A click records the exact working text that
-//! the reviewer saw. A later edit invalidates the draft instead of moving it.
+//! Tie comments to the exact text on click. Edits invalidate the draft.
 use super::*;
 use crate::controls::icon_button;
 use crate::view::button;

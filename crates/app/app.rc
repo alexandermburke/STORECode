@@ -1,2 +1,2 @@
-// GPUI loads the window icon from resource ID 1.
+// GPUI expects the icon at ID 1.
 1 ICON "assets/store-code.ico"

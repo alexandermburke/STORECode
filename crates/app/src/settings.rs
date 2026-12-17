@@ -1,4 +1,4 @@
-//! Display settings. Saved with the open projects.
+//! Save display settings with the open projects.
 use super::*;
 use crate::controls::icon_button;
 use gpui_kit::component::{

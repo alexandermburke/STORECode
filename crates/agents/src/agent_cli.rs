@@ -1,4 +1,4 @@
-//! Client for the local agent relay. Only the CLI process waits for messages.
+//! Only the CLI waits for relay messages.
 use crate::relay::{self, AgentState, Command, Status};
 use anyhow::{bail, ensure, Context, Result};
 use std::io::{self, Write};
@@ -128,7 +128,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Action> {
     }
 }
 
-/// Run with the arguments following `store-code agent`.
+/// Pass everything after `store-code agent`.
 pub fn run(args: impl IntoIterator<Item = String>) -> Result<()> {
     let snapshot = match parse(args)? {
         Action::Help => return Ok(io::stdout().write_all(HELP.as_bytes())?),

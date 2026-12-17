@@ -1,9 +1,9 @@
-//! Review a sequence of complete snapshots from one project at one pinned base.
+//! Compare each project snapshot against the same base.
 use crate::document::untracked;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 
-/// Missing text denotes an absent file unless the snapshot reports an issue.
+/// Missing text means the file is absent unless there's a read issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewFile {
     pub path: String,
@@ -28,7 +28,7 @@ struct Mark {
     reverted: bool,
 }
 
-/// Persist only the versions the reviewer saw. Recompute status from a fresh scan.
+/// Save reviewed versions. Recheck status on the next scan.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ReviewMarks(HashMap<String, Mark>);
@@ -37,7 +37,7 @@ pub struct ReviewMarks(HashMap<String, Mark>);
 pub struct ReviewSession {
     files: Arc<Vec<ReviewFile>>,
     marks: HashMap<String, Mark>,
-    // Compare text once per refresh, never on each rendered frame.
+    // Compare once per refresh to keep rendering cheap.
     statuses: HashMap<String, ReviewStatus>,
 }
 
@@ -53,11 +53,11 @@ impl ReviewSession {
         }
     }
 
-    /// Supply all changes relative to the original base, including unreadable
-    /// files with an issue. Keep the old snapshot if the scan itself failed.
+    /// Pass the full diff from the pinned base, including read errors.
+    /// If the scan fails, keep the last snapshot.
     pub fn replace(&mut self, mut files: Vec<ReviewFile>) {
         self.statuses.clear();
-        // Drop marks saved before documents left the review.
+        // Drop old document marks.
         self.marks.retain(|path, _| !untracked(path));
         for file in &files {
             let status = match self.marks.get(&file.path) {
@@ -71,8 +71,7 @@ impl ReviewSession {
             self.statuses.insert(file.path.clone(), status);
         }
 
-        // A path that vanished from a complete diff has returned to base.
-        // Show that reversal until the reviewer explicitly acknowledges it.
+        // If a marked path drops out of the diff, keep the revert visible until reviewed.
         let original_len = files.len();
         for (path, mark) in &mut self.marks {
             mark.reverted = !self.statuses.contains_key(path);
@@ -103,14 +102,12 @@ impl ReviewSession {
             .unwrap_or(ReviewStatus::Unavailable)
     }
 
-    /// The outer option indicates a mark. The inner option is absent for
-    /// a reviewed deletion, which differs from a reviewed empty file.
+    /// `None` means unreviewed. `Some(None)` marks a deletion. Empty files keep their text.
     pub fn reviewed_version(&self, path: &str) -> Option<Option<&str>> {
         self.marks.get(path).map(|mark| mark.version.as_deref())
     }
 
-    /// Mark the displayed version, or clear its mark if already reviewed.
-    /// Documents take no mark.
+    /// Toggle the mark on the displayed version. Skip documents.
     pub fn toggle(&mut self, path: &str) {
         if untracked(path) {
             return;
@@ -144,9 +141,8 @@ impl ReviewSession {
         }
     }
 
-    /// Mark every displayed version that still needs review. Keep existing
-    /// marks, skip documents and unavailable files, and acknowledge reversals. Return the
-    /// number of files marked.
+    /// Mark pending files and acknowledge reverts. Skip documents and unavailable files.
+    /// Return the count of new marks.
     pub fn mark_all(&mut self) -> usize {
         let mut count = 0;
         let mut reverted = false;

@@ -1,4 +1,4 @@
-//! One project-owned terminal. The PTY worker serializes input and resize requests.
+//! One terminal per tab. The PTY worker handles input and resizes in order.
 use crate::theme;
 use gpui_kit::*;
 use std::{cell::Cell, ops::Range, path::PathBuf, rc::Rc, time::Duration};
@@ -16,15 +16,15 @@ pub struct TerminalPanel {
     error: Option<String>,
     size: GridSize,
     cell_width: Pixels,
-    /// Where the grid was last painted, for mapping the pointer to cells.
+    /// Last grid position for pointer mapping.
     grid_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Partial wheel lines carried between precise touchpad events.
+    /// Carry partial scroll lines between touchpad events.
     wheel_rest: f32,
-    /// Cell where the current mouse drag started, and whether it moved.
+    /// Drag start cell and whether the pointer moved.
     drag: Option<((usize, usize), bool)>,
-    /// Last time the user typed or pasted here.
+    /// Last keystroke or paste.
     last_input: Option<std::time::Instant>,
-    /// Cell of a left button press forwarded to the program.
+    /// Left-click cell sent to the program.
     forwarded: Option<(usize, usize)>,
 }
 
@@ -135,14 +135,13 @@ impl TerminalPanel {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = k.modifiers;
-        // Consuming a printable key here prevents Windows from translating it
-        // into WM_CHAR. Leave text (including AltGr) to the platform handler.
+        // Let Windows generate WM_CHAR for printable keys, including AltGr.
         if m.platform || uses_text_input(event) {
             return;
         }
         cx.stop_propagation();
-        // On macOS Command handles the clipboard. Control belongs to the PTY,
-        // including Ctrl+C with a selection and Ctrl+V (quoted insert).
+        // On macOS, Command handles the clipboard. Send Control to the PTY,
+        // including Ctrl+C with selected text and Ctrl+V for quoted insert.
         if !cfg!(target_os = "macos") && m.control && !m.alt {
             match k.key.as_str() {
                 "c" if self.copy_selection(cx) => return,
@@ -166,9 +165,8 @@ impl TerminalPanel {
         );
     }
 
-    /// Paste one line into an agent's prompt and submit it. True when sent.
-    /// Waits for an empty prompt, so a notice never joins a draft and its Enter
-    /// never answers a dialog.
+    /// Submit one line only at an empty prompt. Leave drafts and dialogs alone.
+    /// Return true once the paste succeeds.
     pub fn notify(&mut self, line: String, cx: &mut Context<Self>) -> bool {
         const QUIET: Duration = Duration::from_secs(4);
         if self.exited()
@@ -181,8 +179,7 @@ impl TerminalPanel {
         let Some(session) = &self.session else {
             return false;
         };
-        // Codex reads fast typed text as an unfinished paste and turns the next
-        // Enter into a newline. A bracketed paste has a clear end.
+        // Bracketed paste tells Codex to submit on Enter instead of adding a newline.
         if session.paste(line).is_err() {
             return false;
         }
@@ -203,7 +200,7 @@ impl TerminalPanel {
         true
     }
 
-    /// The next prompt this agent proposes, read from its empty input box.
+    /// Read the suggested prompt from an empty input box.
     pub fn suggestion(&self) -> Option<String> {
         let frame = self.frame.as_ref().filter(|f| !f.exited)?;
         frame.screen.suggestion()
@@ -265,7 +262,7 @@ impl TerminalPanel {
         }
     }
 
-    /// Copy and clear the selection. False when nothing is selected.
+    /// Copy and clear the selection. Return false if empty.
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.selection().map(str::to_owned) else {
             return false;
@@ -276,7 +273,7 @@ impl TerminalPanel {
     }
 
     fn select(&self, select: Select) {
-        // Selection is best effort. An exited process keeps its last frame.
+        // Selection is best effort. Keep the last frame after exit.
         if let Some(session) = &self.session {
             let _ = session.select(select);
         }
@@ -289,8 +286,7 @@ impl TerminalPanel {
         (column, row, x - column as f32 >= 0.5)
     }
 
-    /// Programs that ask for the mouse get clicks, as in Windows Terminal.
-    /// Holding Shift always selects text instead.
+    /// Forward clicks when the program requests them. Shift always selects text.
     fn wants_mouse(&self, shift: bool) -> bool {
         !shift && !self.exited() && self.frame.as_ref().is_some_and(|f| f.screen.mouse)
     }
@@ -366,13 +362,13 @@ impl TerminalPanel {
             self.forward(TermButton::Left, MouseAction::Release, column, row);
             return;
         }
-        // A plain click clears the selection instead of selecting one cell.
+        // A click without dragging clears the selection.
         if let Some((_, false)) = self.drag.take() {
             self.select(Select::Clear);
         }
     }
 
-    /// Right-click copies a selection, or pastes when there is none.
+    /// Right-click copies selected text or pastes if nothing's selected.
     fn right_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
@@ -415,7 +411,7 @@ impl TerminalPanel {
         }
     }
 
-    /// Tab accepts a CLI's suggestion; Shift+Tab cycles modes in Claude Code.
+    /// Tab accepts suggestions. Shift+Tab switches Claude Code modes.
     fn send_tab(&mut self, shift: bool, cx: &mut Context<Self>) {
         if !self.exited() {
             self.send_key(
@@ -453,8 +449,8 @@ fn uses_text_input(event: &KeyDownEvent) -> bool {
                     .is_some_and(|s| s.chars().any(|c| !c.is_control()))))
 }
 
-// The foreground program owns its editable buffer, cursor and suggestions.
-// GPUI supplies committed characters only. Never echo or accept a suggestion here.
+// The CLI owns the buffer, cursor and suggestions. GPUI only forwards committed text.
+// Never echo text or accept suggestions here.
 impl EntityInputHandler for TerminalPanel {
     fn text_for_range(
         &mut self,
@@ -488,7 +484,7 @@ impl EntityInputHandler for TerminalPanel {
         _: &mut Window,
         _: &mut Context<Self>,
     ) {
-        // Preedit belongs to the IME until it commits.
+        // Leave uncommitted text to the IME.
     }
     fn replace_text_in_range(
         &mut self,
@@ -537,11 +533,11 @@ impl EntityInputHandler for TerminalPanel {
 }
 
 const FONT_SIZE: f32 = 14.;
-/// Selected cells, after Windows Terminal's selection blue.
+/// Match Windows Terminal's selection color.
 const SELECTED: u32 = theme::TERMINAL_SELECTION;
 const LINE_HEIGHT: f32 = 20.;
 
-/// The zero-based cell under the pointer, clamped to the grid.
+/// Clamp the pointer to a zero-based grid cell.
 fn cell_at(
     position: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -693,7 +689,7 @@ fn paint_screen(
     cx: &mut App,
 ) {
     let height = px(LINE_HEIGHT);
-    // The program's default background follows the app theme.
+    // Use the theme for the default background.
     window.paint_quad(fill(bounds, rgb(theme::PANEL)));
     for (i, row) in screen.rows.iter().enumerate() {
         let y = bounds.top() + height * i;

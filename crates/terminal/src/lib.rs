@@ -1,10 +1,6 @@
-//! Terminal sessions for STORE Code.
-//!
-//! - PTY: `portable-pty` (ConPTY on Windows).
-//! - Terminal state and escape-code parsing: `alacritty_terminal` (same as Zed).
-//!
-//! The UI uses [`InteractiveTerminal`] for queued input, resize and frame snapshots.
-//! [`TerminalSession`] owns the PTY and exposes blocking operations for worker threads.
+//! Use [`InteractiveTerminal`] for queued input, resizes and frames.
+//! Keep blocking [`TerminalSession`] calls on workers. `portable-pty` runs the
+//! session (ConPTY on Windows). `alacritty_terminal` handles the grid and escapes.
 
 mod input;
 mod interactive;
@@ -29,7 +25,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Terminal grid size in character cells.
+/// Grid size in cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
     pub cols: u16,
@@ -48,17 +44,17 @@ impl Dimensions for GridSize {
     }
 }
 
-/// Forwards terminal events (title changes, bell, PTY write-backs) to the app.
+/// Forward titles and bells to the app. Write PTY replies back to the process.
 #[derive(Clone)]
 pub struct Listener {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     on_event: Arc<dyn Fn(TerminalEvent) + Send + Sync>,
 }
 
-/// Events the UI cares about.
+/// Terminal events for the UI.
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
-    /// New output arrived; the UI should repaint.
+    /// Repaint for new output.
     Wakeup,
     Title(String),
     Bell,
@@ -79,7 +75,7 @@ impl EventListener for Listener {
     }
 }
 
-/// A running shell or CLI (e.g. `claude`, `codex`, `npm run dev`) in a PTY.
+/// A shell or CLI running in a PTY.
 pub struct TerminalSession {
     term: Arc<Mutex<Term<Listener>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -88,18 +84,18 @@ pub struct TerminalSession {
     size: GridSize,
 }
 
-/// What to run in a new terminal.
+/// New terminal settings.
 pub struct SpawnOptions<'a> {
-    /// Program and args. Empty means the default shell.
+    /// Program and arguments. Leave empty for the default shell.
     pub command: Vec<String>,
     pub cwd: &'a Path,
     pub size: GridSize,
 }
 
-/// The default interactive shell for this OS.
+/// Default shell for this OS.
 pub fn default_shell() -> Vec<String> {
     if cfg!(windows) {
-        // Prefer PowerShell 7, fall back to Windows PowerShell.
+        // Use Windows PowerShell if PowerShell 7 is missing.
         if which("pwsh.exe") {
             vec!["pwsh.exe".into(), "-NoLogo".into()]
         } else {
@@ -123,8 +119,7 @@ fn which(exe: &str) -> bool {
 }
 
 impl TerminalSession {
-    /// Spawn a process in a new PTY. `on_event` is called from a background
-    /// thread whenever the screen changes or the process exits.
+    /// Start a PTY. A worker calls `on_event` on screen changes or exit.
     pub fn spawn(
         opts: SpawnOptions<'_>,
         on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
@@ -132,7 +127,7 @@ impl TerminalSession {
         Self::spawn_with_env(opts, &[], on_event)
     }
 
-    /// Apply overrides only to the child process.
+    /// Only override the child's environment.
     pub fn spawn_with_env(
         opts: SpawnOptions<'_>,
         env: &[(String, String)],
@@ -224,7 +219,7 @@ impl TerminalSession {
         })
     }
 
-    /// Send bytes (keystrokes, pasted text) to the process.
+    /// Send keys or pasted text as bytes.
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
         let mut w = self.writer.lock();
         w.write_all(bytes)?;
@@ -251,19 +246,17 @@ impl TerminalSession {
         self.size
     }
 
-    /// Read the terminal state (for rendering) under the lock.
+    /// Read terminal state under the grid lock.
     pub fn with_term<R>(&self, f: impl FnOnce(&Term<Listener>) -> R) -> R {
         f(&self.term.lock())
     }
 
-    /// Plain text of the visible screen, one string per row. Handy for tests
-    /// and for "copy terminal output to agent" features.
+    /// Visible text, one string per row.
     pub fn screen_text(&self) -> Vec<String> {
         self.with_term(render_screen_text)
     }
 
-    /// Read the visible screen without waiting. If the grid is busy, keep
-    /// the previous frame and retry on the next repaint.
+    /// If the grid is busy, reuse the last frame and retry on repaint.
     pub fn try_screen_text(&self) -> Option<Vec<String>> {
         let term = self.term.try_lock()?;
         Some(render_screen_text(&term))
@@ -273,10 +266,8 @@ impl TerminalSession {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Kill the process.
-    ///
-    /// TODO(windows): put each session in a Job Object so `npm run dev` and its
-    /// child processes die with the tab. `Child::kill` only ends the top process.
+    /// `Child::kill` only stops the top process.
+    /// TODO(windows): Use a Job Object so closing a tab also stops child processes.
     pub fn kill(&mut self) -> Result<()> {
         self.child.kill()?;
         Ok(())
@@ -331,7 +322,7 @@ mod tests {
         let holder = std::thread::spawn(move || {
             let _guard = term.lock();
             ready.send(()).unwrap();
-            // Bound the wait so a blocking read fails the test without hanging it.
+            // Time out if the read blocks.
             done.recv_timeout(Duration::from_secs(5))
         });
 

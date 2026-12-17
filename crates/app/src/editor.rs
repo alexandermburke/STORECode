@@ -1,5 +1,4 @@
-//! Edit working-copy files in place. Unsaved text belongs to the project, so
-//! navigation never drops it. Saves never replace a newer version silently.
+//! Keep unsaved edits per project. Ask before overwriting newer files.
 use super::*;
 use crate::controls::icon_button;
 use crate::icons::extra;
@@ -13,28 +12,28 @@ use store_code_core::{document::document, tree::language};
 use store_code_git::source_text::{SaveOutcome, SourceText};
 use store_code_git::Repo;
 
-/// Auto save waits for a pause in typing, so it writes whole thoughts.
+/// Wait for a typing pause before saving.
 const AUTO_SAVE: Duration = Duration::from_millis(1000);
 
-/// Who asked for a write.
+/// What triggered the save.
 #[derive(Clone, Copy, PartialEq)]
 enum Save {
     Manual,
     Auto,
-    /// Replace a newer version on disk. Only follows an explicit choice.
+    /// Overwrite a newer file only with approval.
     Overwrite,
 }
 
 pub struct Buffer {
     state: Entity<EditorState>,
     disk: SourceText,
-    /// Counts writes, so a read that started before one is ignored.
+    /// Ignore reads that started before the last write.
     writes: u64,
     dirty: bool,
     saving: bool,
-    /// The last finished save, until the next edit.
+    /// Last save, cleared on edit.
     saved: Option<Save>,
-    /// Counts edits, so auto save only follows the latest one.
+    /// Skip stale auto saves.
     edits: u64,
     conflict: bool,
     error: Option<String>,
@@ -42,7 +41,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    /// Whether dropping this editor could lose text.
+    /// Keep unsaved edits and pending saves.
     pub fn keep(&self) -> bool {
         self.dirty || self.saving
     }
@@ -68,14 +67,13 @@ fn go_to(
 }
 
 impl Workspace {
-    /// Files with unsaved edits across open projects.
+    /// Count unsaved files across open projects.
     pub fn unsaved(&self) -> usize {
         let open = self.projects.iter().filter(|p| !p.closed);
         open.map(Project::unsaved).sum()
     }
 
-    /// Open the working copy for editing, at a line when one is given. A
-    /// Markdown file without a line opens as a formatted page.
+    /// Open the working copy at the requested line. Markdown defaults to read mode.
     pub fn show_source(
         &mut self,
         name: String,
@@ -220,7 +218,7 @@ impl Workspace {
         self.save_source(Save::Manual, cx);
     }
 
-    /// Save the file in view.
+    /// Save the current file.
     fn save_source(&mut self, how: Save, cx: &mut Context<Self>) {
         let index = self.active;
         let source = self.projects[index].source.as_ref();
@@ -229,7 +227,7 @@ impl Workspace {
         }
     }
 
-    /// Keep the cursor in the text after a toolbar click.
+    /// Return focus to the editor after a toolbar click.
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.current();
         let source = project.source.as_ref().filter(|s| s.editing && !s.reading);
@@ -238,7 +236,7 @@ impl Workspace {
         }
     }
 
-    /// Save after a pause in typing. A conflict always waits for a choice.
+    /// Auto save after typing stops. Ask about conflicts first.
     fn auto_save(&self, index: usize, path: String, cx: &mut Context<Self>) {
         let Some(buffer) = self.projects[index].buffers.get(&path) else {
             return;
@@ -260,7 +258,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Run the editor's own undo or redo from a button.
+    /// Use the editor's undo and redo.
     fn replay(&mut self, path: &str, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(buffer) = self.current().buffers.get(path) else {
             return;
@@ -270,7 +268,7 @@ impl Workspace {
         window.dispatch_action(action, cx);
     }
 
-    /// Switch a Markdown file between the formatted page and the editor.
+    /// Toggle Markdown read and edit modes.
     fn set_reading(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
         let project = &mut self.projects[self.active];
         let Some(source) = project.source.as_mut().filter(|s| s.editing) else {
@@ -319,7 +317,7 @@ impl Workspace {
                     Ok((SaveOutcome::Saved, raw)) => {
                         buffer.disk = SourceText::parse(raw);
                         buffer.conflict = false;
-                        // Typing may have continued during the write.
+                        // Check for edits made during the save.
                         let text = buffer.state.read(cx).value();
                         buffer.dirty = buffer.disk.encode(&text) != buffer.disk.raw;
                         buffer.saved = (!buffer.dirty).then_some(how);
@@ -339,8 +337,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Follow edits made outside the app. Keep unsaved text and flag the
-    /// conflict unless `discard` is set.
+    /// Reload external changes. Flag conflicts and keep unsaved edits unless `discard` is set.
     pub fn reload_source(&mut self, discard: bool, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let project = &mut self.projects[index];
@@ -404,7 +401,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Apply display settings to files that are already open.
+    /// Update display settings in open editors.
     pub fn restyle_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for project in &self.projects {
             for (path, buffer) in &project.buffers {
@@ -418,7 +415,7 @@ impl Workspace {
         }
     }
 
-    /// Ask before quitting with unsaved edits. Return whether to close now.
+    /// Ask before losing edits. Return true if it's safe to quit.
     pub fn confirm_quit(&self, window: &mut Window, cx: &mut App) -> bool {
         let count = self.unsaved();
         if count == 0 {
@@ -444,7 +441,7 @@ impl Workspace {
         false
     }
 
-    /// Return to an unsaved file that is not in view.
+    /// Reopen an unsaved file.
     pub fn unsaved_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.current();
         let shown = p.source.as_ref().filter(|s| s.editing).map(|s| &s.path);

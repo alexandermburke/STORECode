@@ -1,5 +1,4 @@
-# Offline relay fixture. Build a tiny argument recorder in an isolated checkout.
-# Requires Git and rustc. Never launches a provider or changes a real review.
+# Test relay arguments offline with Git and rustc in a temporary checkout.
 $ErrorActionPreference = 'Stop'
 $import = Join-Path $PSScriptRoot 'Import-EditEvents.ps1'
 $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')

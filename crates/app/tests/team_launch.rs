@@ -1,4 +1,4 @@
-//! Exercise the app's local stdio commands. Never launch either provider.
+//! Test local stdio without launching providers.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -16,7 +16,7 @@ type Env = BTreeMap<String, String>;
 fn invoke(command: &str, env: &Env, input: &[Value]) -> Result<String> {
     let mut child = Command::new(EXE)
         .args(["agent", command])
-        // Never save test numbers as the real account limits.
+        // Keep test data out of saved account limits.
         .env_remove("STORE_CODE_AGENT_ID")
         .envs(env)
         .stdin(Stdio::piped())

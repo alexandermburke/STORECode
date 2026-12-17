@@ -1,22 +1,21 @@
-//! List indexed paths without loading their contents into the review snapshot.
+//! List indexed paths without reading file contents.
 use super::{review::read_working_file, Repo};
 use anyhow::{ensure, Result};
 use std::path::{Component, Path};
 
 pub(crate) const SOURCE_LIMIT: usize = 2 * 1024 * 1024;
-/// Caps for ignored listings, so a huge build folder cannot stall the UI.
+/// Cap ignored entries so large builds don't stall the UI.
 const IGNORED_LIMIT: usize = 5000;
 const FOLDER_LIMIT: usize = 2000;
 
 impl Repo {
-    /// Include clean files and collapse multiple index stages for a conflicted path.
+    /// Include clean paths and list conflicted paths once.
     pub fn tracked_paths(&self) -> Result<Vec<String>> {
         let raw = self.git(&["ls-files", "--cached", "-z"])?;
         Ok(index_paths(&raw))
     }
 
-    /// Files and folders Git ignores, such as `node_modules`. Git does not look
-    /// inside ignored folders, which are listed once with a trailing slash.
+    /// List ignored files and folders. Stop at each folder and append `/`.
     pub fn ignored_entries(&self) -> Result<Vec<String>> {
         let raw = self.git(&[
             "ls-files",
@@ -31,8 +30,8 @@ impl Repo {
         Ok(paths)
     }
 
-    /// The immediate children of a worktree-relative folder, read from disk
-    /// for browsing ignored folders. Folders end with a slash. Bounded.
+    /// List direct children on disk, including ignored entries. Limit the count.
+    /// Paths start at the worktree root. Folders end in `/`.
     pub fn list_folder(&self, folder: &str) -> Result<Vec<String>> {
         let folder = folder.trim_end_matches('/');
         ensure!(
@@ -49,7 +48,7 @@ impl Repo {
             if name == ".git" {
                 continue;
             }
-            // Do not follow links out of the worktree.
+            // Don't follow directory links outside the worktree.
             let kind = entry.file_type()?;
             let dir = kind.is_dir() && !kind.is_symlink();
             out.push(format!("{folder}/{name}{}", if dir { "/" } else { "" }));
@@ -61,7 +60,7 @@ impl Repo {
         Ok(out)
     }
 
-    /// Read one worktree-relative source file at its current on-disk version.
+    /// Read the current file by worktree-relative path.
     pub fn read_source(&self, path: &str) -> Result<String> {
         ensure!(
             Path::new(path)

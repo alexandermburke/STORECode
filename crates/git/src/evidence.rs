@@ -1,5 +1,4 @@
-//! Per-worktree review evidence. Loading evidence only reads data. Checks run
-//! exclusively in the CLI process, from an explicit command argument vector.
+//! Load evidence per worktree. Only the CLI runs checks, with explicit arguments.
 use crate::Repo;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -56,8 +55,8 @@ struct Edit {
     hash: Hash,
 }
 
-// Git returns sorted net changes including nonignored untracked files.
-// Length prefixes and an existence flag distinguish paths, empty files and deletions.
+// Git sorts net changes, including nonignored untracked files.
+// Length and presence keep paths, empty files and deletions distinct.
 fn revision(base: &str, files: &[ReviewFile]) -> Option<Hash> {
     let mut hash = Sha256::new();
     hash.update(base.as_bytes());
@@ -100,8 +99,7 @@ fn read(path: &Path) -> Result<Record> {
     serde_json::from_slice(&bytes).context("Invalid review evidence")
 }
 
-// Serialize concurrent CLI writers only during the read-modify-write, never
-// while running a tool. Readers see either the old or new complete record.
+// Lock only the record update so tools can run in parallel. Readers get a complete record.
 fn update(path: &Path, apply: impl FnOnce(&mut Record)) -> Result<()> {
     let lock = File::options()
         .create(true)
@@ -128,7 +126,7 @@ fn update(path: &Path, apply: impl FnOnce(&mut Record)) -> Result<()> {
     result.context("Could not publish review evidence")
 }
 
-/// Pass the raw net snapshot before adding any synthetic re-review entries.
+/// Pass the net snapshot before adding re-review entries.
 pub fn load(repo: &Repo, base: &str, files: &[ReviewFile]) -> Result<Evidence> {
     let record = read(&location(repo, base)?)?;
     let mut evidence = Evidence {
@@ -175,7 +173,7 @@ pub fn load(repo: &Repo, base: &str, files: &[ReviewFile]) -> Result<Evidence> {
     Ok(evidence)
 }
 
-// Keep a bounded preview while draining the entire pipe so verbose checks can finish.
+// Drain the pipe even after the preview fills so checks can finish.
 fn capture(mut reader: impl Read) -> io::Result<String> {
     let mut bytes = Vec::new();
     reader
@@ -295,7 +293,7 @@ pub fn save_text(root: &Path, base: &str, goal: &str, walkthrough: &str) -> Resu
     })
 }
 
-/// Replace only the goal, so a concurrent walkthrough update survives.
+/// Update just the goal to preserve concurrent walkthrough edits.
 pub fn save_goal(root: &Path, base: &str, goal: &str) -> Result<()> {
     ensure!(goal.len() <= 8192, "Use up to 8192 bytes for the goal");
     let path = location(&Repo::discover(root)?, base)?;

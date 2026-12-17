@@ -1,5 +1,5 @@
-//! Terminal programs and agent inboxes take text. Keep private, short-lived
-//! copies outside the checkout and send only quoted, generated filenames.
+//! Keep temporary image copies private and outside the checkout.
+//! Send quoted, generated paths to terminals and agent inboxes.
 use anyhow::{ensure, Context, Result};
 use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
 use image::{codecs::jpeg::JpegEncoder, ImageReader, Limits};

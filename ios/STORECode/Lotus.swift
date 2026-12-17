@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The same four petal layers as crates/app/assets/store-code.svg. Both the
-/// startup animation and the character grid use these outlines.
+/// Use the four layers from crates/app/assets/store-code.svg for startup and text art.
 private enum Lotus {
   static let colors = [
     Color(red: 1, green: 0.608, blue: 0.337),
@@ -89,8 +88,7 @@ struct LotusSplash: View {
   }
 }
 
-/// Precompute the mask once. Each frame uses a small set of resolved glyphs
-/// and animates light from the root of the flower, like desktop Orchestrate.
+/// Cache the mask and glyphs. Animate the light from the base like Orchestrate.
 struct LotusField: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.scenePhase) private var phase
@@ -150,8 +148,7 @@ struct LotusField: View {
 }
 
 extension View {
-  /// Keep the artwork in the open space below the controls. Lists scroll
-  /// over it with opaque row backgrounds so code and status remain legible.
+  /// Keep the art below the controls and list rows opaque.
   func lotusBackground() -> some View {
     scrollContentBackground(.hidden)
       .background {

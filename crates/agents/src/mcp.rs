@@ -1,5 +1,4 @@
-//! Stdio MCP bridge. Only project messaging is exposed. stdout is reserved
-//! for newline-delimited JSON-RPC responses.
+//! Expose project messaging over stdio. Reserve stdout for one JSON-RPC reply per line.
 
 use crate::relay::{self, Command, Snapshot, Status};
 use anyhow::Result;
@@ -72,8 +71,7 @@ fn dispatch(
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(Value::Null, -32600, "Expected a JSON-RPC request"));
     }
-    // Notifications, including notifications/initialized, have no response
-    // and must never be able to send a message.
+    // Notifications get no reply and must never send messages.
     let id = request.get("id")?.clone();
     if !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Some(error(Value::Null, -32600, "Invalid request ID"));
@@ -85,8 +83,7 @@ fn dispatch(
             let Some(version) = params["protocolVersion"].as_str() else {
                 return Some(error(id, -32602, "Missing protocol version"));
             };
-            // The tool subset works with both dates. Offer our latest
-            // supported version if the client asks for another one.
+            // Both versions work. Offer the newest one for unknown versions.
             let version = match version {
                 "2025-03-26" => version,
                 _ => "2025-06-18",
@@ -141,8 +138,7 @@ fn dispatch(
                     "peers":snapshot.peers,
                     "messages":snapshot.messages
                 }).to_string()),
-                // Do not forward credentials, raw protocol input or local
-                // environment details to an MCP client on failure.
+                // Keep credentials, raw requests and environment details out of errors.
                 Err(_) => (true, "Relay request failed. Check the active project terminal, recipient, reply ID and message size.".into()),
             };
             json!({"isError":failed, "content":[{"type":"text","text":text}]})
@@ -152,7 +148,7 @@ fn dispatch(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-// Wait in this terminal's stdio tool process, never in the shared server or UI.
+// Wait in the terminal's tool process. Keep the server and UI free.
 fn wait_for_message(
     after: u64,
     seconds: u64,

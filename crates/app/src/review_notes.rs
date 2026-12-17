@@ -1,5 +1,5 @@
-//! Review notes above the diff: the goal, the walkthrough and check results.
-//! The project has one goal. A running team owns it, so it is read-only then.
+//! Show the goal, walkthrough and checks above the diff.
+//! The goal stays read-only while a team runs.
 use super::*;
 use crate::controls::{glyph, icon_button};
 use crate::view::button;
@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use store_code_git::evidence::{self, Check};
 
 pub struct NotesEdit {
-    /// `None` while a team owns the goal.
+    /// No goal editor while the team is active.
     goal: Option<Entity<TextareaState>>,
     walkthrough: Entity<TextareaState>,
     original: (String, String),
@@ -43,8 +43,7 @@ fn badge(checks: &[Check], unavailable: bool) -> (String, u32) {
 }
 
 impl Workspace {
-    /// The project's one goal. Review records belong to a base commit, so a
-    /// running team keeps its goal in view after an agent commits.
+    /// Review notes belong to a base commit. Fall back to the team goal after a commit.
     pub fn goal(&self) -> &str {
         let p = self.current();
         let saved = p.changes.evidence.goal.trim();
@@ -150,8 +149,7 @@ impl Workspace {
             .as_ref()
             .filter(|_| p.source.is_none() && p.error.is_none())
             .and_then(|name| data.authors.get(name));
-        // Nothing to show until a goal, walkthrough or check exists. Starting a
-        // team or an agent's `review goal` command fills it in.
+        // Hide the panel until there's a goal, walkthrough or check.
         let empty = goal.is_empty()
             && data.walkthrough.trim().is_empty()
             && data.checks.is_empty()

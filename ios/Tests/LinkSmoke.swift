@@ -1,7 +1,7 @@
 import CoreImage
 import Foundation
 
-/// In-memory replacement for the device-only Keychain in the macOS CLI test.
+/// Use memory for the macOS CLI test in place of the device Keychain.
 private final class MemoryStore: PairingStore {
   var item: Computers?
   func load() -> Computers? { item }
@@ -79,7 +79,7 @@ enum LinkSmoke {
     precondition(phone.state?.revision == 1)
     await reject(pair)
     await reject(pair, resume: true)
-    // Two foreground transitions and one recreation, all without the original code.
+    // Resume twice and recreate the session without the pairing code.
     for expected in 2...3 {
       phone.setActive(true)
       try await waitFor { phone.state?.revision == UInt64(expected) && !phone.reconnecting }
@@ -89,7 +89,7 @@ enum LinkSmoke {
     let restored = Session(store: store)
     restored.setActive(true)
     try await waitFor { restored.state?.revision == 4 && !restored.reconnecting }
-    // The host breaks this socket. A fresh snapshot must arrive automatically.
+    // Drop the socket and expect a fresh snapshot automatically.
     try await waitFor { restored.state?.revision == 5 && !restored.reconnecting }
     precondition(restored.state?.review?.pendingFocus.count == 2)
     precondition(restored.state?.review?.pendingFocus.first?.priority == "Medium")

@@ -3,8 +3,7 @@
   import SwiftUI
   import VisionKit
 
-  /// The camera stays on-device. Only parse the STORE Code payload. Scanning a
-  /// URL or a different QR format never opens it or starts a connection.
+  /// Scan locally. Only accept STORE Code data. Never open scanned links.
   struct PairScanner: View {
     @Environment(\.dismiss) private var dismiss
     @State private var allowed = false

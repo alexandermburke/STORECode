@@ -1,4 +1,4 @@
-//! STORE Code. Open one or more local reviews with optional --base <revision>.
+//! Open local reviews with an optional `--base <revision>`.
 mod anchor;
 mod chrome;
 mod compare;
@@ -55,19 +55,18 @@ actions!(
 use std::collections::BTreeMap;
 use store_code_git::session::{project_key, Session, Settings};
 
-/// Pause between background checks while something is going on.
+/// Poll interval during activity.
 const BUSY: Duration = Duration::from_millis(90);
-/// Pause between background checks while nothing is.
+/// Idle interval.
 const QUIET: Duration = Duration::from_millis(250);
-/// Wait before another scan after a failure or without a file watcher.
+/// Retry delay after a failed scan or missing watcher.
 const RETRY: Duration = Duration::from_millis(1350);
-/// Full check for changes the file watcher could have missed.
+/// Full scan for missed changes.
 const RECONCILE: Duration = Duration::from_secs(120);
-/// Check again on returning to the window after this long.
+/// Rescan after this long away.
 const RETURN: Duration = Duration::from_secs(20);
 
-/// Terminals, scans and the moving backdrop need quick checks. A quiet review
-/// does not.
+/// Poll faster during terminal activity, scans and animation.
 fn pace(busy: bool) -> Duration {
     if busy {
         BUSY
@@ -76,7 +75,7 @@ fn pace(busy: bool) -> Duration {
     }
 }
 
-/// Whether a project needs another scan without hearing from its watcher.
+/// Rescan even if the watcher stays quiet.
 fn scan_due(since: Duration, failing: bool) -> bool {
     since >= if failing { RETRY } else { RECONCILE }
 }
@@ -84,7 +83,7 @@ fn scan_due(since: Duration, failing: bool) -> bool {
 struct Workspace {
     #[cfg(any(windows, target_os = "macos"))]
     phone: Option<phone::Host>,
-    /// Decoded images on screen, freed once they leave it.
+    /// Keep decoded images only while visible.
     pictures: Vec<std::sync::Arc<Image>>,
     probe: Option<measure::Probe>,
     measuring: bool,
@@ -93,16 +92,16 @@ struct Workspace {
     revision: String,
     folder_error: Option<String>,
     sidebar: bool,
-    /// User-dragged sidebar width. `None` follows the window size.
+    /// Custom sidebar width. `None` follows the window.
     side_width: Option<f32>,
     dock_height: f32,
     drag: Option<view::Drag>,
     focus: FocusHandle,
-    /// The opening splash is still on screen.
+    /// Splash still visible.
     intro: bool,
-    /// Project whose running sessions the next remove click will end.
+    /// Project to close on the next remove click.
     removing: Option<usize>,
-    /// Project waiting for a second click to mark every file reviewed.
+    /// Project awaiting confirmation to mark all files reviewed.
     marking_all: Option<usize>,
     settings: Settings,
     settings_open: bool,
@@ -111,9 +110,9 @@ struct Workspace {
     stage: sketch::Stage,
     window_active: bool,
     usage: usage_bar::Usage,
-    /// Last time a paired iPhone asked for updates.
+    /// Last iPhone poll.
     phone_seen: Option<std::time::Instant>,
-    /// Open folders by project, including projects that are not open now.
+    /// Remember expanded folders even in closed projects.
     folders: BTreeMap<String, Vec<String>>,
 }
 
@@ -176,7 +175,7 @@ impl Workspace {
         for index in 0..workspace.projects.len() {
             workspace.refresh(index, cx);
         }
-        // Finish outstanding saves on a worker within GPUI's shutdown grace period.
+        // Finish pending saves off the UI thread before GPUI shuts down.
         cx.on_app_quit(|this, cx| {
             let reviews: Vec<_> = this
                 .projects
@@ -195,13 +194,13 @@ impl Workspace {
             })
         })
         .detach();
-        // Coalesce bursts, but never wait for a continuously writing agent to stop.
+        // Batch writes without waiting for the agent to stop.
         cx.spawn(async move |this, cx| {
             let mut pause = BUSY;
             loop {
                 cx.background_executor().timer(pause).await;
                 let next = this.update(cx, |this, cx| {
-                    // Draw the lotus only while someone can see it move.
+                    // Animate only while visible.
                     if this.window_active
                         && this.settings.lotus
                         && this.current().dock.orchestrate
@@ -240,7 +239,7 @@ impl Workspace {
         workspace
     }
 
-    /// The backdrop is moving or an open project has work going on.
+    /// Check for animation or active projects.
     fn busy(&self, cx: &App) -> bool {
         let moving = self.window_active
             && self.settings.lotus
@@ -252,7 +251,7 @@ impl Workspace {
             })
     }
 
-    /// Open projects in sidebar order and the position of the one in view.
+    /// Sidebar order and selected project index.
     fn session(&self) -> Session {
         let open: Vec<_> = self
             .projects
@@ -261,7 +260,7 @@ impl Workspace {
             .filter(|(_, p)| !p.closed)
             .collect();
         let mut folders = self.folders.clone();
-        // A project that never loaded keeps the folders saved for it.
+        // Keep saved folders if the project didn't load.
         for (_, p) in open.iter().filter(|(_, p)| p.restored) {
             let mut opened: Vec<_> = p.opened.iter().cloned().collect();
             opened.sort_unstable();
@@ -278,7 +277,7 @@ impl Workspace {
         }
     }
 
-    /// Remember the open projects for the next launch. Runs off the UI thread.
+    /// Save open projects in the background for next time.
     fn save_session(&mut self, cx: &mut Context<Self>) {
         let session = self.session();
         self.folders = session.folders.clone();
@@ -286,7 +285,7 @@ impl Workspace {
             .detach();
     }
 
-    /// Parse visible files on a worker, one batch per project at a time.
+    /// Parse visible files in the background, one batch per project.
     fn color_code(&mut self, index: usize, cx: &mut Context<Self>) {
         let project = &mut self.projects[index];
         if project.coloring || project.uncolored.borrow().is_empty() {
@@ -331,7 +330,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Look up files connected to the step on screen, one lookup at a time.
+    /// Run one related file lookup at a time.
     fn relate(&mut self, index: usize, cx: &mut Context<Self>) {
         use store_code_git::{related, Repo};
         let project = &mut self.projects[index];
@@ -401,7 +400,7 @@ impl Workspace {
                     project.watch = watcher;
                 }
                 if project.mark_generation != generation {
-                    // A human reviewed the displayed version during this scan.
+                    // The reviewer marked this version during the scan.
                     project.pending.store(true, Ordering::Release);
                     return;
                 }
@@ -511,8 +510,7 @@ fn write_session(session: &Session) {
     }
 }
 
-/// Projects named on the command line win. Otherwise reopen the last session,
-/// then fall back to the current folder.
+/// Prefer CLI paths, then the last session, then the current folder.
 fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize, Session)> {
     let last = store_code_git::session::default_path()
         .and_then(|path| store_code_git::session::load(&path))
@@ -527,8 +525,7 @@ fn startup_projects(paths: Vec<PathBuf>) -> anyhow::Result<(Vec<PathBuf>, usize,
     }
     if last.projects.is_empty() {
         let cwd = std::env::current_dir()?;
-        // Finder starts bundles at /. Ask for projects before creating a
-        // workspace so the filesystem root never becomes a saved project.
+        // Finder starts at /. Ask for a project first so we don't save the root.
         #[cfg(target_os = "macos")]
         if cwd == std::path::Path::new("/") {
             return Ok((Vec::new(), 0, last));
@@ -557,7 +554,7 @@ fn main() -> anyhow::Result<()> {
                     "{}",
                     store_code_agents::usage::claude_status(status.as_slice())?
                 );
-                // Only tabs the app started. The status line works without it.
+                // Only record usage for tabs we launched.
                 if std::env::var_os("STORE_CODE_AGENT_ID").is_some() {
                     let _ = usage_bar::claude_path().and_then(|path| {
                         use store_code_agents::limits;
@@ -587,7 +584,7 @@ fn main() -> anyhow::Result<()> {
     let launch = move |paths: Vec<PathBuf>, cx: &mut App| {
         gpui_kit::init(cx);
         component::Theme::change(component::ThemeMode::Dark, None, cx);
-        // The code editor sits on the same surface as the diffs.
+        // Match the diff background.
         component::Theme::update(cx, |kit| {
             let mut code = (*kit.highlight_theme).clone();
             code.style.editor_background = Some(rgb(theme::EDITOR).into());
@@ -600,8 +597,7 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("shift-f7", PreviousChange, Some("!Terminal")),
             KeyBinding::new("ctrl-`", ToggleTerminal, None),
             KeyBinding::new("ctrl-shift-`", NewShell, None),
-            // The UI kit binds Tab to focus traversal at the root. In a
-            // terminal, Tab and Shift+Tab belong to the program.
+            // Pass Tab and Shift+Tab to the terminal before GPUI moves focus.
             KeyBinding::new("tab", TerminalTab, Some("Terminal")),
             KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
         ]);
@@ -636,7 +632,7 @@ fn main() -> anyhow::Result<()> {
                     cx.observe_window_activation(window, |this: &mut Workspace, window, _| {
                         this.window_active = window.is_window_active();
                         if this.window_active {
-                            // Catch anything the file watcher missed while away.
+                            // Pick up missed changes on return.
                             for p in &this.projects {
                                 if p.scanned.elapsed() >= RETURN {
                                     p.pending.store(true, Ordering::Release);
@@ -659,7 +655,7 @@ fn main() -> anyhow::Result<()> {
                 let handle = window.window_handle();
                 cx.on_action(move |_: &Quit, cx| {
                     let workspace = workspace.clone();
-                    // Wait for the window to finish dispatching the key.
+                    // Let the window finish handling the key first.
                     cx.defer(move |cx| {
                         let quit = handle.update(cx, |_, window, cx| {
                             workspace

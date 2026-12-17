@@ -1,5 +1,4 @@
-//! Exercise the shipped CLI and stdio transport with local terminal registrations.
-//! Keep credentials scoped to child processes so tests can run in parallel.
+//! Test the CLI and stdio relay. Give each child its own credentials so tests can run in parallel.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

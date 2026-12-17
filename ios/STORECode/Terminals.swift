@@ -54,8 +54,7 @@ struct TerminalsView: View {
   }
 }
 
-// Keep the paired computer's original output selectable. Wrapping is a
-// presentation change only, so it never resizes a live desktop terminal.
+// Wrap selectable output on the phone. Leave the desktop terminal size alone.
 private struct TerminalOutput: View, Equatable {
   let screen: String
   let size: Int

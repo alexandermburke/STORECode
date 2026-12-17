@@ -1,4 +1,4 @@
-//! Read both versions of an image so a reviewer can see what changed.
+//! Compare the base image with the one on disk.
 use crate::{git_command, Repo};
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -8,7 +8,7 @@ use std::{
 
 const PICTURE_LIMIT: u64 = 32 * 1024 * 1024;
 
-/// The bytes of an image at the base and on disk, where each exists.
+/// Raw bytes for each available version.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PictureVersions {
     pub before: Option<Vec<u8>>,
@@ -16,8 +16,7 @@ pub struct PictureVersions {
 }
 
 impl Repo {
-    /// Pass an empty `base` when there is no starting commit yet. `before`
-    /// stays empty when the image did not change.
+    /// Pass an empty `base` before the first commit. Unchanged images skip `before`.
     pub fn picture_versions(&self, base: &str, path: &str) -> Result<PictureVersions> {
         ensure!(
             !path.is_empty()
@@ -57,7 +56,7 @@ impl Repo {
     fn picture_at(&self, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let sha = self.resolve_base(base)?;
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", &sha, "--", path])?;
-        // Mode, type and object ID, then a tab and the path.
+        // Mode, type and object ID precede the tab and path.
         let mut fields = entry.split(['\t', ' ']);
         let (Some(mode), Some("blob"), Some(id)) = (fields.next(), fields.next(), fields.next())
         else {
@@ -68,7 +67,7 @@ impl Repo {
         }
         let size = self.git(&["cat-file", "-s", id])?;
         check(size.trim().parse()?)?;
-        // Filters restore large files that Git stores as a pointer.
+        // Run Git filters to restore large files from pointers.
         let spec = format!("{sha}:{path}");
         let output = git_command(self.root(), &["cat-file", "--filters", &spec])
             .output()

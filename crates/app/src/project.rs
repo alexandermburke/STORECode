@@ -1,4 +1,4 @@
-//! Per-project view state. File identities survive changes to sort order.
+//! Keep project state tied to files even when the sort order changes.
 use gpui_kit::{px, ListAlignment, ListOffset, ListState, UniformListScrollHandle};
 use std::{
     collections::HashSet,
@@ -24,18 +24,18 @@ pub struct SourcePreview {
     pub scroll: UniformListScrollHandle,
     pub path: String,
     pub lines: Vec<String>,
-    /// Syntax colors for each line.
+    /// Per-line syntax colors.
     pub spans: Vec<Spans>,
-    /// Show the project's edit buffer for this path.
+    /// Edit this file in its project buffer.
     pub editing: bool,
-    /// Show Markdown as a formatted page instead of the editor.
+    /// Render Markdown in read mode.
     pub reading: bool,
-    /// Show the file as an image. Empty while it loads.
+    /// Image preview. Empty until loaded.
     pub pictures: Option<Vec<crate::pictures::Picture>>,
     pub message: Option<String>,
 }
 
-/// One step of one version of the review: generation, since review, path, block.
+/// Step key (generation, Since review flag, path, block).
 pub type StepKey = (u64, bool, String, usize);
 
 pub struct Project {
@@ -48,11 +48,11 @@ pub struct Project {
     pub expanded: bool,
     pub local_checks: bool,
     pub focus_scroll: ListState,
-    /// Extra lines shown on each side of the change in Focus.
+    /// Focus context lines on each side.
     pub context: u32,
-    /// The rows Focus draws for the selected step.
+    /// Visible rows for the selected step.
     pub view: surround::View,
-    /// Files connected to the step they were found for.
+    /// Related files keyed by step.
     pub related: Option<(StepKey, Vec<Related>)>,
     pub relating: bool,
     pub file_scroll: UniformListScrollHandle,
@@ -60,7 +60,7 @@ pub struct Project {
     pub revision: Option<String>,
     pub changes: Changeset,
     pub scanning: bool,
-    /// When the last scan started.
+    /// Start of the last scan.
     pub scanned: std::time::Instant,
     pub watch: Option<ReviewWatch>,
     pub pending: Arc<AtomicBool>,
@@ -76,25 +76,25 @@ pub struct Project {
     pub feedback: crate::feedback::Feedback,
     pub notes_open: bool,
     pub notes_edit: Option<crate::review_notes::NotesEdit>,
-    /// Removed from the sidebar. The slot stays so pending jobs keep their index.
+    /// Keep the closed project's slot for pending jobs.
     pub closed: bool,
-    /// Visible rows of the Folder view.
+    /// Visible folder rows.
     pub tree: Vec<store_code_core::tree::Row>,
-    /// Folders the user opened or closed, flipping their default.
+    /// Folders toggled from their default state.
     pub opened: HashSet<String>,
-    /// Open folders were restored from the last session.
+    /// Open folders restored from the last session.
     pub restored: bool,
-    /// Open editors by path. Unsaved ones stay until saved or discarded.
+    /// Keep unsaved buffers by path until saved or discarded.
     pub buffers: HashMap<String, Buffer>,
-    /// The open file may have changed on disk.
+    /// Check for changes on disk.
     pub reload: bool,
     pub syntax: HashMap<String, FileSyntax>,
-    /// Paths on screen that need fresh syntax colors.
+    /// Visible files due for syntax highlighting.
     pub uncolored: RefCell<HashSet<String>>,
     pub coloring: bool,
-    /// Git-ignored entries shown greyed out, folders with a trailing slash.
+    /// Dim ignored entries. A trailing slash marks a folder.
     pub ignored: Vec<String>,
-    /// Ignored folders whose children are already listed.
+    /// Ignored folders already loaded.
     pub loaded: HashSet<String>,
 }
 
@@ -102,8 +102,7 @@ impl Project {
     pub fn new(path: PathBuf) -> Self {
         Self {
             #[cfg(any(windows, target_os = "macos"))]
-            // A command from another computer or a previous process must
-            // never match a project just because it occupies the same slot.
+            // A reused slot must reject stale commands and commands for another computer.
             phone_id: getrandom::u64().expect("Project identity requires OS randomness"),
             all_files: false,
             source: None,
@@ -158,8 +157,7 @@ impl Project {
         self.buffers.values().filter(|b| b.keep()).count()
     }
 
-    /// Syntax colors for one diff line. Ask for fresh ones when they are
-    /// missing or stale.
+    /// Get line colors and request a refresh if they're stale or missing.
     pub fn code_spans(&self, path: &str, line: &DiffLine) -> Spans {
         let file = self.syntax.get(path);
         if file.is_none_or(|f| f.version != (self.mark_generation, self.since)) {
@@ -169,7 +167,7 @@ impl Project {
     }
 
     pub fn publish(&mut self, changes: Changeset) {
-        // An open editor stays in view while the review updates behind it.
+        // Keep the editor open through review updates.
         let editing = self.source.take_if(|s| s.editing);
         self.publish_review(changes);
         if editing.is_some() {
@@ -191,7 +189,7 @@ impl Project {
             let old = self.changes.diff(&section.path, self.since);
             let new = changes.diff(&section.path, self.since);
             let step = old.blocks.get(current_block)?;
-            // Follow the step's own rows. Remember how far the view sits from them.
+            // Save the scroll offset relative to the step's own rows.
             let own = focus_top.clamp(
                 self.view.step.start,
                 self.view
@@ -390,9 +388,9 @@ impl Project {
         self.reset_focus();
     }
 
-    /// Lay out the selected step and bring it into view.
+    /// Lay out the step and scroll to it.
     pub fn reset_focus(&mut self) {
-        /// Surrounding rows kept above the step when it opens.
+        /// Context rows above the step on open.
         const LEAD: usize = 6;
         let view = self.selected_section().and_then(|s| {
             let diff = self.changes.diff(&s.path, self.since);
@@ -421,14 +419,14 @@ impl Project {
         }
     }
 
-    /// The step Focus shows, while it is on screen.
+    /// Current step if visible in Focus.
     pub fn step_key(&self) -> Option<StepKey> {
         let shown = self.focused && !self.dock.orchestrate && self.error.is_none();
         let path = self.selected.clone().filter(|_| shown)?;
         Some((self.mark_generation, self.since, path, self.block))
     }
 
-    /// Files connected to the step on screen.
+    /// Files related to the visible step.
     pub fn related_files(&self) -> &[Related] {
         match &self.related {
             Some((key, files)) if self.step_key().as_ref() == Some(key) => files,
@@ -483,7 +481,7 @@ impl Project {
         self.rebuild();
     }
 
-    /// Mark every file that still needs review at its displayed version.
+    /// Mark pending files at the versions on screen.
     pub fn mark_all(&mut self) {
         if self.error.is_some() {
             return;
@@ -501,7 +499,7 @@ impl Project {
         self.rebuild_tree();
     }
 
-    /// Lay out the Folder view from changed and unchanged files.
+    /// Build the tree from changed and unchanged files.
     pub fn rebuild_tree(&mut self) {
         let changes = &self.changes;
         let paths = changes
@@ -517,7 +515,7 @@ impl Project {
         );
     }
 
-    /// Open or close a folder in the Folder view.
+    /// Toggle the folder.
     pub fn toggle_folder(&mut self, path: &str) {
         if !self.opened.remove(path) {
             self.opened.insert(path.to_owned());
@@ -559,9 +557,9 @@ pub struct ReviewLayout {
     pub sections: Vec<Section>,
     pub rows: usize,
     pub reviewed: usize,
-    /// Files a reviewer can still mark. Excludes unavailable files.
+    /// Pending files available to mark.
     pub markable: usize,
-    /// Binary and other files without a text comparison.
+    /// Files without a text diff, including binaries.
     pub unreadable: usize,
     pub widest: usize,
     pub added: usize,

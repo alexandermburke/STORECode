@@ -1,5 +1,4 @@
-//! Capture a single net change per path. The base is a Git commit. The other
-//! side includes staged and unstaged edits, plus untracked, nonignored files.
+//! Compare each path to the base commit. Include staged, unstaged and nonignored untracked files.
 
 use super::{git_command, Repo};
 use anyhow::{bail, ensure, Context, Result};
@@ -35,8 +34,7 @@ impl Repo {
 
     fn changes(&self, base: &str) -> Result<BTreeMap<String, Change>> {
         let sha = self.resolve_base(base)?;
-        // Raw output supplies the exact old blob ID. Splitting renames exposes
-        // both affected paths and avoids ambiguous two-path records.
+        // Raw output gives the old blob ID. Split renames to keep one path per record.
         let raw = self.git(&[
             "diff",
             "--raw",
@@ -69,14 +67,13 @@ impl Repo {
         }
         let untracked = self.git(&["ls-files", "-z", "--others", "--exclude-standard"])?;
         for path in untracked.split_terminator('\0') {
-            // A staged deletion can be followed by an untracked replacement.
+            // An untracked file can replace a staged deletion.
             changes.entry(path.to_owned()).or_default().deleted = false;
         }
         Ok(changes)
     }
 
-    /// Return an explicit issue for each file we cannot represent as text.
-    /// A failed scan is an error, never an empty list of changes.
+    /// Report unreadable files individually. A failed scan must return an error.
     pub fn review_files(&self, base: &str) -> Result<Vec<ReviewFile>> {
         let changes = self.changes(base)?;
         if changes.is_empty() {
@@ -86,8 +83,7 @@ impl Repo {
         let mut budget = MAX_SNAPSHOT;
         let mut files = Vec::with_capacity(changes.len());
 
-        // One process for all old blobs. Read a full response before requesting
-        // another, so a full stdout pipe can never block a large stdin batch.
+        // Use one process. Drain each blob before asking for the next to avoid deadlock.
         let mut child = git_command(self.root(), &["cat-file", "--batch-command"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -126,7 +122,7 @@ impl Repo {
         Ok(files)
     }
 
-    /// Paths are NUL-delimited so Git never quotes whitespace or Unicode.
+    /// NUL separators keep Git from quoting whitespace or Unicode.
     pub fn changed_files(&self, base: &str) -> Result<Vec<String>> {
         Ok(self.changes(base)?.into_keys().collect())
     }
@@ -168,7 +164,7 @@ fn read_blob(
     output: &mut impl BufRead,
     budget: &mut usize,
 ) -> Result<String> {
-    // Ask for the size first so a large binary never crosses the pipe.
+    // Check size first to keep large binaries out of the pipe.
     let mut line = String::new();
     writeln!(input, "info {id}")?;
     output.read_line(&mut line)?;

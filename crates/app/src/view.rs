@@ -24,7 +24,7 @@ pub(super) fn button(label: &'static str, active: bool) -> Hover {
         .child(label)
 }
 
-/// A pill that groups mutually exclusive buttons, like Codex's mode switches.
+/// Group buttons that allow one selection at a time.
 pub(super) fn segment() -> Div {
     div()
         .flex_none()
@@ -36,7 +36,7 @@ pub(super) fn segment() -> Div {
         .bg(rgb(theme::SURFACE))
 }
 
-/// A button inside [`segment`].
+/// One choice in a [`segment`].
 pub(super) fn segment_button(label: &'static str, active: bool) -> Hover {
     button(label, active).h(px(24.)).rounded(px(6.))
 }
@@ -117,7 +117,7 @@ impl Workspace {
             _ if document => "Document, not tracked for review",
             _ => "Unchanged",
         };
-        // Only work that still needs a look gets a priority.
+        // Only prioritize pending changes.
         let level = matches!(mark, "•" | "↻").then(|| {
             let steps = &p.changes.diff(&path, p.since).blocks;
             let step = in_focus.then(|| steps.get(p.picks()[i].block)).flatten();
@@ -131,7 +131,7 @@ impl Workspace {
         if let Some(reason) = &relation {
             hint += &format!("\nRelated to this change. {reason}.");
         }
-        // The color still shows the kind of change. Its name is in the hint.
+        // Show the change type by color and name it in the tooltip.
         let letter = match kind {
             "Added" => "A",
             "Modified" => "M",
@@ -232,7 +232,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One row of the Folder view: a collapsible folder or a file.
+    /// One folder or file in the tree.
     fn tree_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         use store_code_core::tree::Entry;
         let p = self.current();
@@ -339,7 +339,7 @@ impl Workspace {
                     })
                     .when(active, |d| d.bg(rgb(theme::SELECTION)))
                     .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                    // Files line up under their folder's name, past the chevron.
+                    // Align files under the folder name.
                     .child(div().flex_none().w(px(16.)))
                     .child(
                         gpui_kit::component::Icon::new(icon)
@@ -375,7 +375,7 @@ impl Workspace {
                             return;
                         }
                         let p = &mut this.projects[index];
-                        // Documents open to read. Their edits are in All changes.
+                        // Open docs in read mode. Keep their diffs in All changes.
                         let read = store_code_core::document::untracked(&path)
                             && !matches!(kind, "Deleted" | "Unavailable")
                             || crate::pictures::raster(&path);
@@ -393,7 +393,7 @@ impl Workspace {
 
     fn sidebar_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current();
-        // A long list below must not squeeze the projects, or the divider moves.
+        // Keep long lists from pushing the project divider up.
         let mut projects = div()
             .id("projects")
             .flex_none()
@@ -612,7 +612,7 @@ impl Workspace {
                 )
             })
             .child(projects)
-            // One divider for every mode, so switching never moves it.
+            // Share the divider so it stays put across modes.
             .child(
                 div()
                     .flex_none()
@@ -645,7 +645,7 @@ impl Workspace {
             })
     }
 
-    /// Clear the queue in one step. Ask first, since it covers unread files.
+    /// Confirm before marking all pending files, including unread ones.
     fn mark_all_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let index = self.active;
         let p = self.current();
@@ -691,7 +691,7 @@ impl Workspace {
                         .bg(rgb(theme::PRIMARY))
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            // Only mark the versions counted in this prompt.
+                            // Only mark the versions in this confirmation.
                             if this.active != index
                                 || this.projects[index].mark_generation != version
                             {
@@ -756,7 +756,7 @@ impl Workspace {
                 )),
             );
         }
-        // Review filters mean nothing on the Orchestrate page.
+        // Hide review filters in Orchestrate.
         let orchestrate = p.dock.orchestrate;
         if !orchestrate {
             bar = bar.child(range);
@@ -975,7 +975,7 @@ impl Workspace {
             DiffLine::Removed { .. } => theme::DIFF_REMOVED,
         };
         let (numbers, marker, code) = continuous_cells(diff_line);
-        // Code cells start with one space after the marker.
+        // Leave one space after the marker.
         let spans: Vec<_> = self
             .code_spans(path, diff_line)
             .into_iter()
@@ -991,7 +991,7 @@ impl Workspace {
                 d.bg(rgb(theme::DIFF_CURRENT))
             })
             .font_family(theme::MONO_FONT)
-            // Line numbers and markers stay quiet so the code reads first.
+            // Dim the line numbers and markers.
             .child(
                 div()
                     .flex_none()
@@ -1087,8 +1087,7 @@ impl Render for Workspace {
         }
         self.track_pictures(window, cx);
         self.ghost_suggestion(window, cx);
-        // Rows ask for colors as they are laid out. Start on those right after
-        // this draw instead of waiting for the next background check.
+        // Highlight requested rows right after this draw.
         let this = cx.entity();
         cx.defer(move |cx| {
             this.update(cx, |this, cx| {
@@ -1103,7 +1102,7 @@ impl Render for Workspace {
             .side_width
             .unwrap_or((width * 0.28).clamp(238., 315.))
             .clamp(SIDEBAR_MIN, (width * 0.6).max(SIDEBAR_MIN));
-        // The sidebar slides rather than snapping. Dragging stays direct.
+        // Animate toggles. Follow the pointer during drags.
         let open = gpui_kit::base::motion::transition(
             "sidebar-open",
             if self.sidebar { 1f32 } else { 0. },
@@ -1280,7 +1279,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .overflow_hidden()
                             .bg(rgb(theme::EDITOR))
-                            // Codex frames the work area as a rounded card on the sidebar.
+                            // Round the workspace corners against the sidebar.
                             .when(self.sidebar, |d| {
                                 d.rounded_tl(px(10.))
                                     .border_l_1()
@@ -1312,8 +1311,7 @@ impl Render for Workspace {
     }
 }
 
-/// Continuous rows as gutter numbers, a change marker and the code, in
-/// fixed-width columns: old and new line numbers, then `+`, `-` or blank.
+/// Fixed-width gutter (old line, new line, marker) followed by code.
 fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
     match line {
         DiffLine::Header(s) => (String::new(), "", format!("  {s}")),
@@ -1333,28 +1331,28 @@ fn continuous_cells(line: &DiffLine) -> (String, &'static str, String) {
 
 const SIDEBAR_MIN: f32 = 180.;
 const DOCK_MIN: f32 = 120.;
-/// Height of the status bar under the dock.
+/// Status bar height below the dock.
 const FOOTER: f32 = 25.;
 
-/// Which split the pointer is dragging.
+/// Divider being dragged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Drag {
     Sidebar,
     Dock,
 }
 
-/// The sidebar starts at the window's left edge, so its width is the pointer x.
+/// Measure sidebar width from the left edge.
 fn resize_sidebar(x: f32, window_width: f32) -> f32 {
     x.clamp(SIDEBAR_MIN, (window_width * 0.6).max(SIDEBAR_MIN))
 }
 
-/// The dock sits on the status bar, so its height runs from the pointer to the footer.
+/// Measure dock height from the pointer to the footer.
 pub(super) fn resize_dock(y: f32, window_height: f32) -> f32 {
     let max = (window_height - FOOTER - 140.).max(DOCK_MIN);
     (window_height - FOOTER - y).clamp(DOCK_MIN, max)
 }
 
-/// A thin split bar. Drag to resize, double-click to restore the default size.
+/// Drag to resize. Double-click to reset.
 pub(super) fn resize_handle(
     drag: Drag,
     active: Option<Drag>,
@@ -1397,8 +1395,7 @@ pub(super) fn resize_handle(
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
 
-/// Whether a scan failed only because the folder has no Git repository, as on
-/// a first launch from a download folder.
+/// Check if the folder is outside a Git repo.
 fn outside_git(error: &str) -> bool {
     error.contains("not a git repository")
 }
@@ -1438,7 +1435,7 @@ mod resize_tests {
             old: 103,
             text: "x".into(),
         });
-        // Same columns as the original single-string rows.
+        // Keep the original row spacing.
         assert_eq!(context, "  104   105    x");
         assert_eq!(added, "        105  + x");
         assert_eq!(removed, "  104        - x");
@@ -1452,7 +1449,7 @@ mod resize_tests {
         assert_eq!(resize_sidebar(300., 1600.), 300.);
         assert_eq!(resize_sidebar(20., 1600.), SIDEBAR_MIN);
         assert_eq!(resize_sidebar(1500., 1000.), 600.);
-        // 1000 high window: footer at 975, pointer at 575 leaves a 400 dock.
+        // The footer starts at 975. Dragging to 575 leaves 400px.
         assert_eq!(resize_dock(575., 1000.), 400.);
         assert_eq!(resize_dock(970., 1000.), DOCK_MIN);
         assert_eq!(resize_dock(0., 1000.), 1000. - FOOTER - 140.);

@@ -1,4 +1,4 @@
-//! Per-launch MCP configuration. Never rewrite provider profiles or put tokens in argv.
+//! Set up MCP per launch. Leave profiles alone and keep tokens out of argv.
 use crate::{relay::Relay, team::TeamPlan};
 use anyhow::{ensure, Result};
 use serde_json::json;
@@ -11,8 +11,7 @@ pub struct Prepared {
     pub env: Vec<(String, String)>,
 }
 
-/// Reserve all inboxes before launching the first process. Even a fast lead
-/// can send its first assignment before the worker CLI finishes starting.
+/// Set up all inboxes first. The lead can assign work before workers start.
 pub fn prepare(
     relay: &Relay,
     exe: &Path,
@@ -53,8 +52,7 @@ pub fn prepare(
         env.push(("STORE_CODE_EXE".into(), exe.to_string_lossy().into_owned()));
         env.push(("STORE_CODE_BASE".into(), base.to_owned()));
         if programs[i] == Program::Claude {
-            // Classic renderer: output stays in normal terminal history and
-            // Claude's fullscreen diff panel never takes over the tab.
+            // Keep Claude's output in history and its fullscreen diff out of the tab.
             env.push(("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into()));
         }
         let command =
@@ -84,7 +82,7 @@ impl Program {
         match self {
             Self::Shell=>Vec::new(),
             Self::Codex=>{
-                // JSON-escaped string paths are valid basic TOML strings too.
+                // TOML accepts JSON-escaped paths.
                 vec!["codex".into(),"-c".into(),format!("mcp_servers.store_code.command={}",json!(path)),
                     "-c".into(),r#"mcp_servers.store_code.args=["agent","mcp"]"#.into(),
                     "-c".into(),r#"mcp_servers.store_code.env_vars=["STORE_CODE_RELAY_PORT","STORE_CODE_RELAY_TOKEN","STORE_CODE_AGENT_ID"]"#.into()]
@@ -93,8 +91,7 @@ impl Program {
         }
     }
 
-    /// Flags for this launch only. `Ask` adds none, so the CLI's own
-    /// configuration still decides.
+    /// Apply flags to this launch only. `Ask` keeps the CLI defaults.
     fn access(self, access: AgentAccess) -> &'static [&'static str] {
         match (self, access) {
             (Self::Shell, _) | (_, AgentAccess::Ask) => &[],
@@ -105,8 +102,8 @@ impl Program {
         }
     }
 
-    /// Interactive launches only. The CLI renders its own provider metrics.
-    /// Pass the opening assignment as one argument, never as terminal keystrokes.
+    /// Let the interactive CLI show usage. Pass the assignment as one argument.
+    /// Never type it into the terminal.
     pub fn interactive(
         self,
         exe: &Path,

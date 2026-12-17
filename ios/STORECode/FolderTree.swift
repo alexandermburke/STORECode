@@ -1,7 +1,6 @@
 import Foundation
 
-/// Build once per review revision. The desktop sends repository-relative paths
-/// with forward slashes on both platforms. Follow crates/core/src/tree.rs.
+/// Build once per revision. Match crates/core/src/tree.rs and use repo paths with forward slashes.
 struct FolderTree: Sendable {
   struct Row: Identifiable, Sendable {
     let path: String
@@ -101,7 +100,7 @@ struct FolderTree: Sendable {
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     var rows = [Row]()
     if !search.isEmpty {
-      // Include the ancestry of each hit without changing the expansion state.
+      // Show parent folders without changing what's expanded.
       var lastHit = entries.count
       for i in entries.indices.reversed() {
         let row = entries[i]

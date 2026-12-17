@@ -1,5 +1,5 @@
-/// Find the next or previous change in ascending header rows, wrapping at either end.
-/// Skip all headers on the current row before wrapping.
+/// Find the next or previous header in sorted rows.
+/// Skip the current row and wrap at either end.
 pub fn next_header(headers: &[usize], current: usize, backwards: bool) -> Option<usize> {
     if backwards {
         let end = headers.partition_point(|&row| row < current);

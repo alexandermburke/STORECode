@@ -1,16 +1,14 @@
-//! First-turn instructions for a named project team. Each prompt is one
-//! argument to a native CLI. Never interpolate these strings into shell code.
+//! Pass each agent's opening prompt as one CLI argument. Never put it in shell code.
 
 use anyhow::{ensure, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamPlan {
-    /// Lead first, then workers in launch order.
+    /// Lead, then workers in launch order.
     pub prompts: Vec<(String, String)>,
 }
 
-/// How agents in one checkout handle actions that affect all of them. Every
-/// connected agent gets this, with or without a team.
+/// All connected agents get the shared checkout rules, even outside a team.
 pub const TOGETHER: &str = "\
 Peers share this checkout. Announce shared actions without being asked: commit, push, pull, merge, \
 rebase, stash, branch switch, dependency or lockfile change, migration, repository-wide format or \
@@ -61,8 +59,7 @@ impl TeamPlan {
             );
         }
 
-        // Leave room for provider options and Windows command-line quoting,
-        // which can double the length of a quote-heavy argument.
+        // Allow for CLI flags. Windows quoting can double the argument length.
         ensure!(!goal.trim().is_empty(), "Enter a team goal.");
         ensure!(
             goal.encode_utf16().count() <= 8192,

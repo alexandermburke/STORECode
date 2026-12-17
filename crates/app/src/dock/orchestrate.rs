@@ -1,5 +1,4 @@
-//! Orchestrate mode: the agent list in the sidebar and an overview or agent
-//! detail in the main area. Status comes from tab state and relay messages only.
+//! Orchestrate uses tab state and relay updates for the team and agent views.
 use super::*;
 use store_code_agents::orchestrate::{self as plan, Agent, Group, Row, REVIEWER};
 use store_code_agents::outlook::{self, Phase};
@@ -28,7 +27,7 @@ fn muted(text: impl Into<SharedString>) -> Div {
     div().text_xs().text_color(rgb(MUTED)).child(text.into())
 }
 
-/// A titled block. The note sits beside the title, such as "2 of 5 done".
+/// Section title with an optional note.
 fn section(title: &'static str, note: Option<String>, body: impl IntoElement) -> Div {
     div()
         .flex()
@@ -73,7 +72,7 @@ fn provider(row: &Row) -> &'static str {
     }
 }
 
-/// At most one badge per agent: the most urgent fact wins.
+/// Show only the most urgent badge.
 fn badge(row: &Row) -> Option<(String, u32)> {
     if row.unread > 0 {
         Some((format!("{} new", row.unread), theme::WARNING))
@@ -85,7 +84,7 @@ fn badge(row: &Row) -> Option<(String, u32)> {
     }
 }
 
-/// Monospace paths, bounded so one busy agent cannot fill the page.
+/// Cap the file list so one agent can't fill the page.
 fn path_list(items: &[String], max: usize) -> Div {
     let mut list = div().flex().flex_col().gap_1().min_w_0();
     for item in items.iter().take(max) {
@@ -125,7 +124,7 @@ impl Workspace {
         )
     }
 
-    /// What the backdrop illustrates.
+    /// Scenes for the current view.
     pub fn shots(&self) -> Vec<store_code_agents::scene::Shot> {
         let selected = self.current().dock.agent.as_deref();
         store_code_agents::scene::shots(&self.agent_rows(), selected)
@@ -136,7 +135,7 @@ impl Workspace {
         team.members.first().map(String::as_str)
     }
 
-    /// Agents with unread messages for the reviewer, for the toolbar badge.
+    /// Count open questions and blockers.
     pub fn needs_you(&self) -> usize {
         self.agent_rows()
             .iter()
@@ -240,7 +239,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends the agent's process after a confirming second click. Files stay.
+    /// Click twice to stop the agent. Keep its files.
     fn stop_agent(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.projects[self.active].dock;
         if !d.stop_confirm {
@@ -257,7 +256,7 @@ impl Workspace {
         self.close_tab(window, cx);
     }
 
-    /// Sidebar list grouped by what needs the reviewer.
+    /// Group agents by urgency.
     pub fn orchestrate_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let rows = self.agent_rows();
@@ -360,8 +359,7 @@ impl Workspace {
         list.into_any_element()
     }
 
-    /// Main area: the selected agent, or the team overview.
-    /// `width` is the space right of the sidebar.
+    /// Show the team or one agent. Width excludes the sidebar.
     pub fn orchestrate_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let rows = self.agent_rows();
@@ -409,7 +407,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One list of agents, most urgent first, then only what looks wrong.
+    /// Show urgent agents first, then flag issues.
     fn team_overview(&self, rows: &[Row], cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
         let mut view = div().flex().flex_col().gap_6().child(
@@ -532,8 +530,7 @@ impl Workspace {
         }))
     }
 
-    /// The running summary: who is working, the time left, the shared goal
-    /// and what each agent is on.
+    /// Team goal, current work and time left.
     fn outlook_card(&self, rows: &[Row]) -> Option<Div> {
         let d = &self.current().dock;
         let look = outlook::outlook(rows, &d.paces, std::time::Instant::now())?;
@@ -619,7 +616,7 @@ impl Workspace {
         Some(view.children(updated.map(muted)))
     }
 
-    /// One agent in the overview: who it is, what matters now, how far along.
+    /// Agent, current update and progress.
     fn agent_line(&self, row: &Row, divided: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let name = row.name.clone();
         let active = self.current().dock.last_active.get(&row.name);
@@ -679,7 +676,7 @@ impl Workspace {
             )
     }
 
-    /// Talk on the left, facts on the right. The columns stack when narrow.
+    /// Stack messages and status on narrow screens.
     fn agent_detail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let mut view = div()
             .flex()
@@ -880,7 +877,7 @@ impl Workspace {
         section("Messages", None, body)
     }
 
-    /// Rule-based warnings about the agent's report.
+    /// Flag issues in the agent's report.
     fn agent_concerns(&self, row: &Row) -> Vec<String> {
         let Some(status) = &row.status else {
             return Vec::new();
@@ -904,7 +901,7 @@ impl Workspace {
         changes.files().iter().any(|f| f.path == path)
     }
 
-    /// What the agent says about its own work, and what it was asked to do.
+    /// Assignment and reported progress.
     fn report(&self, row: &Row) -> Div {
         let mut view = div().flex().flex_col().gap_5().min_w_0();
         let Some(status) = &row.status else {
@@ -1024,7 +1021,7 @@ impl Workspace {
     }
 }
 
-/// "codex-1 → you", highlighted when the message is for the reviewer.
+/// Highlight messages sent directly to you.
 fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     let label = |s: &str| if s == REVIEWER { "you" } else { s }.to_owned();
     let mut text = format!("{} → {}", label(&m.from), label(&m.to));

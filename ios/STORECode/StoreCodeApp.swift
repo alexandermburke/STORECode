@@ -297,7 +297,7 @@ struct WorkspaceView: View {
   }
 }
 
-/// Claude and Codex account limits, with the desktop status bar's colors.
+/// Match the desktop colors for Claude and Codex limits.
 struct UsageSection: View {
   let usage: [ProviderUsage]?
 

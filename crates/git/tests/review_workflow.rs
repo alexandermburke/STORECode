@@ -8,7 +8,7 @@ const FILE: &str = "report.txt";
 
 fn project(base: &str) -> Result<(TempDir, Repo, Changeset)> {
     let dir = tempfile::tempdir()?;
-    // Repo::discover requires an initialized repository.
+    // Initialize Git before discovery.
     let init = Command::new("git")
         .current_dir(dir.path())
         .args(["init", "-b", "main"])
@@ -106,7 +106,7 @@ fn failed_refresh_preserves_snapshot_diffs_and_marks_for_retry() -> Result<()> {
     let files = review.files().to_vec();
     let base = review.base.clone();
 
-    // Discovery and branch lookup succeed, but the pinned commit is absent.
+    // Only the pinned commit is missing. Repo and branch lookup still work.
     let (_other_dir, other, _) = project("unrelated\n")?;
     other.git(&["switch", "-c", "other"])?;
     assert!(review.refresh(other.root(), "HEAD").is_err());

@@ -1,5 +1,5 @@
-//! One phone, one live TLS socket at a time. Remote access requires explicit desktop approval.
-//! Framing: a big-endian u32 length followed by that many bytes of JSON.
+//! Require desktop approval. Allow one phone and one TLS socket at a time.
+//! Prefix JSON with its byte count as a big-endian u32.
 use super::{Action, Call, Request};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -50,8 +50,7 @@ impl Drop for Host {
     }
 }
 
-/// Offer each active private interface. Windows adapter names are localized
-/// and may include virtual switches, so the user selects the intended LAN.
+/// Let the user pick the LAN. Windows names vary and may include virtual adapters.
 pub fn addresses() -> Result<Vec<(String, Ipv4Addr)>> {
     let mut found = Vec::new();
     for iface in if_addrs::get_if_addrs()? {
@@ -142,7 +141,7 @@ fn start(
     listener.set_nonblocking(true)?;
     let fingerprint = URL_SAFE_NO_PAD.encode(Sha256::digest(&identity.cert));
     let key = PrivatePkcs8KeyDer::from(identity.key.clone());
-    // Use the same ring backend as the macOS snapshot store and rcgen.
+    // Match the ring backend used by rcgen and macOS snapshots.
     #[allow(
         deprecated,
         reason = "ring supports the TLS 1.3 suites used by Network.framework"
@@ -211,8 +210,7 @@ fn start(
                     &control,
                 ) {
                     paired.store(true, Ordering::Release);
-                    // Consume the copied code permanently. Only the credential delivered
-                    // over the pinned TLS stream can open another connection.
+                    // Use the code once. Reconnect only with the key sent over pinned TLS.
                     if matches!(credential, Credential::Pair { .. }) {
                         credential = Credential::Resume(identity.resume.clone());
                     }
@@ -272,7 +270,7 @@ fn authenticate(
     store: Option<&PairingStore>,
     control: &Control,
 ) -> Result<bool> {
-    // Darwin passes O_NONBLOCK from the listener to accepted sockets.
+    // Accepted sockets inherit O_NONBLOCK on Darwin.
     stream.sock.set_nonblocking(false)?;
     stream.sock.set_nodelay(true)?;
     stream.sock.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -287,7 +285,7 @@ fn authenticate(
     let initial = matches!(credential, Credential::Pair { .. });
     let resumable = !initial || hello["canResume"] == true;
     if initial && resumable {
-        // Write only after a successful scan, before issuing the resume key.
+        // Save only after a valid scan and before sending the resume key.
         if let Some(store) = store {
             store.save(&serde_json::to_vec(identity)?)?;
             if control.stopped.load(Ordering::Acquire) {
@@ -312,15 +310,15 @@ fn authenticate(
     Ok(resumable)
 }
 
-// Only a true result means explicit revocation. EOF, idle timeout, or a network
-// failure only end this socket. Foreground phones send snapshots every 1.5s.
+// Only true revokes access. Disconnects and timeouts just close the socket.
+// Foreground phones poll every 1.5 seconds.
 fn serve(
     stream: &mut Stream,
     control: &Control,
     calls: &async_channel::Sender<Call>,
     attachments: &mut Vec<tempfile::TempPath>,
 ) -> Result<bool> {
-    // Bound the wait for a half-open socket when Wi-Fi disappears during sleep.
+    // Time out stale sockets if Wi-Fi drops during sleep.
     stream.sock.set_read_timeout(Some(Duration::from_secs(8)))?;
     while !control.stopped.load(Ordering::Acquire) {
         let mut request: Request = serde_json::from_slice(&read_frame(stream, REQUEST_LIMIT)?)?;

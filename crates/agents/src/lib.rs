@@ -1,13 +1,5 @@
-//! Agent integrations for STORE Code.
-//!
-//! Three layers, from simplest to deepest:
-//! 1. **Terminal**: run the real CLI (`claude`, `codex`) in a PTY tab. Always works.
-//! 2. **Structured**: Claude Code `--output-format stream-json`, Codex `app-server`
-//!    (JSON-RPC over stdio). Gives events for the status line and review panel.
-//! 3. **ACP** (Agent Client Protocol): one protocol for many agents.
-//!
-//! Phase 1 ships layer 1. This crate already has the launch commands and a
-//! tolerant parser for Claude's stream-json events so layer 2 can grow here.
+//! Run Claude Code and Codex in terminal tabs.
+//! Structured mode uses Claude's `stream-json` or Codex's `app-server`.
 
 pub mod agent_cli;
 pub mod claude_stream;
@@ -25,16 +17,16 @@ pub mod wrap_up;
 
 use store_code_core::AgentKind;
 
-/// How to start an agent.
+/// Agent launch options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMode {
-    /// Interactive CLI in a terminal tab.
+    /// Run the CLI in a tab.
     Interactive,
-    /// Headless with structured JSON events on stdout.
+    /// Read JSON events from stdout.
     Structured,
 }
 
-/// Build the argv to launch an agent. `prompt` is used for structured mode.
+/// Build the launch command. Only structured Claude runs use `prompt` here.
 pub fn launch_command(agent: AgentKind, mode: LaunchMode, prompt: Option<&str>) -> Vec<String> {
     let mut argv: Vec<String> = Vec::new();
     match (agent, mode) {
@@ -56,13 +48,12 @@ pub fn launch_command(agent: AgentKind, mode: LaunchMode, prompt: Option<&str>) 
         }
         (AgentKind::Codex, LaunchMode::Interactive) => argv.push("codex".into()),
         (AgentKind::Codex, LaunchMode::Structured) => {
-            // JSON-RPC 2.0 over stdio. Prompts are sent as requests, not argv.
+            // Codex takes prompts over stdio as JSON-RPC 2.0 requests.
             argv.extend(["codex", "app-server"].map(String::from));
         }
         (AgentKind::Other, _) => {}
     }
-    // On Windows the npm-installed CLIs are .cmd shims; run them via cmd so
-    // the PTY can find them.
+    // Windows needs cmd.exe to run npm's .cmd shims.
     if cfg!(windows) && !argv.is_empty() {
         let mut wrapped = vec!["cmd.exe".to_string(), "/c".to_string()];
         wrapped.extend(argv);

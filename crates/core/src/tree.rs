@@ -1,19 +1,17 @@
-//! A VS Code style folder tree over repository-relative paths. Folders sort
-//! before files, names sort case-insensitively and single-child folder chains
-//! compact into one row ("src/lib"), as in VS Code's default explorer.
+//! Sort folders first and ignore case. Collapse single-child paths like `src/lib` into one row.
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Folder {
-        /// Full path of the deepest folder in a compacted chain.
+        /// Full path to the last folder in the row.
         path: String,
-        /// What the row shows, such as "src/lib".
+        /// Display name, like `src/lib`.
         label: String,
         open: bool,
-        /// Changed files anywhere below this folder.
+        /// Changed files under this folder.
         changed: usize,
-        /// Ignored by Git; contents load when opened.
+        /// Git ignores this folder. Load it on open.
         ignored: bool,
     },
     File {
@@ -31,17 +29,15 @@ pub struct Row {
 
 #[derive(Default)]
 struct Node {
-    /// Keyed by lowercase name for case-insensitive order; keeps the real name.
+    /// Sort by lowercase name but display the original.
     folders: BTreeMap<(String, String), Node>,
     files: Vec<(String, String, bool)>,
     changed: usize,
     ignored: bool,
 }
 
-/// Visible rows. Folders start closed; `opened` lists the open ones by full
-/// path. `ignored` adds
-/// Git-ignored entries, with folders marked by a trailing slash; they start
-/// closed and never compact, so loading their contents keeps their path.
+/// Only expand full paths in `opened`. Ignored folders end in `/`.
+/// Keep them separate so their paths stay put when they load.
 pub fn rows<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     is_changed: impl Fn(&str) -> bool,
@@ -137,8 +133,7 @@ fn emit(node: &Node, prefix: &str, depth: usize, opened: &HashSet<String>, out: 
     }
 }
 
-/// What kind of file a name is, for its icon. Matches by exact name first,
-/// then by extension, case-insensitively.
+/// Pick the icon by name, then extension. Ignore case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Rust,
@@ -200,7 +195,7 @@ pub fn file_kind(name: &str) -> FileKind {
     }
 }
 
-/// The syntax grammar for a file name, or `None` for plain text.
+/// Syntax grammar, or `None` for plain text.
 pub fn language(name: &str) -> Option<&'static str> {
     let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     match name.as_str() {
@@ -272,7 +267,7 @@ mod tests {
         );
         opened.insert("app".to_owned());
         opened.insert("app/node_modules".to_owned());
-        // Opened but not loaded yet: the folder shows open with no children.
+        // The folder opens before its contents load.
         assert_eq!(
             show(&rows(paths, none, &opened, &ignored)),
             [
@@ -282,7 +277,7 @@ mod tests {
                 "debug.log ignored",
             ]
         );
-        // A single loaded child folder must not compact the ignored folder.
+        // Keep the ignored folder separate even with one child.
         ignored.push("app/node_modules/react/".to_owned());
         assert_eq!(
             show(&rows(paths, none, &opened, &ignored)),

@@ -1,5 +1,4 @@
-//! The open project list, restored on the next launch. Stored next to review
-//! marks in local app data. Paths only: no review content or secrets.
+//! Restore projects and settings from local app data. Keep review contents and secrets out.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -7,21 +6,21 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use store_code_core::AgentAccess;
 
-/// Preferences shared by every project.
+/// Shared project settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Color code by language in diffs and the editor.
+    /// Highlight syntax in diffs and the editor.
     pub syntax: bool,
-    /// Wrap long lines in the editor.
+    /// Wrap long editor lines.
     pub wrap: bool,
-    /// Save edited files after a pause in typing.
+    /// Save when typing pauses.
     pub auto_save: bool,
-    /// Animate the lotus behind Orchestrate.
+    /// Animate the Orchestrate lotus.
     pub lotus: bool,
-    /// Extra lines Focus shows on each side of a change.
+    /// Lines of context on each side in Focus.
     pub context: u32,
-    /// Permissions for new Codex and Claude sessions.
+    /// Access for new Codex and Claude sessions.
     pub access: AgentAccess,
 }
 
@@ -40,19 +39,18 @@ impl Default for Settings {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    /// Project roots in sidebar order.
+    /// Project paths in sidebar order.
     pub projects: Vec<PathBuf>,
-    /// Index into `projects` of the project in view.
+    /// Active index in `projects`.
     pub active: usize,
-    /// Open folders in the Folder view, keyed by [`project_key`]. Removed
-    /// projects keep theirs so adding one again restores it.
+    /// Save open folders by [`project_key`] even after removal so they reopen when added back.
     #[serde(default)]
     pub folders: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub settings: Settings,
 }
 
-/// One key per checkout, however Windows spells its path.
+/// Keep one key per checkout across Windows path variants.
 pub fn project_key(root: &Path) -> String {
     let path = root.to_string_lossy().replace('\\', "/");
     let path = path.trim_end_matches('/');
@@ -66,7 +64,7 @@ pub fn project_key(root: &Path) -> String {
 const MAX_BYTES: usize = 256 * 1024;
 
 impl Session {
-    /// Keep folders that still exist. Clamp the active index to what remains.
+    /// Drop missing folders and clamp the active index.
     pub fn existing(mut self) -> Self {
         let active = self.projects.get(self.active).cloned();
         self.projects.retain(|p| p.is_dir());
@@ -77,7 +75,7 @@ impl Session {
     }
 }
 
-/// Session file beside the encrypted review directory in local app data.
+/// Local session file next to encrypted reviews.
 pub fn default_path() -> Result<PathBuf> {
     Ok(crate::review_store::directory()?
         .parent()
@@ -85,7 +83,7 @@ pub fn default_path() -> Result<PathBuf> {
         .join("session-v1.json"))
 }
 
-/// A missing file is an empty session. A damaged one is an error.
+/// Start empty if missing. Report corruption.
 pub fn load(path: &Path) -> Result<Option<Session>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -98,14 +96,14 @@ pub fn load(path: &Path) -> Result<Option<Session>> {
     ))
 }
 
-/// Replace the file in one step so a crash never leaves half a session.
+/// Replace atomically so a crash can't leave a partial session.
 pub fn save(path: &Path, session: &Session) -> Result<()> {
     let dir = path.parent().context("Invalid session path")?;
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     let mut bytes = serde_json::to_vec_pretty(session)?;
     if bytes.len() > MAX_BYTES {
-        // Never write a file that the next launch would refuse to read.
+        // Only save what we can load next time.
         bytes = serde_json::to_vec_pretty(&Session {
             folders: BTreeMap::new(),
             ..session.clone()
@@ -154,7 +152,7 @@ mod tests {
         }
         .existing();
         assert!(fallback.projects.is_empty());
-        // Files from before folders and settings existed still load.
+        // Older sessions lack folders and settings.
         std::fs::write(&path, br#"{"projects":[],"active":0}"#)?;
         assert_eq!(load(&path)?, Some(Session::default()));
         let huge = Session {

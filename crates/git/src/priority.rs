@@ -1,7 +1,7 @@
-//! Reading order for one Focus block. These are review prompts, not findings.
+//! Rank Focus prompts for review. A match still needs verification.
 #[derive(Clone, Debug)]
 pub struct Priority {
-    /// Sort ascending. Equal ranks keep their original order.
+    /// Lowest rank first. Keep ties in order.
     pub rank: u8,
     pub label: &'static str,
     pub reason: &'static str,
@@ -26,7 +26,7 @@ pub fn markdown(path: &str) -> bool {
     })
 }
 
-/// Classify only the path and changed lines. Context and block size carry no weight.
+/// Rank by path and changed lines only.
 pub fn classify(path: &str, changed: &[&str]) -> Priority {
     if markdown(path) {
         return prompt(4, "Docs", "Do the examples match the current behavior?");
@@ -38,7 +38,7 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
     let name = file.to_ascii_lowercase();
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
 
-    // Explicit sensitive filenames take precedence even in generated directories.
+    // Check sensitive filenames even in generated folders.
     if name == ".env" || name.starts_with(".env.") || matches!(ext, "pem" | "key" | "p12" | "pfx") {
         return key_prompt();
     }
@@ -98,8 +98,7 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
     if let Some(priority) = sensitive(parent) {
         return priority;
     }
-    // A fixture can contain every risk keyword. Test paths still get sensitive
-    // filename checks above, but their example inputs should not drive the queue.
+    // Test fixtures can match every keyword. Check their filenames and skip sample inputs.
     if in_dir(&["test", "tests", "__tests__", "spec", "specs"])
         || name
             .split(['.', '_', '-'])
@@ -151,8 +150,7 @@ pub fn classify(path: &str, changed: &[&str]) -> Priority {
     )
 }
 
-// Scan a single changed source line. Keep executable identifiers, including
-// those after a string. Unfinished literals are ambiguous across diff lines.
+// Keep identifiers even after strings. A partial literal may span diff lines.
 fn source_priority(line: &str, ext: &str) -> Option<Priority> {
     let mut code = String::with_capacity(line.len());
     let bytes = line.as_bytes();
@@ -191,8 +189,7 @@ fn source_priority(line: &str, ext: &str) -> Option<Priority> {
 }
 
 fn operational_literal(prefix: &str, value: &str) -> bool {
-    // Preserve embedded queries, shell commands, credentials read via keys,
-    // comparisons against roles and values interpolated into messages.
+    // Keep queries, commands, credential keys, role checks and interpolated values.
     let prefix = prefix.trim_end();
     let upper = value.trim_start().to_ascii_uppercase();
     [
@@ -244,8 +241,7 @@ fn key_prompt() -> Priority {
     )
 }
 
-// Split camelCase and acronym boundaries before matching whole words. For
-// example, checkAuth and APIKey should match, while author and monkey should not.
+// Split camelCase and acronyms so `checkAuth` and `APIKey` match. Skip `author` and `monkey`.
 fn sensitive(text: &str) -> Option<Priority> {
     let mut words = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();

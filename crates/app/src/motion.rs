@@ -1,26 +1,24 @@
-//! Shared motion: hover and press fades, panel entrances and the splash length.
-//! Durations stay short so review never waits on an animation. Spatial motion
-//! honors the Windows "Animation effects" setting through `App::reduce_motion`,
-//! which gpui-base reads at startup.
+//! Shared UI timing. GPUI reads Windows animation settings at startup.
+//! Use `App::reduce_motion` for movement.
 use gpui_kit::base::motion::{transition, ReducedMotion, Transition};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Duration;
 
-/// Hover and press feedback.
+/// Hover and press fades.
 pub const HOVER: Duration = Duration::from_millis(120);
-/// Panel switches, the sidebar slide and dock content.
+/// Panel, sidebar and dock transitions.
 pub const PANEL: Duration = Duration::from_millis(200);
-/// The whole opening sequence in `splash`: bloom, hold, then reveal the workspace.
+/// Full splash duration, including the reveal.
 pub const INTRO: Duration = Duration::from_millis(2400);
 
-/// Cubic ease-out: fast start, gentle stop.
+/// Cubic ease-out.
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     1. - (1. - t).powi(3)
 }
 
-/// Eased progress of a phase that runs from `start` to `end` of one timeline.
+/// Ease from `start` to `end`.
 pub fn phase(t: f32, start: f32, end: f32) -> f32 {
     if end <= start {
         return if t >= end { 1. } else { 0. };
@@ -28,12 +26,12 @@ pub fn phase(t: f32, start: f32, end: f32) -> f32 {
     ease_out((t - start) / (end - start))
 }
 
-/// A slow breathing opacity for temporary "working" text.
+/// Pulse the working label.
 pub fn pulse(t: f32) -> f32 {
     0.55 + 0.45 * (0.5 + 0.5 * (t.fract() * std::f32::consts::TAU).cos())
 }
 
-/// Overlay strength for a pointer state, scaled by the control's tint strength.
+/// Scale the tint for hover and press.
 pub fn overlay_alpha(hovered: bool, pressed: bool, strength: f32) -> f32 {
     strength
         * match (hovered, pressed) {
@@ -49,9 +47,7 @@ struct PointerState {
     pressed: bool,
 }
 
-/// An interactive div whose hover and press feedback fades in and out.
-/// It accepts the usual builder calls, so it replaces `div().id(..)` directly.
-/// The feedback is a tinted overlay, so a caller's own background still shows.
+/// Use in place of `div().id(..)`. Hover and press fades preserve the background.
 #[derive(IntoElement)]
 pub struct Hover {
     id: ElementId,
@@ -78,7 +74,7 @@ impl Hover {
         self
     }
 
-    /// Overlay color and its hover opacity. Pressing deepens it.
+    /// Set the hover tint and opacity. Pressing increases opacity.
     pub fn tint(mut self, color: u32, strength: f32) -> Self {
         self.tint = rgb(color).into();
         self.strength = strength;
@@ -111,7 +107,7 @@ impl RenderOnce for Hover {
         let key = ElementId::NamedChild(self.id.clone().into(), "pointer".into());
         let state = window.use_keyed_state(key, cx, |_, _| PointerState::default());
         let now = *state.read(cx);
-        // A fade is not spatial motion, so it keeps its timing under reduced motion.
+        // Reduced motion still allows fades.
         let alpha = transition(
             (self.id.clone(), "hover-alpha"),
             overlay_alpha(now.hovered, now.pressed, self.strength),
@@ -158,7 +154,7 @@ impl RenderOnce for Hover {
     }
 }
 
-/// Fades and lifts content in whenever `key` changes, such as a panel switch.
+/// Fade and lift the content when `key` changes.
 #[derive(IntoElement)]
 pub struct Enter {
     key: ElementId,
@@ -167,7 +163,7 @@ pub struct Enter {
     lift: f32,
 }
 
-/// A flexible panel that fills the remaining space of a column.
+/// Fill the rest of the column.
 pub fn enter(key: impl Into<ElementId>, child: impl IntoElement) -> Enter {
     Enter {
         key: key.into(),
@@ -178,7 +174,7 @@ pub fn enter(key: impl Into<ElementId>, child: impl IntoElement) -> Enter {
 }
 
 impl Enter {
-    /// Size to the content instead of filling the column.
+    /// Fit the panel to its content.
     pub fn fit(mut self) -> Self {
         self.grow = false;
         self
@@ -209,7 +205,7 @@ impl RenderOnce for Enter {
     }
 }
 
-/// Text that breathes while work is in progress. Still under reduced motion.
+/// Pulse the working text unless reduced motion is on.
 pub fn working(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let label = div().child(text.into());
     if cx.reduce_motion() {

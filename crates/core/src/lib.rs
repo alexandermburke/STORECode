@@ -1,7 +1,4 @@
-//! Domain types for STORE Code. No UI, no IO.
-//!
-//! Everything the app shows (tasks, agents, review state) is modeled here so
-//! the UI layer stays a thin shell and can be swapped if needed.
+//! Task, agent and review types. Keep UI and IO separate.
 
 pub mod document;
 pub mod review;
@@ -10,17 +7,17 @@ pub mod tree;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Which CLI agent runs a task.
+/// CLI for this task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentKind {
     ClaudeCode,
     Codex,
-    /// Any other ACP-compatible agent, launched by command.
+    /// Launch another ACP agent by command.
     Other,
 }
 
 impl AgentKind {
-    /// The command used to start the agent in a terminal.
+    /// Terminal command to start the agent.
     pub fn default_command(self) -> &'static str {
         match self {
             AgentKind::ClaudeCode => "claude",
@@ -38,17 +35,16 @@ impl AgentKind {
     }
 }
 
-/// How much an agent may do before it asks. Chosen by the user and applied
-/// when a session starts.
+/// Apply the user's permission choice at launch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentAccess {
-    /// Each CLI keeps its own configured permissions.
+    /// Use the CLI's own permissions.
     #[default]
     Ask,
-    /// The provider's automatic reviewer answers permission prompts.
+    /// Let the provider review permission prompts.
     ApproveForMe,
-    /// No permission prompts and no sandbox.
+    /// Skip permission prompts and the sandbox.
     Full,
 }
 
@@ -72,14 +68,14 @@ impl AgentAccess {
     }
 }
 
-/// Where a task sits on the Mission Control board.
+/// Task status on the Mission Control board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TaskStatus {
     Queued,
     Running,
-    /// The agent needs a permission decision from the user.
+    /// Waiting for permission.
     Blocked,
-    /// Agent finished; waiting on the user's review.
+    /// Ready for review.
     WaitingOnMe,
     Approved,
     Merged,
@@ -87,7 +83,7 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
-    /// True when the task should appear in the "waiting on me" inbox.
+    /// Show this task in the "waiting on me" inbox.
     pub fn needs_me(self) -> bool {
         matches!(self, TaskStatus::Blocked | TaskStatus::WaitingOnMe)
     }
@@ -100,7 +96,7 @@ pub enum Risk {
     High,
 }
 
-/// One unit of agent work, isolated in its own git worktree.
+/// An agent task in its own Git worktree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
     pub id: u32,
@@ -109,7 +105,7 @@ pub struct Task {
     pub agent: AgentKind,
     pub status: TaskStatus,
     pub base_branch: String,
-    /// Branch created for the task, e.g. `agent/14`.
+    /// Task branch, like `agent/14`.
     pub branch: String,
     pub worktree: PathBuf,
     pub risk: Risk,
@@ -121,7 +117,7 @@ impl Task {
     }
 }
 
-/// Review decision on a single hunk.
+/// Review decision for one hunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HunkDecision {
     Pending,

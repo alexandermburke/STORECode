@@ -1,10 +1,10 @@
-//! One line for Claude Code's statusLine command. Never echo the input JSON.
-//! Field definitions: https://code.claude.com/docs/en/statusline
+//! Format one Claude Code status line. Never echo the input JSON.
+//! Field definitions at https://code.claude.com/docs/en/statusline
 use anyhow::Result;
 use serde_json::Value;
 use std::io::Read;
 
-/// Longest status record to read.
+/// Max status record size.
 pub const LIMIT: u64 = 1024 * 1024;
 const WAITING: &str = "Waiting for usage";
 
@@ -14,7 +14,7 @@ fn percentage(value: &Value) -> Option<String> {
     Some(format!("{rounded}% used"))
 }
 
-/// The context counter and each account limit can arrive independently.
+/// Context and account limits can arrive separately.
 pub fn claude_status(input: impl Read) -> Result<String> {
     let mut bytes = Vec::new();
     input.take(LIMIT + 1).read_to_end(&mut bytes)?;

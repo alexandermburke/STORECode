@@ -1,4 +1,4 @@
-# Build the Windows app after each push to main and replace the download.
+# Refresh the Windows download on pushes to main.
 name: Latest build
 
 on:
@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      # Include the C runtime, so the download needs no extra install.
+      # Bundle the C runtime so there's nothing else to install.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +42,7 @@ jobs:
         run: |
           $files = "STORE-Code-windows-x64.zip", "STORE-Code-windows-x64.zip.sha256"
           $notes = "Built from $env:GITHUB_SHA. Unzip and run store-code.exe."
-          # Move the tag and replace the files, so the download link keeps working.
+          # Reuse the tag so the download link stays the same.
           git tag -f latest $env:GITHUB_SHA
           git push -f origin refs/tags/latest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

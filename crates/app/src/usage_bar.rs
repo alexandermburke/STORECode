@@ -1,4 +1,4 @@
-//! Account limits in the status bar, for both providers.
+//! Show Claude and Codex limits in the status bar.
 use super::*;
 use crate::motion::hover;
 use gpui_kit::component::tooltip::Tooltip;
@@ -6,11 +6,11 @@ use gpui_kit::prelude::FluentBuilder;
 use std::time::Instant;
 use store_code_agents::limits::{self, Limits};
 
-/// How often to read what Claude sessions reported.
+/// Claude usage refresh interval.
 const CHECK: Duration = Duration::from_secs(5);
-/// How often to ask Codex. Each request starts a short local process.
+/// Space out Codex checks. Each one starts a local process.
 const ASK_CODEX: Duration = Duration::from_secs(180);
-/// A connected iPhone asks for updates far more often than this.
+/// Treat the phone as inactive after this long without a request.
 const PHONE_GONE: Duration = Duration::from_secs(15);
 const CLAUDE_WAITING: &str = "appears after Claude replies in a STORE Code tab";
 const CODEX_WAITING: &str = "waiting for Codex";
@@ -21,7 +21,7 @@ pub struct Usage {
     codex: Limits,
 }
 
-/// Where Claude's status line command saves the account limits.
+/// Usage file written by Claude's status line.
 pub fn claude_path() -> anyhow::Result<PathBuf> {
     Ok(store_code_git::session::default_path()?.with_file_name("claude-usage-v1.json"))
 }
@@ -31,7 +31,7 @@ fn ask_codex() -> Option<Limits> {
     limits::codex(&tool.program, &tool.path).ok()
 }
 
-/// Load both providers while someone can see them, here or on the iPhone.
+/// Refresh limits while the desktop or iPhone is active.
 pub fn follow(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         let mut asked: Option<Instant> = None;
@@ -82,7 +82,7 @@ fn color(used: f64) -> u32 {
     }
 }
 
-/// Reset times and the age of the reading.
+/// Reset times and time since the last check.
 fn detail(name: &str, limits: Limits, waiting: &str, now: u64) -> String {
     let mut parts = Vec::new();
     for (label, window) in [("5-hour", limits.five_hour), ("Weekly", limits.weekly)] {
@@ -104,8 +104,7 @@ fn detail(name: &str, limits: Limits, waiting: &str, now: u64) -> String {
     format!("{name} - {}", parts.join(" · "))
 }
 
-/// The same readings for the iPhone. Times are text, so the phone's clock
-/// does not matter.
+/// Format times here so the iPhone clock can't skew them.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn phone_usage(usage: Usage, now: u64) -> serde_json::Value {
     let provider = |name: &str, limits: Limits, waiting: &str| {

@@ -1,5 +1,4 @@
-//! Find the files a change connects to, by name. This reads definitions from
-//! plain text. It is a reading aid, not a language server.
+//! Match definitions and uses by name in plain text. Treat matches as hints.
 use crate::{diff::DiffLine, plan::Step, Repo};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,15 +6,15 @@ use store_code_core::document::untracked;
 
 const MAX_NAMES: usize = 40;
 const MAX_FILES: usize = 8;
-/// A name defined in more places than this says little about one of them.
+/// Skip names with too many definitions to narrow down.
 const MAX_HOMES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Related {
     pub path: String,
-    /// One-based line of the first connection.
+    /// First matching line, starting at 1.
     pub line: usize,
-    /// Such as "Defines rate_for" or "Uses total".
+    /// Labels like "Defines rate_for" or "Uses total".
     pub reason: String,
 }
 
@@ -62,13 +61,13 @@ const MODIFIERS: &[&str] = &[
     "open",
     "suspend",
 ];
-/// First words that make `word name(` a statement instead of a definition.
+/// These words make `word name(` a statement.
 const STATEMENTS: &[&str] = &[
     "return", "new", "throw", "else", "await", "yield", "case", "go", "defer", "delete", "in",
     "if", "while", "for", "switch", "match", "let", "var", "not", "and", "or", "assert", "import",
     "from", "use", "do", "with", "elif", "unless",
 ];
-/// Names nearly every project defines.
+/// Common names to skip.
 const COMMON: &[&str] = &[
     "main",
     "from",
@@ -112,7 +111,7 @@ fn leading_name(text: &str) -> Option<&str> {
         .then_some(name)
 }
 
-/// The name a line defines, for common languages.
+/// Name defined on this line, if recognized.
 fn definition(line: &str) -> Option<&str> {
     let line = line.trim();
     if ["//", "#", "*", "/*", "--", "\"", "'"]
@@ -127,7 +126,7 @@ fn definition(line: &str) -> Option<&str> {
         let token = rest.split_whitespace().next()?;
         let after = rest[token.len()..].trim_start();
         if DEFINERS.contains(&token) {
-            // A Go method names its receiver first.
+            // Go puts the receiver first.
             let after = match after.strip_prefix('(') {
                 Some(receiver) if token == "func" => receiver.split_once(')')?.1.trim_start(),
                 _ => after,
@@ -149,14 +148,14 @@ fn definition(line: &str) -> Option<&str> {
             }
         }
     }
-    // `Type name(` as in Java, C# and C.
+    // Java, C# and C use `Type name(`.
     let (head, _) = rest.split_once('(')?;
     let (kind, name) = head.trim_end().rsplit_once(char::is_whitespace)?;
     let first = kind.split_whitespace().next()?;
     let typed = kind
         .chars()
         .all(|c| word(c) || c.is_whitespace() || "<>[],.?&*:".contains(c));
-    // A lone operator means an expression, such as `n * rate(n)`.
+    // A lone operator signals an expression like `n * rate(n)`.
     let typed = typed && kind.split_whitespace().all(|t| t.contains(word));
     let name = name.trim_start_matches(['*', '&']);
     (typed && !line.ends_with(';') && !STATEMENTS.contains(&first))
@@ -175,7 +174,7 @@ fn names(line: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The function or type whose body holds a line, by indentation.
+/// Use indentation to find the enclosing function or type.
 fn enclosing(text: &str, line: usize) -> Option<&str> {
     let indent = |s: &str| s.len() - s.trim_start().len();
     let lines: Vec<&str> = text.lines().take(line + 1).collect();
@@ -184,7 +183,7 @@ fn enclosing(text: &str, line: usize) -> Option<&str> {
         if depth == 0 {
             break;
         }
-        // Closing brackets and labels sit at an outer depth without owning the line.
+        // Closing brackets and labels can sit farther left without enclosing the line.
         if line.trim().is_empty() || indent(line) >= depth || line.trim().starts_with([')', '}']) {
             continue;
         }
@@ -196,7 +195,7 @@ fn enclosing(text: &str, line: usize) -> Option<&str> {
     None
 }
 
-/// What one step touches: names it declares or sits in, and names it mentions.
+/// Names this step defines or uses, plus any enclosing function or type.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Touched {
     declared: BTreeSet<String>,
@@ -253,15 +252,14 @@ fn parse(output: &str) -> impl Iterator<Item = Hit<'_>> {
     })
 }
 
-/// Search tracked and new files. Git reports no match as a failure.
+/// Search tracked and new files. Git exits nonzero for no matches.
 fn grep(repo: &Repo, args: &[&str]) -> String {
     let mut all = vec!["grep", "-I", "-n", "-z", "-w", "--untracked"];
     all.extend(args);
     repo.git(&all).unwrap_or_default()
 }
 
-/// Files that define what this step uses, or use what it changes. Files for
-/// which `changed` is true come first.
+/// Find related definitions and uses. List changed files first.
 pub fn related(
     repo: &Repo,
     path: &str,
@@ -287,10 +285,10 @@ pub fn related(
         }
     }
 
-    // Path to its first line, then the names it defines and uses.
+    // Track the first match, definitions and uses per file.
     let mut files: BTreeMap<String, (usize, BTreeSet<String>, BTreeSet<String>)> = BTreeMap::new();
     for (name, hits) in &homes {
-        // A definition in this file is already on screen.
+        // Skip definitions already on screen.
         if touched.declared.contains(*name)
             || hits.len() > MAX_HOMES
             || hits.iter().any(|h| h.path == path)
@@ -304,7 +302,7 @@ pub fn related(
             file.1.insert((*name).to_owned());
         }
     }
-    // Another definition of the same name makes its uses ambiguous.
+    // Multiple definitions make uses ambiguous.
     let unique: Vec<&str> = touched
         .declared
         .iter()

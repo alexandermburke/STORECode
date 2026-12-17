@@ -1,23 +1,21 @@
-//! Orchestrate mode: what each agent is doing and what needs the reviewer.
-//! Built from facts the app holds (tab process state, relay messages, Git)
-//! and from agent reports, which stay labeled as reported and are cross-checked.
-//! Anything the agents have not reported stays unknown instead of guessed.
+//! Show agent activity and what needs review. Check reports against Git, tab state
+//! and relay messages. Leave missing details unknown.
 use crate::relay::{AgentState, CheckOutcome, Message, Status, StepState};
 use std::collections::{BTreeMap, HashMap};
 
-/// The human's relay identity.
+/// Reviewer's relay ID.
 pub const REVIEWER: &str = "reviewer";
 
-/// Sorted by what the reviewer must do, most urgent first.
+/// Most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
-    /// An unread message to the reviewer, or a reported question or blocker.
+    /// A running agent has a question.
     NeedsYou,
     /// Reported done.
     ReadyForReview,
-    /// The process is running.
+    /// Still running.
     Working,
-    /// The process has exited.
+    /// Process ended.
     Exited,
 }
 
@@ -39,7 +37,7 @@ impl Group {
     }
 }
 
-/// One agent tab as the app sees it.
+/// One agent tab.
 pub struct Agent<'a> {
     pub name: &'a str,
     pub provider: &'a str,
@@ -53,13 +51,13 @@ pub struct Row {
     pub lead: bool,
     pub running: bool,
     pub group: Group,
-    /// One line from the newest message this agent sent or received.
+    /// Latest incoming or outgoing message preview.
     pub activity: Option<String>,
     /// What the agent waits on: its question, or its newest unread message.
     pub waiting: Option<String>,
     /// Messages to the reviewer not yet opened in Orchestrate.
     pub unread: usize,
-    /// The agent's latest report, if any.
+    /// Latest status report, if any.
     pub status: Option<Status>,
 }
 
@@ -74,7 +72,7 @@ impl Row {
             .unwrap_or_else(|| "No activity yet".into())
     }
 
-    /// Finished plan steps and the total, when a plan was reported.
+    /// Completed and total steps, if the agent shared a plan.
     pub fn progress(&self) -> Option<(usize, usize)> {
         let plan = &self.status.as_ref()?.plan;
         (!plan.is_empty()).then(|| {
@@ -147,7 +145,7 @@ fn involves(message: &Message, name: &str) -> bool {
     message.from == name || message.to == name || (message.to == "all" && message.from != name)
 }
 
-/// First line, trimmed and bounded, for list rows.
+/// Trim and shorten the first nonempty line.
 pub fn one_line(text: &str, max: usize) -> String {
     let line = text
         .lines()
@@ -228,13 +226,12 @@ pub fn rows(
     rows
 }
 
-/// Files no agent claims and files more than one agent claims, from reported
-/// ownership. Empty until at least one agent reports files.
+/// Flag missing or shared file claims once an agent reports files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Ownership {
-    /// Changed in Git, but no agent listed it.
+    /// Git changes nobody claimed.
     pub unclaimed: Vec<String>,
-    /// Listed by two or more agents, with who listed it.
+    /// Shared files and the agents claiming them.
     pub shared: Vec<(String, Vec<String>)>,
 }
 
@@ -262,7 +259,7 @@ pub fn ownership(statuses: &BTreeMap<String, Status>, changed: &[String]) -> Own
     }
 }
 
-/// "just now", "4m ago", "2h ago" for activity times.
+/// Short activity times like `4m ago`.
 pub fn ago(elapsed: std::time::Duration) -> String {
     let s = elapsed.as_secs();
     match s {
@@ -272,8 +269,7 @@ pub fn ago(elapsed: std::time::Duration) -> String {
     }
 }
 
-/// The agent's assignment: the first message it received from the reviewer
-/// or the team lead.
+/// First message from the reviewer or lead.
 pub fn assignment<'a>(
     name: &str,
     lead: Option<&str>,
@@ -284,8 +280,7 @@ pub fn assignment<'a>(
     })
 }
 
-/// Messages to or from the agent, newest first. Identical consecutive
-/// messages collapse into one entry with a count.
+/// Pin the latest direct message so the unread preview opens to the full text.
 pub fn activity<'a>(
     name: &str,
     messages: &'a [Message],
@@ -373,7 +368,7 @@ mod tests {
             Some("From codex-1: Status check")
         );
         assert_eq!(rows[1].activity.as_deref(), Some("To all: Status check"));
-        // An unread message to the reviewer outranks newer traffic.
+        // Keep unread mail ahead of newer team chat.
         assert_eq!(rows[0].headline(), "Can I change the public API?");
         assert_eq!(rows[1].headline(), "To all: Status check");
 
@@ -445,7 +440,7 @@ mod tests {
         let mut blocked = status(AgentState::Blocked);
         blocked.question = Some("Which port?\nDetails".into());
         reports.insert("b".to_string(), blocked);
-        // An exited agent cannot answer, so its old question is not "Needs you".
+        // Ignore old questions after the agent exits.
         reports.insert("c".to_string(), status(AgentState::NeedsInput));
         let rows = rows(&agents, None, &[], &HashMap::new(), &reports);
         let order: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.group)).collect();

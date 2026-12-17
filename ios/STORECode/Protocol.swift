@@ -63,7 +63,7 @@ struct Pairing: Codable {
     self.port = port
     pin = parts[3]
     token = parts[4]
-    platform = "macOS"  // A legacy saved code predates Windows support.
+    platform = "macOS"  // Older codes were macOS only.
     name = "Mac · \(host)"
   }
 }
@@ -105,7 +105,7 @@ struct Snapshot: Decodable {
   var review: Review?
   var current: Project? { projects.first { $0.id == active } }
 }
-/// Account limits for one provider. Older desktops do not send them.
+/// Older desktops omit provider limits.
 struct ProviderUsage: Decodable, Identifiable {
   struct Window: Decodable, Identifiable {
     let label: String
@@ -134,8 +134,7 @@ struct Review: Decodable {
     return focus.filter { paths.contains($0.path) }
   }
 
-  // A successful mark acknowledges the whole file, even when several focus
-  // steps refer to it. Reopening and new edits get their steps from the host.
+  // Mark the whole file once. Get fresh steps from the host after edits or reopening.
   mutating func acknowledge(_ command: Command) {
     guard command.op == "mark" || command.op == "markAll" else { return }
     var marked = Set<String>()

@@ -1,4 +1,4 @@
-//! Break a single aligned hunk into short, nonoverlapping review steps.
+//! Split an aligned hunk into short steps without overlap.
 use crate::{diff::DiffLine, focus::FocusRow};
 use std::ops::Range;
 
@@ -6,11 +6,11 @@ const LIMIT: usize = 24;
 const CONTEXT: usize = 2;
 
 fn changed(row: &FocusRow) -> bool {
-    // Only context shares the same input index on both sides.
+    // Only context rows share an index.
     row.before != row.after
 }
 
-/// Return ranges into the aligned rows. Only unchanged rows can be omitted.
+/// Return aligned row ranges. Keep every changed row.
 pub fn split_steps(lines: &[DiffLine], rows: &[FocusRow]) -> Vec<Range<usize>> {
     let mut steps = Vec::new();
     let mut cursor = 0;
@@ -18,8 +18,7 @@ pub fn split_steps(lines: &[DiffLine], rows: &[FocusRow]) -> Vec<Range<usize>> {
         let first = cursor + offset;
         let mut start = cursor.max(first.saturating_sub(CONTEXT));
         let mut last = first;
-        // One extra change beyond the limit distinguishes a long edit from
-        // an edit that fits if we trim its leading context.
+        // Look one change ahead to see if trimming leading context saves a split.
         for (i, row) in rows.iter().enumerate().skip(first + 1) {
             if i - last > 2 * CONTEXT {
                 break;
@@ -40,7 +39,7 @@ pub fn split_steps(lines: &[DiffLine], rows: &[FocusRow]) -> Vec<Range<usize>> {
                 .rev()
                 .find(|&i| boundary(lines, &rows[i - 1], &rows[i]))
                 .unwrap_or(start + LIMIT);
-            // A cut can land in a short run of unchanged lines.
+            // Trim extra context if the cut lands between changes.
             let trailing = rows[start..cut]
                 .iter()
                 .rev()

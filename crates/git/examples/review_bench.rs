@@ -1,6 +1,6 @@
-//! Time the review engine on the four repositories from New-ReviewBenchmarks.ps1.
-//! Run with cargo run -p store_code_git --example review_bench -- <repo-1> ... <repo-4>.
-//! These are sequential scans with fresh in-memory state, excluding UI and watcher latency.
+//! Time the four New-ReviewBenchmarks.ps1 repos one at a time with fresh state.
+//! Skip UI and watcher latency.
+//! Run `cargo run -p store_code_git --example review_bench -- <repo-1> ... <repo-4>`.
 use anyhow::{ensure, Context, Result};
 use std::{
     env, fs,
@@ -75,8 +75,7 @@ fn verify(review: &Changeset, fixture: &Fixture, old: &str, draft: &str) -> Resu
     Ok(())
 }
 
-// Write a complete replacement in the same directory. Never truncate a linked
-// file or overwrite an unexpected edit when restoring after a failed scan.
+// Swap in a sibling file. Never truncate links or overwrite newer edits on restore.
 fn replace(path: &Path, expected: &str, next: &str) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Missing parent")?)?;
     temp.write_all(next.as_bytes())?;

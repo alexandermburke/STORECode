@@ -1,6 +1,5 @@
-//! Account limits for the app's own usage display. Claude reports them to its
-//! status line command, which saves them here. Codex answers a local
-//! app-server request. Neither path reads credentials or uses any quota.
+//! Read limits from Claude's status line and the local Codex app server.
+//! Checking limits here doesn't read credentials or use quota.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,16 +11,16 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// Reset times for one window can differ by a moment between reports.
+/// Allow for small differences in reset times.
 const SAME_WINDOW: u64 = 120;
-/// How long a higher reading outranks a lower one from another session.
+/// How long to trust a higher reading from another session.
 const TRUSTED: u64 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Window {
-    /// Percent used, 0 to 100.
+    /// Usage from 0 to 100%.
     pub used: f64,
-    /// Unix seconds.
+    /// Reset time in Unix seconds.
     pub resets_at: Option<u64>,
 }
 
@@ -29,7 +28,7 @@ pub struct Window {
 pub struct Limits {
     pub five_hour: Option<Window>,
     pub weekly: Option<Window>,
-    /// Unix seconds when the provider reported this.
+    /// Report time in Unix seconds.
     pub seen: u64,
 }
 
@@ -47,7 +46,7 @@ fn window(value: &Value, used: &str, resets: &str) -> Option<Window> {
 }
 
 impl Limits {
-    /// Drop windows that have reset since the report. Their use is unknown.
+    /// After a reset, usage is unknown until the next report.
     pub fn current(mut self, now: u64) -> Self {
         for window in [&mut self.five_hour, &mut self.weekly] {
             if window.is_some_and(|w| w.resets_at.is_some_and(|at| at <= now)) {
@@ -68,8 +67,7 @@ impl Limits {
         (limits.five_hour.is_some() || limits.weekly.is_some()).then_some(limits)
     }
 
-    /// Plans differ in which windows they have and in which order, so go by
-    /// each window's length.
+    /// Match by duration. Window order varies by plan.
     fn from_codex(result: &Value, now: u64) -> Self {
         let mut limits = Self {
             seen: now,
@@ -87,8 +85,7 @@ impl Limits {
         limits
     }
 
-    /// Several sessions report the same account. An idle one can repeat an old
-    /// reading, so keep the higher recent value within one window.
+    /// Idle sessions can send stale usage. Keep the higher recent reading per window.
     fn after(self, old: Self) -> Self {
         let recent = self.seen.saturating_sub(old.seen) < TRUSTED;
         let pick = |new: Option<Window>, old: Option<Window>| match (new, old) {
@@ -112,7 +109,7 @@ impl Limits {
     }
 }
 
-/// Save the limits in a Claude status record. Nothing else in it is kept.
+/// Save only the limits from Claude's status record.
 pub fn record_claude(status: &[u8], path: &Path, now: u64) -> Result<()> {
     let status = serde_json::from_slice(status)?;
     let Some(limits) = Limits::from_claude(&status, now) else {
@@ -131,8 +128,7 @@ pub fn load(path: &Path) -> Option<Limits> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Ask the installed Codex CLI. Blocks for up to 20 seconds. `path` lets an
-/// npm install find Node.
+/// Ask the Codex CLI and wait up to 20 seconds. npm installs use `path` to find Node.
 pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
     let mut command = Command::new(program);
     command
@@ -167,7 +163,7 @@ pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
                 .find(|message| message["id"] == 2);
             let _ = send.send(answer);
         });
-        // Keep stdin open until the answer arrives. Closing it ends the server.
+        // Closing stdin stops the server before it can reply.
         let answer = receive.recv_timeout(TIMEOUT);
         drop(stdin);
         answer
@@ -181,7 +177,7 @@ pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
     Ok(Limits::from_codex(&answer["result"], now()))
 }
 
-/// Time left, such as `2h 14m`.
+/// Time left, like `2h 14m`.
 pub fn remaining(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
     let (days, hours) = (minutes / 1440, minutes / 60 % 24);
@@ -212,18 +208,18 @@ mod tests {
         record_claude(&status(30., 5_000), &path, 1_000)?;
         assert_eq!(used(), 30.);
         assert!(!std::fs::read_to_string(&path)?.contains("private"));
-        // An idle session repeats an older reading.
+        // An idle session resends stale usage.
         record_claude(&status(12., 5_001), &path, 1_010)?;
         assert_eq!(used(), 30.);
         record_claude(&status(34.5, 5_000), &path, 1_020)?;
         assert_eq!(used(), 34.5);
-        // Records without limits change nothing.
+        // Ignore reports without limits.
         record_claude(b"{}", &path, 1_030)?;
         assert_eq!(used(), 34.5);
-        // The next window starts low.
+        // Usage drops after a reset.
         record_claude(&status(2., 23_000), &path, 5_100)?;
         assert_eq!(used(), 2.);
-        // A reading from the window before it arrives late.
+        // The previous window reports late.
         record_claude(&status(90., 5_000), &path, 5_110)?;
         assert_eq!(used(), 2.);
         Ok(())
@@ -251,7 +247,7 @@ mod tests {
         assert_eq!(remaining(3 * 86400 + 4 * 3600), "3d 4h");
     }
 
-    /// Needs a signed-in Codex CLI.
+    /// Sign in to Codex first.
     #[test]
     #[ignore]
     fn live_codex_reports_limits() -> Result<()> {

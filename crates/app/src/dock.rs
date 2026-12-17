@@ -1,4 +1,4 @@
-//! Tab and focus management. InteractiveTerminal owns PTY IO on a worker.
+//! Tabs and focus. InteractiveTerminal handles PTY I/O off the UI thread.
 mod images;
 mod orchestrate;
 mod team_panel;
@@ -27,16 +27,15 @@ struct Tab {
     name: String,
     panel: Entity<TerminalPanel>,
     exited: bool,
-    /// Newest message ID this agent was told about in its terminal.
+    /// Last message ID we notified this agent about.
     notified: u64,
-    /// When unread mail was first seen. Agents waiting on the inbox get a
-    /// moment to pick it up before the terminal is interrupted.
+    /// Give the agent time to read its inbox before we interrupt.
     unread_since: Option<std::time::Instant>,
 }
 
-/// How long unread mail may sit before the agent's terminal gets a notice.
+/// Delay before sending an inbox notice.
 const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
-/// How often Orchestrate redraws its estimate and activity times.
+/// Refresh rate for estimates and activity times.
 const CLOCK: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Default)]
@@ -50,7 +49,7 @@ pub struct Dock {
     team: Team,
     team_images: Draft,
     reply_images: Draft,
-    /// Prompts that agents propose, by agent name in tab order.
+    /// Suggested prompts by agent, in tab order.
     suggestions: Vec<(String, String)>,
     serial: usize,
     starting: bool,
@@ -59,27 +58,27 @@ pub struct Dock {
     relay: Arc<OnceLock<Result<Relay, String>>>,
     snapshot: Snapshot,
     seen: u64,
-    /// Orchestrate mode replaces the review with the agent overview.
+    /// Show Orchestrate in place of the review.
     pub orchestrate: bool,
-    /// Agent shown in Orchestrate. `None` shows the team overview.
+    /// Selected agent. `None` opens the team overview.
     agent: Option<String>,
-    /// Newest message to the reviewer opened per agent.
+    /// Last message opened from each agent.
     agent_seen: std::collections::HashMap<String, u64>,
     stop_confirm: bool,
-    /// When each agent last sent a message, reported status or read its inbox.
+    /// Last message, status update or inbox read per agent.
     last_active: std::collections::HashMap<String, std::time::Instant>,
-    /// How fast each agent finishes plan steps, for Orchestrate's estimate.
+    /// Use each agent's pace to estimate time left.
     paces: std::collections::HashMap<String, store_code_agents::outlook::Pace>,
-    /// When Orchestrate's clock-based text was last redrawn.
+    /// Last refresh of the time labels.
     clock: Option<std::time::Instant>,
-    /// Orchestrate's reply box for the selected agent.
+    /// Reply box for the selected agent.
     reply: Option<Entity<gpui_kit::component::input::TextareaState>>,
     reply_sending: bool,
     reply_notice: Option<String>,
 }
 
 impl Dock {
-    /// A terminal or agent is still open.
+    /// Any terminals or agents still open?
     pub fn has_sessions(&self) -> bool {
         self.starting || self.tabs.iter().any(|t| !t.exited)
     }
@@ -128,7 +127,7 @@ impl Dock {
                 now,
             );
         }
-        // Keep the estimate and "4m ago" moving between reports.
+        // Refresh elapsed time and estimates between reports.
         if self.orchestrate && self.clock.is_none_or(|at| now - at >= CLOCK) {
             self.clock = Some(now);
             notify = true;
@@ -150,8 +149,7 @@ impl Dock {
         notify
     }
 
-    /// Type a short notice into agent terminals that have unread inbox mail.
-    /// Shells never get one. The notice names IDs and senders, not the text.
+    /// Notify agents only. Send IDs and names and leave the text in the inbox.
     fn notify_agents(&mut self, cx: &mut App) {
         use store_code_agents::notify;
         let now = std::time::Instant::now();
@@ -159,7 +157,7 @@ impl Dock {
             if tab.exited || tab.program == Program::Shell {
                 continue;
             }
-            // Without a read mark the session is not connected to the relay.
+            // No read mark means the relay isn't connected.
             let Some(&read) = self.snapshot.read.get(&tab.name) else {
                 tab.unread_since = None;
                 continue;
@@ -189,12 +187,12 @@ impl Dock {
             .count()
     }
 
-    /// The goal the running team started with.
+    /// Original team goal.
     pub fn team_goal(&self) -> Option<&str> {
         self.team.running.as_ref().map(|team| team.goal.as_str())
     }
 
-    /// Sessions still running in this project.
+    /// Live sessions for this project.
     pub fn running(&self) -> usize {
         self.tabs.iter().filter(|t| !t.exited).count()
     }
@@ -412,8 +410,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Permissions for the next Codex and Claude sessions. Full access stays
-    /// visible as a warning color while it is on.
+    /// Permissions for new agent tabs. Keep Full access highlighted.
     fn access_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::{
             button::{Button, ButtonVariants},
@@ -465,7 +462,7 @@ impl Workspace {
             .bg(rgb(theme::PANEL))
             .border_t_1()
             .border_color(rgb(theme::BORDER));
-        // Open sessions get the space. Keep a single launcher beside the tabs.
+        // Keep one launcher next to the open tabs.
         use gpui_kit::component::{
             button::{Button, ButtonVariants},
             menu::{DropdownMenu, PopupMenuItem},
@@ -846,7 +843,7 @@ impl Workspace {
             anyhow::bail!("Terminal closed")
         };
         dock.active = index;
-        dock.confirm = true; // The phone confirms with the user before sending Close.
+        dock.confirm = true; // The phone already confirmed Close.
         self.close_tab(window, cx);
         Ok(())
     }

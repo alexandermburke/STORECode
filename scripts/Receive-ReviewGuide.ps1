@@ -1,4 +1,4 @@
-# Pipe one structured session into the existing worktree guide publisher.
+# Publish one structured session as a worktree review guide.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, ValueFromPipeline)][AllowEmptyString()][string]$EventJson,

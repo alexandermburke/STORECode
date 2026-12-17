@@ -1,9 +1,8 @@
-//! Ask a team to save before its terminals close, and track who confirmed.
-//! A confirmation is an agent's own claim, so the reviewer still decides.
+//! Track save confirmations before closing the team. The reviewer has the final say.
 use crate::relay::Message;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The request each agent gets in its inbox.
+/// Save request for each agent.
 pub const REQUEST: &str = "\
 The reviewer is ending this team. Your terminal is about to close.\n\
 1. Start no new work or assignments. Finish or undo any half-made edit, so files are consistent.\n\
@@ -14,13 +13,13 @@ The reviewer is ending this team. Your terminal is about to close.\n\
 the word SAVED, then one line on what is unfinished. Send it only once everything is saved. \
 If you cannot save something, start with NOT SAVED and say why.";
 
-/// Sent when the reviewer keeps the team after asking it to save.
+/// Cancel the save request if the team stays open.
 pub const RESUME: &str =
     "The reviewer is keeping this team open. Ignore the request to wrap up and continue your task.";
 
 #[derive(Debug, Default)]
 pub struct WrapUp {
-    /// The request's message ID for each agent asked.
+    /// Save request ID per agent.
     asked: BTreeMap<String, u64>,
     saved: BTreeSet<String>,
 }
@@ -33,8 +32,7 @@ impl WrapUp {
         }
     }
 
-    /// Record confirmations. They stay recorded after old messages expire.
-    /// An agent that later says otherwise is waiting again.
+    /// Keep confirmations after messages expire. A later `NOT SAVED` clears it.
     pub fn observe(&mut self, messages: &[Message]) {
         for m in messages.iter().filter(|m| m.to == "reviewer") {
             let Some(&asked) = self.asked.get(&m.from) else {
@@ -71,8 +69,7 @@ impl WrapUp {
         self.saved.contains(agent)
     }
 
-    /// Running agents that have not confirmed. An exited agent has nothing
-    /// left to save.
+    /// Only running agents still need to confirm.
     pub fn waiting<'a>(&self, running: &[&'a str]) -> Vec<&'a str> {
         running
             .iter()
@@ -110,7 +107,7 @@ mod tests {
         assert_eq!(wrap.waiting(&running), ["a", "b"]);
         wrap.observe(&[msg(11, "a", "**Saved.** Tests remain.", Some(5))]);
         assert_eq!(wrap.waiting(&running), ["b"]);
-        // The message may expire, and an exited agent no longer blocks.
+        // Expired messages keep their confirmation. Exited agents don't block shutdown.
         wrap.observe(&[]);
         assert!(wrap.saved("a"));
         assert!(wrap.waiting(&["a"]).is_empty());

@@ -7,22 +7,20 @@ use crate::relay::{AgentState, Status, StepState};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// A plan written after the work finishes its steps all at once. Anything
-/// faster than this says nothing about the steps that are left.
+/// Ignore quick bursts of updates when estimating pace.
 const MIN_SAMPLE: Duration = Duration::from_secs(20);
-/// Agents named in the summary before the rest are counted.
+/// How many agents to name before grouping the rest.
 const NAMED: usize = 4;
 
-/// How fast one agent finishes plan steps. Time spent waiting for the
-/// reviewer does not count.
+/// Track pace per agent. Skip time spent waiting for review.
 #[derive(Debug, Clone)]
 pub struct Pace {
-    /// Steps already done when the plan was first seen.
+    /// Steps done at the first report.
     base: usize,
     done: usize,
     total: usize,
     worked: Duration,
-    /// `worked` when the newest step finished.
+    /// Time worked when the last step finished.
     at_step: Duration,
     seen: Instant,
     working: bool,
@@ -49,7 +47,7 @@ impl Pace {
         }
     }
 
-    /// Time left, or `None` before there is a pace to go by.
+    /// Time left, or `None` until we know the pace.
     fn left(&self, now: Instant) -> Option<Duration> {
         let steps = u32::try_from(self.done - self.base).ok()?;
         if steps == 0 || self.at_step < MIN_SAMPLE {
@@ -62,7 +60,7 @@ impl Pace {
     }
 }
 
-/// Record the latest reports. Safe to call with reports already recorded.
+/// Track reports once, even if they repeat.
 pub fn observe<'a>(
     paces: &mut HashMap<String, Pace>,
     reports: impl Iterator<Item = (&'a str, &'a Status, bool)>,
@@ -79,7 +77,7 @@ pub fn observe<'a>(
         let pace = paces
             .entry(name.to_owned())
             .or_insert_with(|| Pace::new(done, total, working, now));
-        // Fewer finished steps means a new plan, with a new pace.
+        // Reset the pace if the number of completed steps drops.
         if done < pace.done {
             *pace = Pace::new(done, total, working, now);
             continue;
@@ -111,23 +109,23 @@ pub enum Phase {
     Stopped,
 }
 
-/// One frame of the summary.
+/// Current team summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outlook {
     pub phase: Phase,
-    /// "2 agents working, 1 done"
+    /// Team status, like "2 agents working, 1 done".
     pub headline: String,
-    /// "About 12 min left", or why there is no estimate.
+    /// Time left or why we can't estimate it yet.
     pub eta: String,
-    /// Finished and total plan steps across agents with a plan.
+    /// Completed and total steps across reported plans.
     pub steps: Option<(usize, usize)>,
-    /// Who is doing what right now.
+    /// Current work by agent.
     pub now: Vec<(String, String)>,
-    /// Agents beyond the ones in `now`.
+    /// How many agents didn't fit in `now`.
     pub more: usize,
 }
 
-/// `None` without agents.
+/// No agents means no summary.
 pub fn outlook(rows: &[Row], paces: &HashMap<String, Pace>, now: Instant) -> Option<Outlook> {
     if rows.is_empty() {
         return None;
@@ -174,7 +172,7 @@ pub fn outlook(rows: &[Row], paces: &HashMap<String, Pace>, now: Instant) -> Opt
         _ => time_left(&working, !asking.is_empty(), paces, now),
     };
 
-    // Exited agents that never finished no longer count toward the plan.
+    // Skip agents that exited without finishing.
     let (mut done, mut total) = (0, 0);
     for (d, t) in rows
         .iter()
@@ -206,7 +204,7 @@ fn agents(count: usize) -> String {
     }
 }
 
-/// Its question, else the plan step it is on, else what it last said.
+/// Show the question, active step or latest update.
 fn doing(row: &Row) -> String {
     let Some(status) = &row.status else {
         return row.headline();
@@ -218,7 +216,7 @@ fn doing(row: &Row) -> String {
     one_line(step.map_or(status.activity.as_str(), |p| &p.text), 160)
 }
 
-/// Agents work side by side, so the slowest one sets the time left.
+/// Agents run in parallel. Use the longest estimate.
 fn time_left(
     working: &[&Row],
     someone_waits: bool,
@@ -246,7 +244,7 @@ fn time_left(
     }
 }
 
-/// Coarse on purpose: the estimate is not accurate to the minute.
+/// Round longer estimates to avoid false precision.
 fn minutes(left: Duration) -> String {
     let m = left.as_secs().div_ceil(60).max(1);
     let m = if m > 20 { m.div_ceil(5) * 5 } else { m };
@@ -337,15 +335,15 @@ mod tests {
         assert_eq!(look.headline, "1 agent working");
         assert_eq!(look.now, [("a".to_string(), "Step 1".to_string())]);
 
-        // Two steps in four minutes leaves three steps, so six minutes.
+        // At two minutes per step, three more take six minutes.
         team.report(120, "a", report(AgentState::Working, 1, 5));
         team.report(240, "a", report(AgentState::Working, 2, 5));
         assert_eq!(team.look(240, true).eta, "About 6 min left");
         assert_eq!(team.look(240, true).steps, Some((2, 5)));
         assert_eq!(team.look(300, true).eta, "About 5 min left");
-        // A slow step stops the countdown instead of eating later steps.
+        // A slow step shouldn't cut time from later steps.
         assert_eq!(team.look(3000, true).eta, "About 4 min left");
-        // Repeating a report changes nothing.
+        // Ignore duplicate reports.
         team.report(300, "a", report(AgentState::Working, 2, 5));
         assert_eq!(team.look(300, true).eta, "About 5 min left");
         team.report(360, "a", report(AgentState::Working, 4, 5));
@@ -394,13 +392,13 @@ mod tests {
         let mut team = Team::new(&["a"]);
         assert_eq!(team.look(0, true).eta, "No estimate without a plan");
         team.report(0, "a", report(AgentState::Working, 0, 4));
-        // A burst of finished steps is bookkeeping, not a pace.
+        // A burst of updates tells us little about pace.
         team.report(2, "a", report(AgentState::Working, 3, 4));
         assert_eq!(
             team.look(2, true).eta,
             "Estimate after the next finished step"
         );
-        // A new plan starts over.
+        // Reset the estimate for a new plan.
         team.report(100, "a", report(AgentState::Working, 0, 4));
         assert_eq!(team.paces["a"].left(team.at(400)), None);
         assert_eq!(team.look(400, false).headline, "No agents running");

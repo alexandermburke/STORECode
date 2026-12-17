@@ -1,5 +1,5 @@
-//! One paired phone controls the existing window. Keep all file I/O and JSON
-//! encoding on the transport thread. Only the UI thread may mutate GPUI entities.
+//! One phone controls the window. Keep I/O and JSON on the transport thread.
+//! Only the UI thread can change GPUI entities.
 mod attachments;
 mod qr;
 mod transport;
@@ -401,7 +401,7 @@ impl Workspace {
                 "dock":self.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
-            // Terminal polls are frequent. Only copy the checkout when its revision changes.
+            // Copy the checkout only when its revision changes.
             if !changed {
                 return Ok(ready(state));
             }
@@ -688,7 +688,7 @@ mod tests {
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default())
             });
-            // Older desktops send no usage. Cover both.
+            // Older desktops omit usage. Test both formats.
             if matches!(revision, 7 | 71) {
                 data["usage"] = json!([
                     {"name":"Claude","windows":[],"note":"Usage appears later"},
@@ -731,7 +731,7 @@ mod tests {
         for revision in 2..=4 {
             respond(&rx, 1, revision)?;
         }
-        // Simulate losing Wi-Fi during a foreground poll without revoking access.
+        // Drop Wi-Fi mid-poll without revoking access.
         let lost = receive(&rx)?;
         ensure!(
             matches!(lost.request.action, Action::Snapshot { .. }),
@@ -748,7 +748,7 @@ mod tests {
             .send(Ok(ready(serde_json::Value::Null)))
             .ok()
             .context("Client quit")?;
-        // The host committed the mark but cannot supply a fresh list yet.
+        // The mark saved before the list could refresh.
         let refresh = receive(&rx)?;
         ensure!(
             matches!(refresh.request.action, Action::Snapshot { known: None }),

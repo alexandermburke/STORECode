@@ -1,10 +1,9 @@
-//! A reading view for Markdown: proportional text in a column of comfortable
-//! width. It follows the edit buffer, so unsaved text shows too.
+//! Render Markdown from the editor buffer so unsaved edits show up.
 use super::*;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use store_code_core::document::{link, Target};
 
-/// Wide enough for tables, narrow enough to read without losing the line.
+/// Leave room for tables without stretching long lines.
 const COLUMN: f32 = 820.;
 
 pub fn reader(path: &str, text: SharedString, cx: &mut Context<Workspace>) -> AnyElement {
