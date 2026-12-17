@@ -6617,6 +6617,7 @@ dependencies = [
  "serde",
  "serde_json",
  "store_code_core",
+ "tempfile",
 ]
 
 [[package]]

@@ -1169,6 +1169,8 @@ impl Render for Workspace {
                             .child(format!("-{}", p.layout.removed)),
                     )
             })
+            .child(self.usage_bar())
+            .child(separator())
             .child(
                 div()
                     .text_color(rgb(if p.error.is_some() {

@@ -16,6 +16,8 @@ type Env = BTreeMap<String, String>;
 fn invoke(command: &str, env: &Env, input: &[Value]) -> Result<String> {
     let mut child = Command::new(EXE)
         .args(["agent", command])
+        // Never save test numbers as the real account limits.
+        .env_remove("STORE_CODE_AGENT_ID")
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

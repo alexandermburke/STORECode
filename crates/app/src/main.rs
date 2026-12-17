@@ -27,6 +27,7 @@ mod splash;
 mod syntax;
 mod terminal_panel;
 mod theme;
+mod usage_bar;
 mod view;
 
 use gpui_kit::*;
@@ -109,6 +110,7 @@ struct Workspace {
     lotus_tick: usize,
     stage: sketch::Stage,
     window_active: bool,
+    usage: usage_bar::Usage,
     /// Open folders by project, including projects that are not open now.
     folders: BTreeMap<String, Vec<String>>,
 }
@@ -154,6 +156,7 @@ impl Workspace {
             lotus_tick: 0,
             stage: Default::default(),
             window_active: true,
+            usage: Default::default(),
             folders: last.folders,
         };
         cx.spawn(async move |this, cx| {
@@ -166,6 +169,7 @@ impl Workspace {
             });
         })
         .detach();
+        usage_bar::follow(cx);
         for index in 0..workspace.projects.len() {
             workspace.refresh(index, cx);
         }
@@ -541,10 +545,22 @@ fn main() -> anyhow::Result<()> {
                 return store_code_agents::mcp::run();
             }
             if args.peek().is_some_and(|s| s == "status-claude") {
+                use std::io::Read;
+                let mut status = Vec::new();
+                std::io::stdin()
+                    .take(store_code_agents::usage::LIMIT + 1)
+                    .read_to_end(&mut status)?;
                 println!(
                     "{}",
-                    store_code_agents::usage::claude_status(std::io::stdin().lock())?
+                    store_code_agents::usage::claude_status(status.as_slice())?
                 );
+                // Only tabs the app started. The status line works without it.
+                if std::env::var_os("STORE_CODE_AGENT_ID").is_some() {
+                    let _ = usage_bar::claude_path().and_then(|path| {
+                        use store_code_agents::limits;
+                        limits::record_claude(&status, &path, limits::now())
+                    });
+                }
                 return Ok(());
             }
             return store_code_agents::agent_cli::run(args);

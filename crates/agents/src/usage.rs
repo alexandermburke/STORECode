@@ -4,7 +4,8 @@ use anyhow::Result;
 use serde_json::Value;
 use std::io::Read;
 
-const LIMIT: u64 = 1024 * 1024;
+/// Longest status record to read.
+pub const LIMIT: u64 = 1024 * 1024;
 const WAITING: &str = "Waiting for usage";
 
 fn percentage(value: &Value) -> Option<String> {

@@ -11,7 +11,7 @@ mod interactive;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
-mod program;
+pub mod program;
 mod screen;
 
 pub use input::{MouseAction, MouseButton, TerminalKey};

@@ -12,6 +12,7 @@
 pub mod agent_cli;
 pub mod claude_stream;
 pub mod launch;
+pub mod limits;
 pub mod mcp;
 pub mod notify;
 pub mod orchestrate;
