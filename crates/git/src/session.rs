@@ -1,7 +1,8 @@
 //! Restore projects and settings from local app data. Keep review contents and secrets out.
+use crate::topics::Topic;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use store_code_core::AgentAccess;
@@ -22,6 +23,8 @@ pub struct Settings {
     pub context: u32,
     /// Access for new Codex and Claude sessions.
     pub access: AgentAccess,
+    /// None keeps the automatic shortlist.
+    pub focus_topics: Option<BTreeSet<Topic>>,
 }
 
 impl Default for Settings {
@@ -33,6 +36,7 @@ impl Default for Settings {
             lotus: true,
             context: 10,
             access: AgentAccess::Ask,
+            focus_topics: None,
         }
     }
 }
@@ -137,6 +141,7 @@ mod tests {
                 lotus: false,
                 context: 40,
                 access: AgentAccess::Full,
+                focus_topics: Some(BTreeSet::from([Topic::Ui, Topic::Math])),
             },
         };
         save(&path, &session)?;
@@ -155,6 +160,13 @@ mod tests {
         // Older sessions lack folders and settings.
         std::fs::write(&path, br#"{"projects":[],"active":0}"#)?;
         assert_eq!(load(&path)?, Some(Session::default()));
+        std::fs::write(
+            &path,
+            br#"{"projects":[],"active":0,"settings":{"wrap":false}}"#,
+        )?;
+        let legacy = load(&path)?.unwrap();
+        assert_eq!(legacy.settings.focus_topics, None);
+        assert!(!legacy.settings.wrap);
         let huge = Session {
             folders: [("a".to_owned(), vec!["x".repeat(MAX_BYTES)])].into(),
             ..Default::default()

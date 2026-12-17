@@ -1,12 +1,13 @@
 //! Keep project state tied to files even when the sort order changes.
 use gpui_kit::{px, ListAlignment, ListOffset, ListState, UniformListScrollHandle};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
 };
 use store_code_core::review::ReviewStatus;
-use store_code_git::plan::{shortlist, Pick};
+use store_code_git::plan::{shortlist, topic_picks, Pick};
+use store_code_git::topics::Topic;
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 use store_code_git::{related::Related, surround};
 
@@ -47,6 +48,7 @@ pub struct Project {
     pub block: usize,
     pub expanded: bool,
     pub local_checks: bool,
+    pub focus_topics: Option<BTreeSet<Topic>>,
     pub focus_scroll: ListState,
     /// Focus context lines on each side.
     pub context: u32,
@@ -110,6 +112,7 @@ impl Project {
             block: 0,
             expanded: false,
             local_checks: false,
+            focus_topics: None,
             focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
             context: 0,
             view: Default::default(),
@@ -200,7 +203,7 @@ impl Project {
             );
             let line = step.rows.get(
                 own - self.view.step.start
-                    + if self.expanded {
+                    + if self.show_full_step() {
                         0
                     } else {
                         step.spotlight.start
@@ -211,7 +214,7 @@ impl Project {
             let dest = store_code_git::line_anchor::match_line(&old.lines, &new.lines, index)?;
             new.blocks.iter().enumerate().find_map(|(i, step)| {
                 let target = Some(dest.checked_sub(step.header)?);
-                let range = if self.expanded {
+                let range = if self.show_full_step() {
                     0..step.rows.len()
                 } else {
                     step.spotlight.clone()
@@ -236,7 +239,7 @@ impl Project {
         }
         self.changes = changes;
         self.rebuild_tree();
-        self.layout = ReviewLayout::new(&self.changes, self.since);
+        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
         let restore = |row| {
             crate::anchor::restore_row(
                 &old.positions(),
@@ -295,6 +298,31 @@ impl Project {
 
     pub fn active_block(&self) -> usize {
         self.block
+    }
+
+    /// Topic matches can fall outside a decision's highlighted lines.
+    pub fn show_full_step(&self) -> bool {
+        self.expanded || self.focus_topics.is_some()
+    }
+
+    pub fn set_focus_topics(&mut self, topics: Option<BTreeSet<Topic>>) {
+        if self.focus_topics == topics {
+            return;
+        }
+        let was_full = self.show_full_step();
+        self.focus_topics = topics;
+        self.layout
+            .update_picks(&self.changes, self.since, self.focus_topics.as_ref());
+        // Refresh the phone's cached Focus list too.
+        self.mark_generation += 1;
+        self.expanded = false;
+        if self.focused && self.source.is_none() {
+            if self.pick_position().is_none() {
+                self.open_first_pick();
+            } else if was_full != self.show_full_step() {
+                self.reset_focus();
+            }
+        }
     }
 
     pub fn picks(&self) -> &[Pick] {
@@ -395,7 +423,7 @@ impl Project {
         let view = self.selected_section().and_then(|s| {
             let diff = self.changes.diff(&s.path, self.since);
             let step = diff.blocks.get(self.block)?;
-            let shown = if self.expanded {
+            let shown = if self.show_full_step() {
                 0..step.rows.len()
             } else {
                 step.spotlight.clone()
@@ -443,7 +471,7 @@ impl Project {
         self.source = None;
         if !self.changes.listed(path, self.since) {
             self.since = false;
-            self.layout = ReviewLayout::new(&self.changes, false);
+            self.layout = ReviewLayout::new(&self.changes, false, self.focus_topics.as_ref());
         }
         self.selected = Some(path.to_string());
         if self.focused {
@@ -526,7 +554,7 @@ impl Project {
     pub fn rebuild(&mut self) {
         self.source = None;
         self.hunk = None;
-        self.layout = ReviewLayout::new(&self.changes, self.since);
+        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
         let target = self
             .selected
             .as_deref()
@@ -550,6 +578,7 @@ pub struct Section {
 
 #[derive(Default)]
 pub struct ReviewLayout {
+    pub topic_counts: BTreeMap<Topic, usize>,
     pub agent_count: usize,
     pub picks: Vec<Pick>,
     pub every: Vec<Pick>,
@@ -582,18 +611,23 @@ impl ReviewLayout {
             .map(|s| (s.path.as_str(), s.start))
             .collect()
     }
-    fn new(changes: &Changeset, since: bool) -> Self {
-        let mut layout = Self {
-            picks: shortlist(changes, since),
-            ..Default::default()
+    fn update_picks(&mut self, changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) {
+        self.picks = match topics {
+            Some(selected) => topic_picks(changes, since, selected),
+            None => shortlist(changes, since),
         };
-        layout.agent_count = layout.picks.partition_point(|p| {
+        self.agent_count = self.picks.partition_point(|p| {
             changes
                 .diff(&p.path, since)
                 .blocks
                 .get(p.block)
                 .is_some_and(|step| !step.notes.is_empty())
         });
+    }
+
+    fn new(changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) -> Self {
+        let mut layout = Self::default();
+        layout.update_picks(changes, since, topics);
         let mut width = 0;
         for file in changes.files() {
             let status = changes.status(&file.path);
@@ -611,6 +645,9 @@ impl ReviewLayout {
                 continue;
             }
             let diff = changes.diff(&file.path, since);
+            for topic in diff.blocks.iter().flat_map(|block| &block.topics) {
+                *layout.topic_counts.entry(*topic).or_default() += 1;
+            }
             layout
                 .every
                 .extend((0..diff.blocks.len().max(1)).map(|block| Pick {
@@ -652,6 +689,38 @@ impl ReviewLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topic_changes_keep_review_marks_and_the_full_diff() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        std::fs::write(dir.path().join("app.css"), ".title { color: blue; }")?;
+        std::fs::write(dir.path().join("sum.rs"), "let total = first + second;")?;
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        let full = project.layout.every.clone();
+        assert_eq!(project.layout.topic_counts.get(&Topic::Ui), Some(&1));
+        assert!(project.picks().is_empty());
+        project.set_focus_topics(Some(BTreeSet::from([Topic::Ui])));
+        assert_eq!(project.selected.as_deref(), Some("app.css"));
+        assert_eq!(project.picks().len(), 1);
+        assert_eq!(project.layout.markable, 2);
+        project.mark("app.css");
+        assert!(project.picks().is_empty());
+        project.set_focus_topics(Some(BTreeSet::from([Topic::Ui, Topic::Math])));
+        assert_eq!(project.selected.as_deref(), Some("sum.rs"));
+        assert_eq!(project.changes.status("app.css"), ReviewStatus::Reviewed);
+        project.since = false;
+        project.rebuild();
+        assert_eq!(project.picks().len(), 2);
+        project.set_focus_topics(None);
+        assert!(project.picks().is_empty());
+        assert_eq!(project.layout.every, full);
+        assert_eq!(project.layout.reviewed, 1);
+        Ok(())
+    }
 
     #[test]
     fn agent_choices_and_independent_checks_are_separate_and_fall_back() {

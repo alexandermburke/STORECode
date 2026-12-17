@@ -91,7 +91,13 @@ impl Workspace {
                     if let Some((line, _)) = block.notes.first() {
                         format!("Line {line}")
                     } else {
-                        format!("{} · Step {}", block.label, step + 1)
+                        let label = p
+                            .focus_topics
+                            .as_ref()
+                            .filter(|_| !p.expanded)
+                            .and_then(|selected| block.topics.iter().find(|t| selected.contains(t)))
+                            .map_or(block.label, |topic| topic.label());
+                        format!("{label} · Step {}", step + 1)
                     }
                 })
                 .unwrap_or_default()
@@ -749,10 +755,18 @@ impl Workspace {
                 .rounded(px(6.))
                 .text_xs()
                 .bg(rgb(theme::SURFACE))
-                .child(div().flex_1().child(format!(
-                    "Mark {count} file{} reviewed?",
-                    if count == 1 { "" } else { "s" }
-                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(if p.focused && p.focus_topics.is_some() {
+                            format!("Mark all {count} files, including changes outside Focus?")
+                        } else {
+                            format!(
+                                "Mark {count} file{} reviewed?",
+                                if count == 1 { "" } else { "s" }
+                            )
+                        }),
+                )
                 .child(
                     button("Mark all", false)
                         .h(px(22.))
@@ -913,6 +927,9 @@ impl Workspace {
         );
         bar = bar
             .children(self.unsaved_button(cx))
+            .when(!orchestrate && p.focused && p.source.is_none(), |bar| {
+                bar.child(self.focus_topics_button(compact, cx))
+            })
             .child(modes)
             .child(self.settings_button(cx));
         div().flex_none().child(bar).children(secondary)

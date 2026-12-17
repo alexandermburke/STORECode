@@ -14,7 +14,7 @@ use store_code_core::{document::untracked, review::ReviewStatus};
 use store_code_git::{
     changeset::Changeset,
     diff::DiffLine,
-    plan::{file_level, shortlist},
+    plan::{file_level, shortlist, topic_picks},
     source_text::{SaveOutcome, SourceText},
     Repo,
 };
@@ -406,8 +406,9 @@ impl Workspace {
                 return Ok(ready(state));
             }
             let changes = current.changes.clone();
+            let topics = current.focus_topics.clone();
             return Ok(Box::new(move || {
-                state["review"] = review(&changes);
+                state["review"] = review(&changes, topics.as_ref());
                 Ok(state)
             }));
         }
@@ -523,7 +524,10 @@ impl Workspace {
     }
 }
 
-fn review(changes: &Changeset) -> Value {
+fn review(
+    changes: &Changeset,
+    topics: Option<&std::collections::BTreeSet<store_code_git::topics::Topic>>,
+) -> Value {
     let files: Vec<_> = changes
         .files()
         .iter()
@@ -536,11 +540,15 @@ fn review(changes: &Changeset) -> Value {
           "priority":file_level(path,&diff.blocks).label()})
         })
         .collect();
-    let focus: Vec<_> = shortlist(changes, true)
+    let focus: Vec<_> = match topics {
+        Some(selected) => topic_picks(changes, true, selected),
+        None => shortlist(changes, true),
+    }
         .into_iter()
         .map(|p| {
             let step = &changes.diff(&p.path, true).blocks[p.block];
-            json!({"path":p.path,"block":p.block,"question":step.question,"label":step.label,"priority":step.level().label()})
+            let (label, question) = step.focus_prompt(topics);
+            json!({"path":p.path,"block":p.block,"question":question,"label":label,"priority":step.level().label()})
         })
         .collect();
     json!({"files":files,"focus":focus,"unchanged":changes.unchanged})
@@ -686,7 +694,7 @@ mod tests {
                 "projects":[{"id":project,"name":"Test","branch":"main","pending":0}],
                 "revision":revision,"active":project,"base":"test","loading":false,
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
-                "review":review(&Changeset::default())
+                "review":review(&Changeset::default(), None)
             });
             // Older desktops omit usage. Test both formats.
             if matches!(revision, 7 | 71) {

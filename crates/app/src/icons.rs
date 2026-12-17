@@ -19,6 +19,7 @@ icon_assets!(
         FileTerminal,
         Database,
         GitBranch,
+        ListFilter,
         Pencil,
         Settings,
         Undo2,
@@ -122,6 +123,7 @@ mod tests {
             .map(|k| file_icon(k).0)
             .chain([folder_icon(true), folder_icon(false)])
             .chain([
+                IconName::ListFilter,
                 IconName::Undo2,
                 IconName::Redo2,
                 IconName::CloudCheck,

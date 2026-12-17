@@ -23,6 +23,7 @@ pub mod source_text;
 mod steps;
 pub mod surround;
 mod test_context;
+pub mod topics;
 pub mod watch;
 
 pub use review::ReviewFile;

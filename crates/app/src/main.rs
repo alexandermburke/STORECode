@@ -108,6 +108,7 @@ struct Workspace {
     marking_all: Option<usize>,
     settings: Settings,
     settings_open: bool,
+    topics_open: bool,
     context_slider: Entity<component::slider::SliderState>,
     lotus_tick: usize,
     stage: sketch::Stage,
@@ -139,6 +140,7 @@ impl Workspace {
                 .into_iter()
                 .map(|path| Project {
                     context,
+                    focus_topics: last.settings.focus_topics.clone(),
                     ..Project::new(path)
                 })
                 .collect(),
@@ -157,6 +159,7 @@ impl Workspace {
             marking_all: None,
             settings: last.settings,
             settings_open: false,
+            topics_open: false,
             context_slider,
             pictures: Vec::new(),
             lotus_tick: 0,

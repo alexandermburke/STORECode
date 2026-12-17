@@ -24,7 +24,7 @@ impl Workspace {
         let since = p.since;
         let block = p.block;
         let version = p.mark_generation;
-        let expanded = p.expanded;
+        let expanded = p.show_full_step();
         let colors = self
             .settings
             .syntax
@@ -259,6 +259,7 @@ impl Workspace {
                             select_project(&mut this.projects, path, this.settings.context);
                         this.active = index;
                         if refresh {
+                            this.projects[index].focus_topics = this.settings.focus_topics.clone();
                             this.refresh(index, cx);
                         }
                     }
