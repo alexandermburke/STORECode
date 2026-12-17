@@ -337,10 +337,12 @@ cargo fmt --all
 
 <div align="center">
 
+<a href="https://storestoragemanagement.com/">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/images/store-white.png">
-  <img src=".github/images/store-black.png" width="160" alt="STORE">
+  <img src=".github/images/store-black.png" width="160" alt="STORE Management website">
 </picture>
+</a>
 
 © STORE Management LLC. Released under the [MIT License](LICENSE).
 Code in `vendor` keeps its own license. The STORE name and logo are not included.
