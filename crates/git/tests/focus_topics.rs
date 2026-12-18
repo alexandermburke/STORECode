@@ -81,6 +81,53 @@ fn topics_follow_the_edits_and_keep_test_data_separate() -> Result<()> {
 }
 
 #[test]
+fn copy_edits_and_markdown_stay_out_of_every_topic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = Repo::init_empty(dir.path())?;
+    let write = |path: &str, text: &str| fs::write(dir.path().join(path), text);
+    write(
+        "view.rs",
+        "fn view() {\n    button(\"Save changes\", false);\n}\n",
+    )?;
+    write("keys.rs", "fn key() {\n    get(\"user_id\");\n}\n")?;
+    write("README.md", "Use fetch(url) to load data.\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-qm",
+        "base",
+    ])?;
+    write(
+        "view.rs",
+        "fn view() {\n    button(\"Save your work\", false); // reworded\n}\n",
+    )?;
+    write("keys.rs", "fn key() {\n    get(\"account_id\");\n}\n")?;
+    write("README.md", "Use fetch(url) and await it to load data.\n")?;
+    let mut review = Changeset::default();
+    review.refresh(repo.root(), "HEAD")?;
+    let all = BTreeSet::from(Topic::ALL);
+    let picks = topic_picks(&review, true, &all);
+    assert_eq!(picks.len(), 1, "{picks:?}");
+    assert_eq!(picks[0].path, "keys.rs");
+    for path in ["view.rs", "README.md"] {
+        assert!(
+            review
+                .diff(path, true)
+                .blocks
+                .iter()
+                .all(|b| !b.worth_focus()),
+            "{path}"
+        );
+    }
+    assert!(review.diff("keys.rs", true).blocks[0].worth_focus());
+    Ok(())
+}
+
+#[test]
 fn topic_union_includes_every_match_once_and_respects_review_state() -> Result<()> {
     use Topic::*;
     let dir = tempfile::tempdir()?;

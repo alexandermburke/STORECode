@@ -43,6 +43,11 @@ impl Level {
     }
 }
 
+/// Docs, lockfiles and generated files.
+pub fn deferred(path: &str) -> bool {
+    classify(path, &[]).deferred
+}
+
 /// Highest priority in the file.
 pub fn file_level(path: &str, steps: &[Step]) -> Level {
     let steps = steps.iter().map(Step::level).min();
@@ -60,6 +65,11 @@ impl Step {
             }
         }
         (self.label, self.question)
+    }
+
+    /// Docs, generated files, comments and copy edits stay out of Focus.
+    pub fn worth_focus(&self) -> bool {
+        self.decision || !self.notes.is_empty() || !self.topics.is_empty()
     }
 
     /// Agent picks always get high priority.
@@ -107,7 +117,7 @@ pub(crate) fn build_steps(
             for (row, pair) in rows.iter().enumerate() {
                 // A new trailing newline can repeat the declaration.
                 let formatting = matches!((pair.before.map(|i| &slice[i]), pair.after.map(|i| &slice[i])),
-                    (Some(DiffLine::Removed {text: a, ..}), Some(DiffLine::Added {text: b, ..})) if a.trim() == b.trim());
+                    (Some(DiffLine::Removed {text: a, ..}), Some(DiffLine::Added {text: b, ..})) if a.trim() == b.trim() || crate::topics::cosmetic(a, b));
                 let mut check = |text: &str| {
                     if formatting {
                         return;

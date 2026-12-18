@@ -86,6 +86,103 @@ impl Topic {
     }
 }
 
+/// Split code from string literals and drop a trailing comment.
+fn split_literals(line: &str) -> (String, Vec<&str>) {
+    let bytes = line.as_bytes();
+    let (mut code, mut literals, mut start, mut i) = (String::new(), Vec::new(), 0, 0);
+    while i < bytes.len() {
+        let c = bytes[i];
+        let prev = i.checked_sub(1).map(|p| bytes[p]);
+        if line[i..].starts_with("//")
+            || (c == b'#' && prev.is_none_or(|p| p == b' ') && bytes.get(i + 1) == Some(&b' '))
+        {
+            break;
+        }
+        // Skip Rust lifetimes like &'a and <'a>.
+        let quote = matches!(c, b'"' | b'`')
+            || (c == b'\''
+                && prev.is_none_or(|p| {
+                    !p.is_ascii_alphanumeric() && !matches!(p, b'&' | b'<' | b'_')
+                }));
+        if quote {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != c {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            if j < bytes.len() {
+                code.push_str(&line[start..=i]);
+                literals.push(&line[i + 1..j]);
+                start = j;
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    code.push_str(&line[start..i]);
+    (code.split_whitespace().collect(), literals)
+}
+
+/// Text a person reads, not a key, path, query or markup.
+fn prose(text: &str, ui: bool) -> bool {
+    let mut plain = String::new();
+    let mut rest = text;
+    // Keep format placeholders like {} and {count}.
+    while let Some(open) = rest.find('{') {
+        plain.push_str(&rest[..open]);
+        match rest[open..].find('}') {
+            Some(close)
+                if rest[open + 1..open + close]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '?' | '.')) =>
+            {
+                rest = &rest[open + close + 1..];
+            }
+            _ => return false,
+        }
+    }
+    plain.push_str(rest);
+    let lower = plain.trim_start().to_ascii_lowercase();
+    plain.chars().any(char::is_alphabetic)
+        && (ui || plain.trim().contains(' '))
+        && !plain.contains(['{', '}', '/', '\\', '=', '<', '>', '$', '%', ';', '|', '@'])
+        && ![
+            "select ", "insert ", "update ", "delete ", "create ", "alter ", "drop ", "with ",
+        ]
+        .iter()
+        .any(|k| lower.starts_with(k))
+}
+
+/// A paired edit that only changes comments, spacing or user-facing text.
+pub(crate) fn cosmetic(before: &str, after: &str) -> bool {
+    let (code_a, text_a) = split_literals(before);
+    let (code_b, text_b) = split_literals(after);
+    if code_a != code_b || text_a.len() != text_b.len() {
+        return false;
+    }
+    let lower = code_b.to_ascii_lowercase();
+    let ui = [
+        "button",
+        "label",
+        "child(",
+        "text(",
+        "title",
+        "tooltip",
+        "placeholder",
+        "heading",
+        "caption",
+        "hint",
+        "toast",
+        "message",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    text_a
+        .iter()
+        .zip(&text_b)
+        .all(|(a, b)| a == b || (prose(a, ui) && prose(b, ui)))
+}
+
 #[derive(Default)]
 pub(crate) struct Matches {
     hits: [bool; Topic::ALL.len()],
@@ -272,5 +369,55 @@ impl Matches {
             .into_iter()
             .filter(|topic| self.hits[*topic as usize])
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cosmetic;
+
+    #[test]
+    fn copy_comment_and_spacing_edits_are_cosmetic() {
+        for (a, b) in [
+            (
+                r#".child("Show all steps")"#,
+                r#".child("Show every step")"#,
+            ),
+            (r#"button("Save", false)"#, r#"button("Submit", false)"#),
+            ("let x = 1; // old note", "let x  =  1; // new note"),
+            (
+                r#"format!("Step {} of {}", i, n)"#,
+                r#"format!("Match {} of {}", i, n)"#,
+            ),
+            ("msg = 'Try again later'", "msg = 'Please try again'"),
+            (
+                "throw new Error(`Could not save the file`)",
+                "throw new Error(`Saving failed`)",
+            ),
+        ] {
+            assert!(cosmetic(a, b), "{a} -> {b}");
+        }
+    }
+
+    #[test]
+    fn code_keys_queries_and_paths_are_not_cosmetic() {
+        for (a, b) in [
+            ("let total = a + b;", "let total = a - b;"),
+            (r#"get("user_id")"#, r#"get("account_id")"#),
+            (r#"fetch("/api/v1/orders")"#, r#"fetch("/api/v2/orders")"#),
+            (
+                r#"query("SELECT id FROM users")"#,
+                r#"query("SELECT id FROM admins")"#,
+            ),
+            (r#"role == "admin""#, r#"role == "owner""#),
+            (r#"label("Save")"#, r#"label("Save", true)"#),
+            (r#"button("{name}")"#, r#"button("{name} {")"#),
+            (
+                "fn f<'a>(x: &'a str) -> u8 { 1 }",
+                "fn f<'a>(x: &'a str) -> u8 { 2 }",
+            ),
+        ] {
+            assert!(!cosmetic(a, b), "{a} -> {b}");
+        }
     }
 }

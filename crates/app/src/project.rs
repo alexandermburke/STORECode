@@ -6,7 +6,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 use store_code_core::review::ReviewStatus;
-use store_code_git::plan::{shortlist, topic_picks, Pick};
+use store_code_git::plan::{deferred, shortlist, topic_picks, Pick};
 use store_code_git::topics::Topic;
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 use store_code_git::{related::Related, surround};
@@ -648,12 +648,18 @@ impl ReviewLayout {
             for topic in diff.blocks.iter().flat_map(|block| &block.topics) {
                 *layout.topic_counts.entry(*topic).or_default() += 1;
             }
-            layout
-                .every
-                .extend((0..diff.blocks.len().max(1)).map(|block| Pick {
-                    path: file.path.clone(),
-                    block,
-                }));
+            // Show all steps still skips docs, comments and copy edits.
+            let blocks: Vec<usize> = if diff.blocks.is_empty() {
+                (!deferred(&file.path)).then_some(0).into_iter().collect()
+            } else {
+                (0..diff.blocks.len())
+                    .filter(|&b| diff.blocks[b].worth_focus())
+                    .collect()
+            };
+            layout.every.extend(blocks.into_iter().map(|block| Pick {
+                path: file.path.clone(),
+                block,
+            }));
             let start = layout.rows;
             if diff.hunk_rows.is_empty() {
                 layout.headers.push(start + 1);
@@ -696,11 +702,15 @@ mod tests {
         let repo = store_code_git::Repo::init_empty(dir.path())?;
         std::fs::write(dir.path().join("app.css"), ".title { color: blue; }")?;
         std::fs::write(dir.path().join("sum.rs"), "let total = first + second;")?;
+        std::fs::write(dir.path().join("notes.md"), "# Notes\nlet total = 1;")?;
         let mut changes = Changeset::default();
         changes.refresh(dir.path(), "HEAD")?;
         let mut project = Project::new(repo.root().to_owned());
         project.publish(changes);
         let full = project.layout.every.clone();
+        // Markdown never enters Focus, even under Show all steps.
+        assert!(full.iter().all(|pick| pick.path != "notes.md"));
+        assert_eq!(full.len(), 2);
         assert_eq!(project.layout.topic_counts.get(&Topic::Ui), Some(&1));
         assert!(project.picks().is_empty());
         project.set_focus_topics(Some(BTreeSet::from([Topic::Ui])));
