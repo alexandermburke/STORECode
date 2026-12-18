@@ -12,6 +12,8 @@ use store_code_core::review::ReviewFile;
 
 const MAX_RECORD: usize = 4 * 1024 * 1024;
 const MAX_LOG: usize = 16 * 1024;
+/// Match the team goal limit. Agents read long goals from the relay.
+const MAX_GOAL: usize = 64 * 1024;
 const USAGE: &str = "store-code review --base REVISION goal TEXT | walkthrough TEXT | check -- PROGRAM ARGS... | record-edit PATH TOOL_EVENT_ID";
 type Hash = [u8; 32];
 
@@ -283,8 +285,8 @@ fn execute(repo: &Repo, base: &str, args: &[String], agent: Option<&str>) -> Res
 
 pub fn save_text(root: &Path, base: &str, goal: &str, walkthrough: &str) -> Result<()> {
     ensure!(
-        goal.len() <= 8192 && walkthrough.len() <= 8192,
-        "Use up to 8192 bytes per field"
+        goal.len() <= MAX_GOAL && walkthrough.len() <= 8192,
+        "Use up to 64 KiB for the goal and 8192 bytes for the walkthrough"
     );
     let path = location(&Repo::discover(root)?, base)?;
     update(&path, |record| {
@@ -295,7 +297,7 @@ pub fn save_text(root: &Path, base: &str, goal: &str, walkthrough: &str) -> Resu
 
 /// Update just the goal to preserve concurrent walkthrough edits.
 pub fn save_goal(root: &Path, base: &str, goal: &str) -> Result<()> {
-    ensure!(goal.len() <= 8192, "Use up to 8192 bytes for the goal");
+    ensure!(goal.len() <= MAX_GOAL, "Use up to 64 KiB for the goal");
     let path = location(&Repo::discover(root)?, base)?;
     update(&path, |record| record.goal = goal.to_owned())
 }
@@ -350,7 +352,12 @@ mod tests {
         let saved = load(&repo, &base, &[])?;
         assert_eq!(saved.goal, "team goal\nwith details");
         assert_eq!(saved.walkthrough, "what changed");
-        assert!(save_goal(dir.path(), &base, &"x".repeat(8193)).is_err());
+        // Long team goals still reach review notes.
+        let long = "x".repeat(MAX_GOAL);
+        save_goal(dir.path(), &base, &long)?;
+        assert_eq!(load(&repo, &base, &[])?.goal, long);
+        save_goal(dir.path(), &base, &saved.goal)?;
+        assert!(save_goal(dir.path(), &base, &"x".repeat(MAX_GOAL + 1)).is_err());
         assert_eq!(load(&repo, &base, &[])?.goal, saved.goal);
         Ok(())
     }

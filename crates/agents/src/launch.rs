@@ -32,7 +32,9 @@ pub fn prepare(
             !programs.contains(&Program::Shell),
             "Only agent sessions can join a team."
         );
-        Some(TeamPlan::new(goal, &names[0], &names[1..])?.prompts)
+        let plan = TeamPlan::new(goal, &names[0], &names[1..])?;
+        relay.set_goal(goal)?;
+        Some(plan.prompts)
     } else {
         ensure!(programs.len() == 1, "A team needs a goal.");
         None

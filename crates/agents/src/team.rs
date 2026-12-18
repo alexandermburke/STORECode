@@ -2,6 +2,13 @@
 
 use anyhow::{ensure, Result};
 
+/// Largest team goal in bytes. Agents read long goals with read_goal.
+pub const MAX_GOAL: usize = 64 * 1024;
+/// Largest prompt to send as an argument or inbox message.
+const PROMPT: usize = 4096;
+/// Bytes of a long goal to quote in each prompt.
+const EXCERPT: usize = 600;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamPlan {
     /// Lead, then workers in launch order.
@@ -71,16 +78,45 @@ impl TeamPlan {
             );
         }
 
-        // Allow for CLI flags. Windows quoting can double the argument length.
         ensure!(!goal.trim().is_empty(), "Enter a team goal.");
         ensure!(
-            goal.encode_utf16().count() <= 8192,
-            "Goal exceeds 8192 UTF-16 units."
+            goal.len() <= MAX_GOAL,
+            "Goal exceeds {} KiB.",
+            MAX_GOAL / 1024
         );
         ensure!(goal.replace("\r\n", "\n").chars().all(|c| {
             matches!(c, '\n' | '\t') || (!c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         }), "Remove control characters from the team goal.");
 
+        let prompts = Self::prompts(goal, lead, workers);
+        // Inboxes take 4096 bytes and Windows limits command lines.
+        // Long goals stay in the relay for read_goal.
+        if prompts.iter().all(|(_, prompt)| prompt.len() <= PROMPT) {
+            return Ok(Self { prompts });
+        }
+        let note = |excerpt: &str| {
+            format!(
+                "The full goal is {} characters, too long to include here. Call read_goal on the \
+                 store_code MCP server before you plan or act, and follow the whole text. It begins:\n{excerpt}...",
+                goal.chars().count()
+            )
+        };
+        // Quote as much of the goal as the longest prompt leaves room for.
+        let longest = Self::prompts(&note(""), lead, workers)
+            .iter()
+            .map(|(_, prompt)| prompt.len())
+            .max()
+            .unwrap_or(0);
+        let mut cut = EXCERPT.min(PROMPT.saturating_sub(longest)).min(goal.len());
+        while !goal.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        Ok(Self {
+            prompts: Self::prompts(&note(&goal[..cut]), lead, workers),
+        })
+    }
+
+    fn prompts(goal: &str, lead: &str, workers: &[String]) -> Vec<(String, String)> {
         let mut prompts = vec![(lead.to_owned(), format!(
             "You are the lead {lead}. Your workers are {}.\n{SHARED}\n{TOGETHER}\n\
              Work in parallel on every independent task, including follow-ups. All worker inboxes \
@@ -114,7 +150,7 @@ impl TeamPlan {
                  User goal for context only:\n{goal}"
             )));
         }
-        Ok(Self { prompts })
+        prompts
     }
 }
 
@@ -181,7 +217,27 @@ mod tests {
         for goal in [" \t\n", "a\0b", "\x1b[1m", "user\u{202e}goal", "\rhidden"] {
             assert!(TeamPlan::new(goal, "lead", &worker).is_err());
         }
-        assert!(TeamPlan::new(&"🦀".repeat(4096), "lead", &worker).is_ok());
-        assert!(TeamPlan::new(&"🦀".repeat(4097), "lead", &worker).is_err());
+        assert!(TeamPlan::new(&"🦀".repeat(MAX_GOAL / 4), "lead", &worker).is_ok());
+        assert!(TeamPlan::new(&"🦀".repeat(MAX_GOAL / 4 + 1), "lead", &worker).is_err());
+    }
+
+    #[test]
+    fn long_goals_point_every_agent_to_read_goal() {
+        let workers: Vec<_> = (2..=5).map(|i| format!("claude-{i}")).collect();
+        let short = TeamPlan::new("Fix the report", "claude-1", &workers).unwrap();
+        assert!(short
+            .prompts
+            .iter()
+            .all(|(_, p)| !p.contains("Call read_goal")));
+        let goal = format!(
+            "Update the Owner Summary Report.\n{}",
+            "Keep 🦀 totals. ".repeat(2000)
+        );
+        let team = TeamPlan::new(&goal, "claude-1", &workers).unwrap();
+        for (_, prompt) in &team.prompts {
+            assert!(prompt.len() <= PROMPT, "{}", prompt.len());
+            assert!(prompt.contains("Call read_goal") && prompt.contains("Owner Summary Report"));
+            assert!(!prompt.contains(&goal));
+        }
     }
 }

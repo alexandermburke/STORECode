@@ -34,6 +34,8 @@ pub enum Command {
     Report {
         status: Status,
     },
+    /// Read the full team goal. Long goals don't fit in a prompt or message.
+    Goal,
 }
 
 /// Self-reported agent status.
@@ -189,6 +191,9 @@ pub struct Snapshot {
     /// Last read message ID per connected peer. Only the reviewer sees it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub read: BTreeMap<String, u64>,
+    /// Only set when an agent asks for the goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -261,6 +266,7 @@ struct State {
     last_id: u64,
     statuses: BTreeMap<String, Status>,
     status_revision: u64,
+    goal: String,
 }
 
 impl State {
@@ -285,6 +291,7 @@ impl State {
         let visible = |m: &Message| m.id > peer.joined_after && (m.to == *id || m.to == "all");
         let mut statuses = BTreeMap::new();
         let mut read_upto = None;
+        let mut goal = None;
         let messages = match request.command {
             Command::List => {
                 // The relay token determines the role. Ignore reports predating this team.
@@ -299,6 +306,10 @@ impl State {
                         }
                     }
                 }
+                Vec::new()
+            }
+            Command::Goal => {
+                goal = Some(self.goal.clone());
                 Vec::new()
             }
             Command::Inbox { after } => {
@@ -375,6 +386,7 @@ impl State {
             peers: self.peers(),
             messages,
             statuses,
+            goal,
             ..Default::default()
         })
     }
@@ -393,6 +405,7 @@ impl State {
             statuses: self.statuses.clone(),
             status_revision: self.status_revision,
             read: self.read_marks(),
+            goal: None,
         }
     }
 }
@@ -575,6 +588,15 @@ impl Relay {
         Ok(asked)
     }
 
+    /// Keep the latest team goal for `read_goal`.
+    pub fn set_goal(&self, goal: &str) -> Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?
+            .goal = goal.to_owned();
+        Ok(())
+    }
+
     /// Check the whole group first. Send assignments to inboxes only, never as keystrokes.
     pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<u64> {
         let plan = crate::team::TeamPlan::new(goal, lead, workers)?;
@@ -593,6 +615,7 @@ impl Relay {
                 "Shorten the team goal to fit the inbox."
             );
         }
+        state.goal = goal.to_owned();
         for (to, body) in plan.prompts {
             state.handle(Request {
                 token: token.clone(),
@@ -715,6 +738,21 @@ mod tests {
         let port = env[PORT].parse()?;
         let token = env[TOKEN].clone();
         Ok(move |command| exchange(port, token.clone(), command))
+    }
+
+    #[test]
+    fn agents_read_the_whole_goal_over_loopback() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let lead = client(&relay, "claude-1")?;
+        assert_eq!(lead(Command::Goal)?.goal.as_deref(), Some(""));
+        let goal = "Update the report. ".repeat(4000);
+        relay.set_goal(&goal)?;
+        let reply = lead(Command::Goal)?;
+        assert_eq!(reply.goal.as_deref(), Some(goal.as_str()));
+        assert!(reply.messages.is_empty());
+        // Other requests don't carry the goal.
+        assert_eq!(lead(Command::List)?.goal, None);
+        Ok(())
     }
 
     fn send(to: &str, body: &str, reply_to: Option<u64>) -> Command {
