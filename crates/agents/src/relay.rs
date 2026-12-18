@@ -181,7 +181,7 @@ impl Status {
 pub struct Snapshot {
     pub peers: Vec<String>,
     pub messages: Vec<Message>,
-    /// Latest report per agent. Only the reviewer sees it.
+    /// All reports for the reviewer, current worker reports for the team lead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub statuses: BTreeMap<String, Status>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -205,6 +205,9 @@ pub struct Message {
     pub to: String,
     pub body: String,
     pub reply_to: Option<u64>,
+    /// Copies of one reviewer message share this ID but keep separate reply IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<u64>,
 }
 
 fn local_zone() -> &'static jiff::tz::TimeZone {
@@ -244,8 +247,15 @@ struct Peer {
     read: u64,
 }
 
+struct TeamScope {
+    lead: String,
+    workers: Vec<String>,
+    since: u64,
+}
+
 #[derive(Default)]
 struct State {
+    team: Option<TeamScope>,
     peers: BTreeMap<String, Peer>,
     messages: VecDeque<Message>,
     last_id: u64,
@@ -254,6 +264,14 @@ struct State {
 }
 
 impl State {
+    fn begin_team(&mut self, lead: &str, workers: &[String]) {
+        self.team = Some(TeamScope {
+            lead: lead.to_owned(),
+            workers: workers.to_vec(),
+            since: self.status_revision,
+        });
+    }
+
     fn peers(&self) -> Vec<String> {
         self.peers.keys().cloned().collect()
     }
@@ -265,9 +283,24 @@ impl State {
             .find(|(_, peer)| peer.token == request.token)
             .context("Invalid or expired relay token")?;
         let visible = |m: &Message| m.id > peer.joined_after && (m.to == *id || m.to == "all");
+        let mut statuses = BTreeMap::new();
         let mut read_upto = None;
         let messages = match request.command {
-            Command::List => Vec::new(),
+            Command::List => {
+                // The relay token determines the role. Ignore reports predating this team.
+                if let Some(team) = self.team.as_ref().filter(|team| team.lead == *id) {
+                    for worker in &team.workers {
+                        if let Some(report) = self
+                            .statuses
+                            .get(worker)
+                            .filter(|s| s.revision > team.since)
+                        {
+                            statuses.insert(worker.clone(), report.clone());
+                        }
+                    }
+                }
+                Vec::new()
+            }
             Command::Inbox { after } => {
                 let found: Vec<_> = self
                     .messages
@@ -301,6 +334,7 @@ impl State {
                 self.last_id += 1;
                 let message = Message {
                     id: self.last_id,
+                    batch: None,
                     sent_at_ms: Some(jiff::Timestamp::now().as_millisecond()),
                     from: id.clone(),
                     to,
@@ -340,6 +374,7 @@ impl State {
         Ok(Snapshot {
             peers: self.peers(),
             messages,
+            statuses,
             ..Default::default()
         })
     }
@@ -427,6 +462,27 @@ impl Relay {
     pub fn unregister(&self, id: &str) {
         if let Ok(mut state) = self.state.lock() {
             state.peers.remove(id);
+            if let Some(team) = &mut state.team {
+                if team.lead == id {
+                    state.team = None;
+                } else {
+                    team.workers.retain(|worker| worker != id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn begin_team(&self, lead: &str, workers: &[String]) -> Result<()> {
+        self.state
+            .lock()
+            .map_err(|_| anyhow!("Relay unavailable"))?
+            .begin_team(lead, workers);
+        Ok(())
+    }
+
+    pub fn end_team(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.team = None;
         }
     }
 
@@ -475,6 +531,7 @@ impl Relay {
                 "Session {name} is no longer connected."
             );
         }
+        let batch = (to.len() > 1).then_some(state.last_id + 1);
         let mut sent = BTreeMap::new();
         for name in to {
             state.handle(Request {
@@ -485,6 +542,9 @@ impl Relay {
                     reply_to: None,
                 },
             })?;
+            if let Some(message) = state.messages.back_mut() {
+                message.batch = batch;
+            }
             sent.insert(name.clone(), state.last_id);
         }
         Ok(sent)
@@ -516,7 +576,7 @@ impl Relay {
     }
 
     /// Check the whole group first. Send assignments to inboxes only, never as keystrokes.
-    pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<()> {
+    pub fn coordinate(&self, goal: &str, lead: &str, workers: &[String]) -> Result<u64> {
         let plan = crate::team::TeamPlan::new(goal, lead, workers)?;
         let token = self.reviewer.as_ref().context("Missing reviewer")?;
         let mut state = self
@@ -543,7 +603,9 @@ impl Relay {
                 },
             })?;
         }
-        Ok(())
+        state.begin_team(lead, workers);
+        // Keep prior sessions and role setup prompts out of team chat.
+        Ok(state.last_id)
     }
 
     pub fn snapshot_if_changed(&self, previous: &Snapshot) -> Option<Snapshot> {
@@ -661,6 +723,37 @@ mod tests {
             body: body.into(),
             reply_to,
         }
+    }
+
+    #[test]
+    fn only_the_current_lead_can_read_its_workers_current_reports() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let lead = client(&relay, "lead")?;
+        let worker = client(&relay, "worker")?;
+        let other = client(&relay, "other")?;
+        let update = || Command::Report {
+            status: report(AgentState::Working, "Checking totals"),
+        };
+        worker(update())?;
+        let after = relay.coordinate("Review", "lead", &["worker".into()])?;
+        assert_eq!(after, 2);
+        assert!(lead(Command::List)?.statuses.is_empty());
+        worker(update())?;
+        other(update())?;
+        let reports = lead(Command::List)?;
+        assert_eq!(reports.statuses.len(), 1);
+        assert_eq!(reports.statuses["worker"].activity, "Checking totals");
+        assert!(reports.read.is_empty() && reports.messages.is_empty());
+        assert!(worker(Command::List)?.statuses.is_empty());
+        assert!(other(Command::List)?.statuses.is_empty());
+        relay.end_team();
+        assert!(lead(Command::List)?.statuses.is_empty());
+        relay.coordinate("Review", "lead", &["worker".into()])?;
+        worker(update())?;
+        relay.unregister("lead");
+        let replacement = client(&relay, "lead")?;
+        assert!(replacement(Command::List)?.statuses.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -807,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_are_per_sender_validated_and_reviewer_only() -> Result<()> {
+    fn reports_are_private_outside_teams() -> Result<()> {
         let relay = Relay::for_workspace()?;
         let a = client(&relay, "a")?;
         let b = client(&relay, "b")?;
@@ -844,7 +937,7 @@ mod tests {
         assert!(latest.statuses["a"].plan.is_empty());
         assert_eq!(latest.statuses["b"].revision, 2);
         assert_eq!(latest.status_revision, 3);
-        // Agents can't see other agents' reports.
+        // Independent sessions cannot read each other's reports.
         assert!(b(Command::List)?.statuses.is_empty());
         for bad in [
             report(AgentState::NeedsInput, "Need a decision"),
@@ -872,6 +965,7 @@ mod tests {
         assert_eq!((ids["a"], ids["b"]), (1, 2));
         let before = relay.try_snapshot().unwrap();
         assert_eq!(before.messages.len(), 2);
+        assert!(before.messages.iter().all(|m| m.batch == Some(1)));
         assert_eq!((before.read["a"], before.read["b"]), (0, 0));
         assert!(before.messages.iter().all(|m| m.to != "shell-3"));
         let inbox = a(Command::Inbox { after: 0 })?;

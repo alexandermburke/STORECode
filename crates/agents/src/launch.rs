@@ -38,7 +38,7 @@ pub fn prepare(
         None
     };
     let mut prepared: Vec<Prepared> = Vec::new();
-    for (i, name) in names.into_iter().enumerate() {
+    for (i, name) in names.iter().cloned().enumerate() {
         let mut env = match relay.register(&name) {
             Ok(e) => e,
             Err(e) => {
@@ -58,6 +58,9 @@ pub fn prepare(
         let command =
             programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()), access);
         prepared.push(Prepared { name, command, env });
+    }
+    if prompts.is_some() {
+        relay.begin_team(&names[0], &names[1..])?;
     }
     Ok(prepared)
 }

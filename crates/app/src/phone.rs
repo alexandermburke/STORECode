@@ -59,6 +59,13 @@ pub(crate) enum TeamIntent {
     Detach,
 }
 
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Audience {
+    Lead,
+    Team,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
@@ -96,6 +103,11 @@ enum Action {
     Team {
         control: u64,
         intent: TeamIntent,
+    },
+    TeamMessage {
+        control: u64,
+        audience: Audience,
+        body: String,
     },
     Terminal {
         name: String,
@@ -513,6 +525,13 @@ impl Workspace {
                 self.phone_launch(programs, goal, window, cx)?;
             }
             Action::Team { control, intent } => self.phone_team(control, intent, window, cx)?,
+            Action::TeamMessage {
+                control,
+                audience,
+                body,
+            } => {
+                self.phone_team_message(control, audience, body)?;
+            }
             Action::Terminal { name, text, key } => {
                 current.dock.phone_input(&name, text, key, cx)?
             }
@@ -697,7 +716,7 @@ mod tests {
                 "review":review(&Changeset::default(), None)
             });
             // Older desktops omit usage. Test both formats.
-            if matches!(revision, 7 | 71) {
+            if matches!(revision, 7 | 71 | 74 | 75) {
                 data["usage"] = json!([
                     {"name":"Claude","windows":[],"note":"Usage appears later"},
                     {"name":"Codex","windows":[{"label":"Weekly","used":21.0,"resets":"2h 0m"}],"note":null}
@@ -709,11 +728,24 @@ mod tests {
                     "progress":{"done":1,"total":4},"goal":"Test release","updated":"Last update just now",
                     "now":[{"name":"worker","task":"Run tests"}],"more":0
                 });
-                data["dock"]["team"] = if revision == 7 {
-                    json!({"id":41,"phase":"running","waiting":[]})
+                data["dock"]["team"] = if revision != 71 {
+                    json!({"id":41,"phase":"running","waiting":[],
+                           "chat":{"id":41,"after":2,"lead":"lead","members":["lead","worker"],
+                           "live":["lead","worker"]}})
                 } else {
                     json!({"id":42,"phase":"ready","waiting":[]})
                 };
+                if revision == 75 {
+                    data["dock"]["messages"] = json!([
+                        {"id":2,"from":"reviewer","to":"lead","body":"Role prompt"},
+                        {"id":3,"from":"lead","to":"worker","body":"Private assignment"},
+                        {"id":4,"from":"other","to":"reviewer","body":"Separate tab"},
+                        {"id":5,"from":"lead","to":"reviewer","body":"Worker is testing checkout."},
+                        {"id":6,"from":"reviewer","to":"lead","body":"Check totals","batch":6},
+                        {"id":7,"from":"reviewer","to":"worker","body":"Check totals","batch":6},
+                        {"id":8,"from":"worker","to":"reviewer","body":"Totals match.","reply_to":7}
+                    ]);
+                }
             }
             if revision == 5 || revision == 7 {
                 let status = if revision == 5 { "Pending" } else { "Changed" };
@@ -770,6 +802,29 @@ mod tests {
             .context("Client quit")?;
         respond(&rx2, 2, 6)?;
         respond(&rx, 1, 7)?;
+        for (recipient, revision) in [(super::Audience::Lead, 74), (super::Audience::Team, 75)] {
+            let call = receive(&rx)?;
+            ensure!(call.request.project == Some(1), "Wrong chat project");
+            let Action::TeamMessage {
+                control: 41,
+                audience,
+                body,
+            } = call.request.action
+            else {
+                bail!("Expected a team chat message");
+            };
+            assert_eq!(recipient, audience);
+            if audience == super::Audience::Lead {
+                assert!(body.contains("each agent"));
+            } else {
+                assert_eq!(body, "Check totals");
+            }
+            call.reply
+                .send(Ok(ready(serde_json::Value::Null)))
+                .ok()
+                .context("Client quit")?;
+            respond(&rx, 1, revision)?;
+        }
         for (id, revision) in [(41, 71), (42, 72)] {
             let action = receive(&rx)?;
             ensure!(action.request.project == Some(1), "Wrong team project");

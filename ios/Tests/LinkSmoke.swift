@@ -29,8 +29,10 @@ enum LinkSmoke {
   }
 
   @MainActor static func main() async throws {
-    let old = try JSONDecoder().decode(Message.self, from: Data(#"{"id":1,"from":"a","to":"b","body":"hello"}"#.utf8))
-    let timed = try JSONDecoder().decode(Message.self, from: Data(#"{"id":2,"from":"b","to":"a","body":"hi","sent_at_ms":1500}"#.utf8))
+    let old = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"id":1,"from":"a","to":"b","body":"hello"}"#.utf8))
+    let timed = try JSONDecoder().decode(
+      Message.self, from: Data(#"{"id":2,"from":"b","to":"a","body":"hi","sent_at_ms":1500}"#.utf8))
     precondition(old.sentAt == nil && timed.sentAt == Date(timeIntervalSince1970: 1.5))
     // Check Rust's QR output with Apple's scanner.
     func decodeQR() throws -> String {
@@ -128,6 +130,20 @@ enum LinkSmoke {
     guard let team = restored.state?.dock.team, team.phase == .running else {
       fatalError("Missing team")
     }
+    guard let chat = team.chat else { fatalError("Missing chat") }
+    let stale = await restored.send(
+      Command(op: "teamMessage", project: 1, body: "Stale", control: 40, audience: .lead))
+    precondition(!stale)
+    let brief = await restored.send(
+      Command(
+        op: "teamMessage", project: 1, body: TeamChat.briefing, control: chat.id, audience: .lead))
+    precondition(brief)
+    let broadcast = await restored.send(
+      Command(
+        op: "teamMessage", project: 1, body: "Check totals", control: chat.id, audience: .team))
+    precondition(broadcast)
+    let history = chat.conversation(in: restored.state!.dock.messages)
+    precondition(history.map(\.id) == [5, 6, 8] && history.last?.reply_to == 7)
     let asked = await restored.send(Command(op: "team", project: 1, control: team.id, intent: .ask))
     guard asked, let saving = restored.state?.dock.team, saving.phase == .ready,
       saving.id != team.id

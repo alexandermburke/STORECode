@@ -229,6 +229,15 @@ struct AgentsView: View {
   var body: some View {
     List {
       if let error = snapshot.dock.error { Text(error).foregroundStyle(.orange) }
+      if let chat = snapshot.dock.team?.chat {
+        Section {
+          NavigationLink {
+            TeamConversation(project: snapshot.active, run: chat.id)
+          } label: {
+            TeamChatPreview(chat: chat, messages: snapshot.dock.messages)
+          }
+        }
+      }
       if let outlook = snapshot.dock.outlook {
         Section("Status") { AgentSummary(outlook: outlook, teamGoal: snapshot.dock.goal) }
         if let result = outlook.result { FinalUpdateSection(result: result) }
@@ -238,6 +247,10 @@ struct AgentsView: View {
           Section("Working toward") { Text(running) }
         }
         if let team = snapshot.dock.team {
+          if team.chat == nil {
+            Text("Update STORE Code on the computer to enable team chat.")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
           TeamActions(project: snapshot.active, team: team).id(team.id)
         } else {
           Text("Update STORE Code on the computer to manage this team from iPhone.")
@@ -278,7 +291,12 @@ struct AgentsView: View {
           } label: {
             let report = snapshot.dock.statuses[agent.name]
             VStack(alignment: .leading, spacing: 5) {
-              Text(agent.name).font(.headline)
+              HStack {
+                Text(agent.name).font(.headline)
+                if agent.name == snapshot.dock.team?.chat?.lead {
+                  Text("Lead").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                }
+              }
               Text(report?.state.replacingOccurrences(of: "_", with: " ") ?? "Awaiting report")
                 .font(.caption.bold()).foregroundStyle(.secondary)
               if let report { Text(report.question ?? report.activity).font(.subheadline) }
@@ -310,7 +328,9 @@ struct AgentsView: View {
       if teamUsageAcknowledged {
         Text("Uses your configured CLI accounts and may incur charges.")
       } else {
-        Text("Team mode uses tokens faster because each agent works and coordinates with the team. Your configured CLI accounts may incur charges.")
+        Text(
+          "Team mode uses tokens faster because each agent works and coordinates with the team. Your configured CLI accounts may incur charges."
+        )
       }
     }
   }

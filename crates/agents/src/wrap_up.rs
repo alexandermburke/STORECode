@@ -87,6 +87,7 @@ mod tests {
         Message {
             id,
             sent_at_ms: None,
+            batch: None,
             from: from.into(),
             to: "reviewer".into(),
             body: body.into(),

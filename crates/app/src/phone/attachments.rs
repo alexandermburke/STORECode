@@ -34,7 +34,7 @@ pub(super) fn prepare(request: &mut Request, retained: usize) -> Result<Vec<Temp
         Action::Terminal { text, key, .. } if matches!(key.as_deref(), None | Some("enter")) => {
             text.get_or_insert_with(String::new)
         }
-        Action::Message { body, .. } => body,
+        Action::Message { body, .. } | Action::TeamMessage { body, .. } => body,
         Action::Launch {
             goal: Some(goal), ..
         } if !goal.trim().is_empty() => goal,

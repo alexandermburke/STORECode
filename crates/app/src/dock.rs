@@ -322,6 +322,8 @@ impl Workspace {
                             dock.team.ghost = None;
                             dock.team.running = Some(TeamRun {
                                 request: None,
+                                // These agents have fresh terminal IDs.
+                                after: 0,
                                 #[cfg(any(windows, target_os = "macos"))]
                                 id: getrandom::u64().expect("Team identity requires OS randomness"),
                                 owned: true,

@@ -84,6 +84,7 @@ struct Command: Encodable {
   var goal: String?
   var control: UInt64?
   var intent: TeamIntent?
+  var audience: TeamAudience?
   var images: [Data]?
 }
 
@@ -191,6 +192,33 @@ struct Saved: Decodable { let version: String }
 enum TeamIntent: String, Encodable {
   case ask, keep, confirm, force, detach
 }
+enum TeamAudience: String, Encodable {
+  case lead, team
+}
+struct TeamChat: Decodable, Identifiable {
+  let id, after: UInt64
+  let lead: String
+  let members, live: [String]
+
+  static let briefing =
+    "Give me a quick update. What is each agent doing, what has finished, what is blocked, and what do you need from me?"
+
+  func conversation(in messages: [Message]) -> [Message] {
+    var batches = Set<UInt64>()
+    return messages.filter { message in
+      guard message.id > after else { return false }
+      if message.from == "reviewer" && members.contains(message.to) {
+        // One team send creates a separate inbox ID for every recipient.
+        return message.batch.map { batches.insert($0).inserted } ?? true
+      }
+      return message.to == "reviewer" && members.contains(message.from)
+    }
+  }
+
+  func canSend(to audience: TeamAudience) -> Bool {
+    audience == .lead ? live.contains(lead) : !live.isEmpty
+  }
+}
 struct TeamControls: Decodable {
   enum Phase: String, Decodable {
     case running, attached, asking, busy, waiting, overdue, ready
@@ -198,6 +226,8 @@ struct TeamControls: Decodable {
   let id: UInt64
   let phase: Phase
   let waiting: [String]
+  let chat: TeamChat?
+  var acceptsMessages: Bool { phase == .running || phase == .attached }
 }
 
 struct AgentOutlook: Decodable {
@@ -245,6 +275,7 @@ struct Terminal: Decodable, Identifiable {
 struct Message: Decodable, Identifiable {
   let id: UInt64
   let from, to, body: String
+  let batch, reply_to: UInt64?
   let sent_at_ms: Int64?
   var sentAt: Date? {
     sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }

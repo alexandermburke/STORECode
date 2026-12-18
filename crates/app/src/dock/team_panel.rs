@@ -44,6 +44,7 @@ pub(super) struct Team {
 
 pub(super) struct TeamRun {
     pub request: Option<TeamRequest>,
+    pub after: u64,
     #[cfg(any(windows, target_os = "macos"))]
     pub id: u64,
     pub owned: bool,
@@ -210,10 +211,11 @@ impl Workspace {
                 let Some(Ok(relay)) = relay.get() else {
                     return Err("Relay unavailable".to_owned());
                 };
-                relay
+                let after = relay
                     .coordinate(&assignment, &members[0], &members[1..])
                     .map_err(|e| e.to_string())?;
                 Ok(TeamRun {
+                    after,
                     request: None,
                     #[cfg(any(windows, target_os = "macos"))]
                     id: getrandom::u64().expect("Team identity requires OS randomness"),
@@ -369,6 +371,9 @@ impl Workspace {
         let Some(group) = d.team.running.take() else {
             return;
         };
+        if let Some(Ok(relay)) = d.relay.get() {
+            relay.end_team();
+        }
         let current = d.tabs.get(d.active).map(|t| t.name.clone());
         d.tabs.retain(|tab| {
             if !group.owned || !group.members.contains(&tab.name) {
@@ -1129,9 +1134,10 @@ mod phone {
     use super::{Context, Team, Window, Workspace};
     #[cfg(test)]
     use super::{Ending, Instant, TeamRun, WrapUp};
-    use crate::phone::TeamIntent;
+    use crate::phone::{Audience, TeamIntent};
     use anyhow::{ensure, Context as _};
     use serde::Serialize;
+    use store_code_agents::orchestrate::TeamRequest;
 
     #[derive(Serialize, PartialEq, Debug)]
     #[serde(rename_all = "camelCase")]
@@ -1150,10 +1156,22 @@ mod phone {
         id: u64,
         phase: Phase,
         waiting: Vec<&'a str>,
+        chat: Chat<'a>,
+    }
+
+    // The save request ID changes when the team starts wrapping up. The chat
+    // stays tied to the original run, even if the reviewer cancels shutdown.
+    #[derive(Serialize)]
+    struct Chat<'a> {
+        id: u64,
+        lead: &'a str,
+        members: &'a [String],
+        live: Vec<&'a str>,
+        after: u64,
     }
 
     impl Team {
-        fn controls<'a>(&self, live: &[&'a str]) -> Option<Controls<'a>> {
+        fn controls<'a>(&'a self, live: &[&'a str]) -> Option<Controls<'a>> {
             let run = self.running.as_ref()?;
             let mut controls = Controls {
                 id: run.id,
@@ -1163,6 +1181,13 @@ mod phone {
                     Phase::Attached
                 },
                 waiting: Vec::new(),
+                chat: Chat {
+                    id: run.id,
+                    lead: run.members.first()?,
+                    members: &run.members,
+                    live: live.to_vec(),
+                    after: run.after,
+                },
             };
             if self.sending {
                 controls.phase = Phase::Busy;
@@ -1184,6 +1209,27 @@ mod phone {
     }
 
     impl Controls<'_> {
+        fn recipients(&self, id: u64, audience: Audience) -> anyhow::Result<Vec<String>> {
+            ensure!(id == self.chat.id, "This team has been replaced.");
+            ensure!(
+                matches!(self.phase, Phase::Running | Phase::Attached),
+                "Wait until the team is ready to receive messages."
+            );
+            let targets: Vec<_> = self
+                .chat
+                .members
+                .iter()
+                .filter(|name| audience == Audience::Team || name.as_str() == self.chat.lead)
+                .filter(|name| self.chat.live.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            ensure!(
+                !targets.is_empty(),
+                "The selected agents are no longer running."
+            );
+            Ok(targets)
+        }
+
         fn permits(&self, id: u64, intent: TeamIntent) -> bool {
             use Phase::*;
             id == self.id
@@ -1198,6 +1244,28 @@ mod phone {
     }
 
     impl Workspace {
+        pub(crate) fn phone_team_message(
+            &mut self,
+            id: u64,
+            audience: Audience,
+            body: String,
+        ) -> anyhow::Result<()> {
+            let targets = self
+                .phone_team_state()
+                .context("The team has ended.")?
+                .recipients(id, audience)?;
+            let dock = &mut self.projects[self.active].dock;
+            let run = dock.team.running.as_mut().context("The team has ended.")?;
+            let relay = dock
+                .relay
+                .get()
+                .and_then(|v| v.as_ref().ok())
+                .context("Team relay unavailable")?;
+            let sent = relay.send_review_batch(&targets, &body)?;
+            run.request = Some(TeamRequest { prompt: body, sent });
+            Ok(())
+        }
+
         pub(crate) fn phone_team_state(&self) -> Option<Controls<'_>> {
             self.current().dock.team.controls(&self.live_members())
         }
@@ -1225,10 +1293,42 @@ mod phone {
     }
 
     #[test]
+    fn team_chat_respects_the_run_and_never_promotes_a_worker() {
+        let mut team = Team {
+            running: Some(TeamRun {
+                after: 12,
+                request: None,
+                id: 42,
+                owned: false,
+                goal: "Test".into(),
+                members: vec!["lead".into(), "worker".into(), "exited".into()],
+            }),
+            ..Default::default()
+        };
+        let active = team.controls(&["other", "worker", "lead"]).unwrap();
+        assert_eq!(active.recipients(42, Audience::Lead).unwrap(), ["lead"]);
+        assert_eq!(
+            active.recipients(42, Audience::Team).unwrap(),
+            ["lead", "worker"]
+        );
+        assert!(active.recipients(41, Audience::Team).is_err());
+        let offline = team.controls(&["worker"]).unwrap();
+        assert!(offline.recipients(42, Audience::Lead).is_err());
+        assert_eq!(offline.recipients(42, Audience::Team).unwrap(), ["worker"]);
+        team.sending = true;
+        assert!(team
+            .controls(&["lead"])
+            .unwrap()
+            .recipients(42, Audience::Lead)
+            .is_err());
+    }
+
+    #[test]
     fn end_requires_current_save_request_and_matching_phase() {
         use TeamIntent::*;
         let mut team = Team {
             running: Some(TeamRun {
+                after: 0,
                 request: None,
                 id: 1,
                 owned: true,
@@ -1257,6 +1357,11 @@ mod phone {
         assert!(team.controls(&live).unwrap().permits(2, Force));
         let ready = team.controls(&[]).unwrap();
         assert!(ready.permits(2, Confirm));
+        assert!(team
+            .controls(&live)
+            .unwrap()
+            .recipients(1, Audience::Lead)
+            .is_err());
         assert!(!ready.permits(1, Confirm) && !ready.permits(2, Force));
         team.ending = None;
         team.running.as_mut().unwrap().owned = false;
@@ -1278,6 +1383,7 @@ mod tests {
         let mut settings = store_code_git::session::Settings::default();
         assert!(team.show_usage_warning(settings.team_usage_acknowledged));
         team.running = Some(TeamRun {
+            after: 0,
             request: None,
             #[cfg(any(windows, target_os = "macos"))]
             id: 1,

@@ -275,6 +275,14 @@ final class Session: ObservableObject {
       command.op == "select"
         ? state?.projects.contains(where: { $0.id == project }) == true : state?.active == project
     else { return false }
+    if command.op == "teamMessage" {
+      guard let team = state?.dock.team, let chat = team.chat, chat.id == command.control,
+        team.acceptsMessages, let audience = command.audience, chat.canSend(to: audience)
+      else {
+        problem = "The team changed. Check the recipients and try again."
+        return false
+      }
+    }
     let isMark = command.op == "mark" || command.op == "markAll"
     if isMark {
       guard !marking, command.revision == state?.revision else { return false }

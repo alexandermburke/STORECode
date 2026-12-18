@@ -40,6 +40,13 @@ fn invoke(command: &str, env: &Env, input: &[Value]) -> Result<String> {
 }
 
 fn calls(env: &Env, tools: &[(&str, Value)]) -> Result<Vec<Value>> {
+    Ok(payloads(env, tools)?
+        .into_iter()
+        .map(|p| p["messages"].clone())
+        .collect())
+}
+
+fn payloads(env: &Env, tools: &[(&str, Value)]) -> Result<Vec<Value>> {
     let mut frames = vec![
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -53,7 +60,7 @@ fn calls(env: &Env, tools: &[(&str, Value)]) -> Result<Vec<Value>> {
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<Value>>>()?;
     assert_eq!(replies.len(), tools.len() + 1);
-    let mut messages = Vec::new();
+    let mut results = Vec::new();
     for (i, reply) in replies.iter().enumerate().skip(1) {
         assert_eq!(reply["id"], i + 1);
         assert_eq!(reply["result"]["isError"], false);
@@ -63,9 +70,59 @@ fn calls(env: &Env, tools: &[(&str, Value)]) -> Result<Vec<Value>> {
                 .context("Missing MCP result")?,
         )?;
         assert_eq!(payload["agent_id"], env["STORE_CODE_AGENT_ID"]);
-        messages.push(payload["messages"].clone());
+        results.push(payload);
     }
-    Ok(messages)
+    Ok(results)
+}
+
+#[test]
+fn launched_lead_sees_worker_updates_and_answers_the_reviewers_question() -> Result<()> {
+    let relay = Relay::for_workspace()?;
+    let tabs = store_code_agents::launch::prepare(
+        &relay,
+        Path::new(EXE),
+        "HEAD",
+        0,
+        &[Program::Codex, Program::Claude],
+        Some("Review pricing"),
+        AgentAccess::Ask,
+    )?;
+    let lead = tabs[0].env.iter().cloned().collect();
+    let worker = tabs[1].env.iter().cloned().collect();
+    let ids = relay.send_review_batch(&[tabs[0].name.clone()], "What is happening?")?;
+    let report = json!({"state":"working","activity":"Checking totals"});
+    let data = payloads(
+        &worker,
+        &[
+            ("report_status", report),
+            ("list_peers", json!({})),
+            ("read_inbox", json!({})),
+        ],
+    )?;
+    assert!(data[1].get("team_reports").is_none());
+    assert_eq!(data[2]["messages"], json!([]));
+    let update = payloads(
+        &lead,
+        &[("list_peers", json!({})), ("read_inbox", json!({}))],
+    )?;
+    assert_eq!(
+        update[0]["team_reports"]["claude-2"]["activity"],
+        "Checking totals"
+    );
+    assert_eq!(update[1]["messages"][0]["id"], ids["codex-1"]);
+    calls(
+        &lead,
+        &[(
+            "send_message",
+            json!({"to":"reviewer","body":"Claude is checking totals.","reply_to":ids["codex-1"]}),
+        )],
+    )?;
+    let snapshot = relay.try_snapshot().unwrap();
+    assert_eq!(
+        snapshot.messages.last().unwrap().reply_to,
+        Some(ids["codex-1"])
+    );
+    Ok(())
 }
 
 #[test]

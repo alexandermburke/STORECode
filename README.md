@@ -61,8 +61,10 @@ of the queue and **All changes** to revisit reviewed files.
 
 Give a lead agent a goal and up to four workers. They can be Codex, Claude or a
 mix. Teams work in parallel by default. While the lead assigns files, each
-worker can start a separate read-only check. The lead handles shared files
-and integrates the results.
+worker can start a separate read-only check. The lead handles shared files,
+coordinates follow-ups and integrates the results. It can read reports from
+its own workers and is asked to explain assignments, progress and blockers
+in plain language.
 
 The **Orchestrate** page shows who is stuck, who is done and which checks
 failed. It also flags files that two agents are both editing. If an agent has a
@@ -231,6 +233,19 @@ those files and image support. Shells insert paths first. Press Enter to
 run the command. Use the keyboard button for special keys and the session
 menu for **Paste without Enter**. Desktop sharing retains up to 64 images
 across reconnects and releases the files when sharing stops.
+
+#### Talk to the lead or the whole team
+
+With a team running, open **Agents → Team chat** on iPhone. **Lead** is
+selected by default. Tap **Ask for update** for a briefing or send a question
+or change of plan. Choose **Team** to send the same message to every active
+member, including the lead. The names below the picker show who will receive
+it. You can attach images to either kind of message.
+
+Replies appear in the conversation as the agents respond. The lead can
+check worker reports, explain what’s done and flag decisions for you.
+These are agent responses, so your normal provider usage limits apply.
+The chat shows recent messages for the current team.
 
 On iPhone, **Agents** shows the desktop’s progress, current work, goal and
 latest update. The progress bar appears when agents report plan steps.
