@@ -179,7 +179,8 @@ struct Change: Decodable, Identifiable {
   var id: String { path }
 }
 struct Focus: Decodable, Identifiable {
-  let path, label, question: String
+  let path: String
+  let agentNote: String?
   let priority: String?
   let block: Int
   var id: String { "\(path):\(block)" }
@@ -195,7 +196,6 @@ struct Diff: Decodable {
   }
   struct Block: Decodable {
     let first, last: Int?
-    let question: String
     let notes: [String]
   }
 }

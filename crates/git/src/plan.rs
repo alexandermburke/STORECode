@@ -3,6 +3,7 @@ use crate::{
     changeset::Changeset,
     diff::DiffLine,
     focus::{focus_rows, FocusRow},
+    imports::Imports,
     priority::classify,
     steps::split_steps,
     topics::{Matches, Topic},
@@ -55,16 +56,11 @@ pub fn file_level(path: &str, steps: &[Step]) -> Level {
 }
 
 impl Step {
-    /// Keep specific decisions and risk warnings ahead of topic prompts.
-    pub fn focus_prompt(&self, selected: Option<&BTreeSet<Topic>>) -> (&'static str, &'static str) {
-        if !self.decision && self.rank != 0 {
-            if let Some(topic) =
-                selected.and_then(|set| self.topics.iter().find(|t| set.contains(t)))
-            {
-                return (topic.label(), topic.question());
-            }
-        }
-        (self.label, self.question)
+    /// Only exact-version notes anchored to an edit can introduce it.
+    pub fn agent_note(&self) -> Option<String> {
+        self.notes
+            .first()
+            .map(|(line, text)| format!("Agent note · Line {line} — {text}"))
     }
 
     /// Docs, generated files, comments and copy edits stay out of Focus.
@@ -99,8 +95,17 @@ pub(crate) fn build_steps(
     lines: &[DiffLine],
     headers: &[usize],
     notes: &[(usize, &str)],
-    tests: (Option<usize>, Option<usize>),
+    versions: (Option<&str>, Option<&str>),
 ) -> Vec<Step> {
+    let inspect = |text: Option<&str>| {
+        let text = text.unwrap_or_default();
+        (
+            Imports::scan(path, text),
+            crate::test_context::test_start(path, text),
+        )
+    };
+    let (old_imports, old_tests) = inspect(versions.0);
+    let (new_imports, new_tests) = inspect(versions.1);
     let source = crate::decision::Source::new(path);
     let mut steps = Vec::new();
     for (index, &header) in headers.iter().enumerate() {
@@ -130,14 +135,19 @@ pub(crate) fn build_steps(
                     }
                 };
                 if let Some(DiffLine::Removed { text, old }) = pair.before.map(|i| &slice[i]) {
-                    if tests.0.is_none_or(|start| (*old as usize) < start) {
-                        tests_only = false;
-                        check(text);
+                    if !old_imports.contains(*old) {
+                        if old_tests.is_none_or(|start| (*old as usize) < start) {
+                            tests_only = false;
+                            check(text);
+                        }
+                        edits.push(text.as_str());
                     }
-                    edits.push(text.as_str());
                 }
                 if let Some(DiffLine::Added { new, text }) = pair.after.map(|i| &slice[i]) {
-                    if tests.1.is_none_or(|start| (*new as usize) < start) {
+                    if new_imports.contains(*new) {
+                        continue;
+                    }
+                    if new_tests.is_none_or(|start| (*new as usize) < start) {
                         tests_only = false;
                         check(text);
                     }
@@ -150,7 +160,7 @@ pub(crate) fn build_steps(
                     }
                 }
             }
-            let priority = if tests_only && classify(path, &[]).rank != 0 {
+            let priority = if !edits.is_empty() && tests_only && classify(path, &[]).rank != 0 {
                 classify("tests/module.rs", &[])
             } else {
                 classify(path, &edits)
@@ -175,7 +185,11 @@ pub(crate) fn build_steps(
                     priority.rank
                 },
                 decision: decision.is_some(),
-                topics: topics.finish(path, tests_only, &priority),
+                topics: if edits.is_empty() {
+                    Vec::new()
+                } else {
+                    topics.finish(path, tests_only, &priority)
+                },
             });
         }
     }

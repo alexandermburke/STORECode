@@ -41,6 +41,11 @@ impl TerminalPanel {
             rows: 10,
         };
         let job = cx.background_spawn(async move {
+            let mut env = env;
+            env.push((
+                "STORE_CODE_PROJECT_ROOT".into(),
+                std::path::absolute(&path)?.to_string_lossy().into_owned(),
+            ));
             InteractiveTerminal::spawn_with_env(
                 SpawnOptions {
                     command,

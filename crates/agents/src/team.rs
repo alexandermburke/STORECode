@@ -17,6 +17,7 @@ pub struct TeamPlan {
 
 /// All connected agents get the shared checkout rules, even outside a team.
 pub const TOGETHER: &str = "\
+After final edits, call review_note for each substantive change you made. Give the changed line and one short sentence explaining why. Skip imports. \
 Peers share this checkout. Announce shared actions without being asked: commit, push, pull, merge, \
 rebase, stash, branch switch, dependency or lockfile change, migration, repository-wide format or \
 rename, version bump, release, and stopping a shared server. First send_message to all: STARTING, \

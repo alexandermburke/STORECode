@@ -7,6 +7,7 @@ pub mod diff;
 pub mod evidence;
 pub mod focus;
 mod guidance;
+mod imports;
 mod inventory;
 pub mod line_anchor;
 #[cfg(any(windows, target_os = "macos"))]

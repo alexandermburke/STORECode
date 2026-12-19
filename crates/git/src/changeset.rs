@@ -91,11 +91,7 @@ impl FileDiff {
                 .to_owned()
             })
         });
-        let tests = (
-            before.and_then(|t| crate::test_context::test_start(&file.path, t)),
-            after.and_then(|t| crate::test_context::test_start(&file.path, t)),
-        );
-        let blocks = build_steps(&file.path, &lines, &hunk_rows, notes, tests);
+        let blocks = build_steps(&file.path, &lines, &hunk_rows, notes, (before, after));
         Self {
             blocks,
             kind: match (before, after) {

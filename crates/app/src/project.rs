@@ -276,7 +276,6 @@ impl Project {
         }
         let target_block = focus_anchor.map_or(current_block, |(block, _)| block);
         if self.focused
-            && !self.expanded
             && !self.picks().iter().any(|pick| {
                 Some(&pick.path) == self.selected.as_ref()
                     && self.selected == previous
@@ -488,7 +487,14 @@ impl Project {
         }
         self.selected = Some(path.to_string());
         if self.focused {
-            self.expanded = true;
+            if let Some(pick) = self.layout.every.iter().find(|p| p.path == path) {
+                self.expanded = true;
+                self.set_block(pick.block);
+                return;
+            }
+            // An explicitly opened file can have only imports or other skipped edits.
+            self.focused = false;
+            self.expanded = false;
         }
         self.set_block(0);
         if let Some(section) = self.selected_section() {
@@ -823,6 +829,28 @@ impl ReviewLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_files_skips_import_steps_and_keeps_import_only_diffs_accessible(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        std::fs::write(
+            dir.path().join("app.tsx"),
+            "import { Pause } from 'lucide-react';\n",
+        )?;
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        project.set_focus_topics(Some(BTreeSet::from(Topic::ALL)));
+        assert!(project.layout.every.is_empty());
+        assert!(project.layout.topic_counts.is_empty());
+        project.open_change("app.tsx");
+        assert!(!project.focused);
+        assert_eq!(project.selected.as_deref(), Some("app.tsx"));
+        Ok(())
+    }
 
     #[test]
     fn topic_changes_keep_review_marks_and_the_full_diff() -> anyhow::Result<()> {

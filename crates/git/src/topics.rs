@@ -64,26 +64,6 @@ impl Topic {
             Self::Tests => "Tests, mocks and fixtures",
         }
     }
-
-    pub(crate) fn question(self) -> &'static str {
-        match self {
-            Self::Ui => {
-                "Can someone use this at a narrow width, with larger text or just a keyboard?"
-            }
-            Self::Architecture => {
-                "Which callers depend on this boundary, and what else needs to change?"
-            }
-            Self::Network => "What happens on timeout, retry or an unexpected response?",
-            Self::Math => "Do the units, rounding and boundary cases match the expected result?",
-            Self::Logic => "Which inputs change the outcome, including empty or invalid values?",
-            Self::Security => "Where are permissions checked, and what data could be exposed?",
-            Self::Data => "What happens to existing data if this write fails or is repeated?",
-            Self::Performance => "How does the cost change as the workload grows?",
-            Self::Concurrency => "What happens if tasks finish out of order or get canceled?",
-            Self::Infrastructure => "How will this roll out, and how would you roll it back?",
-            Self::Tests => "Would this test catch the original failure?",
-        }
-    }
 }
 
 /// Split code from string literals and drop a trailing comment.

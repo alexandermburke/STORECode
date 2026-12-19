@@ -318,43 +318,35 @@ impl Workspace {
             }));
         panel = panel.child(controls);
         if let Some(step) = step {
-            let mut why = div()
-                .id(("focus-notes", block))
-                .max_h(px(120.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .px_4()
-                .py_2()
-                .gap_1()
-                .text_sm()
-                .bg(rgb(theme::SURFACE));
-            let topics = p.focus_topics.as_ref().filter(|_| !p.expanded);
-            let (label, question) = step.focus_prompt(topics);
-            if step.notes.is_empty() || step.rank == 0 {
-                why = why.child(format!("{label}   /   {question}"));
-            }
-            if let Some(selected) = topics {
-                let labels = step
-                    .topics
-                    .iter()
-                    .filter(|t| selected.contains(t))
-                    .map(|topic| topic.label())
-                    .filter(|t| *t != label || !step.notes.is_empty())
-                    .collect::<Vec<_>>();
-                if !labels.is_empty() {
-                    why = why.child(
+            if !step.notes.is_empty() {
+                let mut notes = div()
+                    .id(("focus-notes", block))
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .px_4()
+                    .py_2()
+                    .gap_1()
+                    .text_sm()
+                    .bg(rgb(theme::SURFACE));
+                for (line, note) in &step.notes {
+                    notes = notes.child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(theme::ACCENT))
-                            .child(labels.join(" · ")),
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(theme::ACCENT))
+                                    .child(format!("Agent note · Line {line}")),
+                            )
+                            .child(div().flex_1().min_w_0().child(note.clone())),
                     );
                 }
+                panel = panel.child(notes);
             }
-            for (line, note) in &step.notes {
-                why = why.child(format!("Agent note   ·   Line {line}     {note}"));
-            }
-            panel = panel.child(why);
             panel = panel.children(self.related_bar(cx));
         }
         if let Some(note) = &diff.note {

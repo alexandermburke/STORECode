@@ -579,13 +579,15 @@ fn review(
         Some(selected) => topic_picks(changes, true, selected),
         None => shortlist(changes, true),
     }
-        .into_iter()
-        .map(|p| {
-            let step = &changes.diff(&p.path, true).blocks[p.block];
-            let (label, question) = step.focus_prompt(topics);
-            json!({"path":p.path,"block":p.block,"question":question,"label":label,"priority":step.level().label()})
-        })
-        .collect();
+    .into_iter()
+    .map(|p| {
+        let step = &changes.diff(&p.path, true).blocks[p.block];
+        // Keep the legacy strings decodable for older phones.
+        let note = step.agent_note();
+        json!({"path":p.path,"block":p.block,"question":note.as_deref().unwrap_or_default(),
+                   "label":"","agentNote":note,"priority":step.level().label()})
+    })
+    .collect();
     json!({"files":files,"focus":focus,"unchanged":changes.unchanged})
 }
 
@@ -609,7 +611,7 @@ fn diff(changes: &Changeset, path: &str, since: bool, revision: u64) -> Result<V
         .collect();
     let blocks:Vec<_>=diff.blocks.iter().map(|b|{
         let indices:Vec<_>=b.rows.iter().flat_map(|r|[r.before,r.after]).flatten().map(|n|b.header+n).collect();
-        json!({"first":indices.iter().min(),"last":indices.iter().max(),"question":b.question,"notes":b.notes.iter().map(|(_,n)|n).collect::<Vec<_>>()})
+        json!({"first":indices.iter().min(),"last":indices.iter().max(),"question":"","notes":b.notes.iter().map(|(line,n)|format!("Line {line} — {n}")).collect::<Vec<_>>()})
     }).collect();
     Ok(json!({"revision":revision,"lines":lines,"blocks":blocks,"note":diff.note}))
 }
@@ -927,6 +929,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         bail!("Listener stayed open after disconnect")
+    }
+
+    #[test]
+    fn phone_focus_only_sends_matching_agent_explanations() -> Result<()> {
+        use store_code_git::{topics::Topic, Repo};
+        let dir = tempfile::tempdir()?;
+        let repo = Repo::init_empty(dir.path())?;
+        let mut changes = super::Changeset::default();
+        let topics = std::collections::BTreeSet::from(Topic::ALL);
+        let path = "page.tsx";
+        let source = dir.path().join(path);
+        std::fs::write(&source, "import { Pause } from 'lucide-react';\n")?;
+        changes.refresh(dir.path(), "HEAD")?;
+        let snapshot = super::review(&changes, Some(&topics));
+        assert!(snapshot["focus"].as_array().unwrap().is_empty());
+        assert_eq!(snapshot["files"][0]["added"], 1);
+        std::fs::write(&source, "if (paused) return;\n")?;
+        changes.refresh(dir.path(), "HEAD")?;
+        let snapshot = super::review(&changes, Some(&topics));
+        assert!(snapshot["focus"][0]["agentNote"].is_null());
+        assert_eq!(snapshot["focus"][0]["question"], "");
+        assert_eq!(
+            super::diff(&changes, path, true, 1)?["blocks"][0]["question"],
+            ""
+        );
+        repo.review_note(&changes.base, path, 1, "Stop advancing when paused.")?;
+        changes.refresh(dir.path(), "HEAD")?;
+        let snapshot = super::review(&changes, Some(&topics));
+        assert_eq!(
+            snapshot["focus"][0]["agentNote"],
+            "Agent note · Line 1 — Stop advancing when paused."
+        );
+        assert_eq!(
+            super::diff(&changes, path, true, 2)?["blocks"][0]["notes"][0],
+            "Line 1 — Stop advancing when paused."
+        );
+        Ok(())
     }
 
     #[test]

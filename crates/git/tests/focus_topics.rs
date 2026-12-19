@@ -68,13 +68,11 @@ fn topics_follow_the_edits_and_keep_test_data_separate() -> Result<()> {
     }
     let network = topic_picks(&review, true, &BTreeSet::from([Network]));
     let ui = &review.diff("style.css", true).blocks[0];
-    assert_eq!(ui.focus_prompt(Some(&BTreeSet::from([Ui]))).0, Ui.label());
-    assert_eq!(ui.focus_prompt(None), (ui.label, ui.question));
+    assert!(ui.topics.contains(&Ui));
+    assert!(ui.agent_note().is_none());
     let policy = &review.diff("server.rs", true).blocks[0];
-    assert_eq!(
-        policy.focus_prompt(Some(&BTreeSet::from([Security]))),
-        (policy.label, policy.question)
-    );
+    assert!(policy.decision && policy.topics.contains(&Security));
+    assert!(policy.agent_note().is_none());
     assert_eq!(network.len(), 1);
     assert_eq!(network[0].path, "routes.java");
     Ok(())
@@ -152,5 +150,86 @@ fn topic_union_includes_every_match_once_and_respects_review_state() -> Result<(
     // The removed request is a network change only since review.
     assert_eq!(topic_picks(&review, true, &topics), all);
     assert_eq!(topic_picks(&review, false, &topics), all[1..]);
+    Ok(())
+}
+
+#[test]
+fn import_edits_never_enter_focus_even_when_every_topic_is_selected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = Repo::init_empty(dir.path())?;
+    let cases = [
+        ("showcase.tsx", "import { Play, Smartphone } from 'lucide-react';\nimport Image from 'next/image';\nimport { useRef, useState } from 'react';\n", "import { Pause, Play, Smartphone } from 'lucide-react';\nimport Image from 'next/image';\nimport { useEffect, useRef, useState } from 'react';\n"),
+        ("security.test.ts", "import {\n  A,\n  B,\n  C,\n  D,\n  auth,\n  E,\n  F,\n  G,\n  H,\n} from 'client';\n", "import {\n  A,\n  B,\n  C,\n  D,\n  router,\n  E,\n  F,\n  G,\n  H,\n} from 'client';\n"),
+        ("policy.rs", "use crate::auth::authorize;\n", "use crate::auth::{\n    authorize,\n    require_permission,\n};\n"),
+        ("loader.py", "from api import (\n  fetch,\n  cache,\n)\n", "import requests\n"),
+        ("module.go", "import \"os\"\n", "import (\n  \"net/http\"\n  \"sync\"\n)\n"),
+        ("client.swift", "import SwiftUI\n", "import Foundation\n"),
+        ("main.cpp", "#include <iostream>\n", "#include <thread>\n"),
+    ];
+    for (path, before, _) in cases {
+        fs::write(dir.path().join(path), before)?;
+    }
+    repo.git(&["add", "-A"])?;
+    repo.git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-qm",
+        "base",
+    ])?;
+    for (path, _, after) in cases {
+        fs::write(dir.path().join(path), after)?;
+    }
+    let mut review = Changeset::default();
+    review.refresh(dir.path(), "HEAD")?;
+    for since in [true, false] {
+        assert!(shortlist(&review, since).is_empty());
+        let all = topic_picks(&review, since, &BTreeSet::from(Topic::ALL));
+        assert!(all.is_empty(), "{all:?}");
+        for (path, _, _) in cases {
+            let diff = review.diff(path, since);
+            assert!(diff.added > 0 && diff.removed > 0);
+            assert!(
+                diff.blocks.iter().all(|block| !block.worth_focus()),
+                "{path}"
+            );
+        }
+    }
+    assert!(repo
+        .review_note(&review.base, "showcase.tsx", 1, "Import a pause icon")
+        .is_err());
+    review.toggle("showcase.tsx");
+    fs::write(
+        dir.path().join("showcase.tsx"),
+        "import { Pause, Play } from 'lucide-react';\n",
+    )?;
+    review.refresh(dir.path(), "HEAD")?;
+    assert!(topic_picks(&review, true, &BTreeSet::from(Topic::ALL)).is_empty());
+    Ok(())
+}
+
+#[test]
+fn imports_do_not_mask_behavior_or_supply_topics_to_a_mixed_step() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = Repo::init_empty(dir.path())?;
+    fs::write(
+        dir.path().join("card.tsx"),
+        "import { fetch, authorize } from 'client';\nif (ready) return render();\n",
+    )?;
+    fs::write(
+        dir.path().join("lazy.ts"),
+        "const view = await import('./card');\n",
+    )?;
+    let mut review = Changeset::default();
+    review.refresh(repo.root(), "HEAD")?;
+    assert_eq!(
+        review.diff("card.tsx", true).blocks[0].topics,
+        [Topic::Logic]
+    );
+    assert!(review.diff("lazy.ts", true).blocks[0]
+        .topics
+        .contains(&Topic::Concurrency));
     Ok(())
 }

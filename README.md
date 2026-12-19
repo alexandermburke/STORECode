@@ -51,6 +51,8 @@ or another editor. Open the same project folder in STORE Code and saved
 edits automatically appear in **Review**. **Focus** highlights the design
 decisions it finds, even if you started the agent elsewhere.
 
+---
+
 ## Features
 
 ### Reviewing changes
@@ -58,6 +60,10 @@ decisions it finds, even if you started the agent elsewhere.
 STORE Code watches files on disk. If you use Git worktrees, open the worktree
 the agent is editing. When a reviewed file changes again, it returns to the
 queue.
+
+Import-only changes stay in **Continuous**, even with every Focus topic
+selected. If an agent explains a change with `review_note`, Focus shows the
+note above that change. Editing the file invalidates the note.
 
 **Focus** looks for design decisions in changed lines, such as a database
 migration, an access rule, a service contract or deployment configuration.
@@ -70,6 +76,8 @@ of the queue and **All changes** to revisit reviewed files.
   <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/focus.avif">
   <img src=".github/images/stills/focus.webp" alt="Reviewing a checkout transaction in Focus, marking the file reviewed and scrolling through the remaining changes in Continuous" width="100%">
 </picture>
+
+---
 
 ### Running several agents
 
@@ -97,6 +105,8 @@ question, you can answer it there.
   <img src=".github/images/stills/question.webp" alt="Answering an agent that asks how two discounts should combine, then the team finishing" width="100%">
 </picture>
 
+---
+
 ### Editing
 
 You can fix things yourself without switching apps. Files save automatically. If
@@ -107,6 +117,8 @@ keep.
   <source media="(prefers-reduced-motion: no-preference)" type="image/avif" srcset=".github/images/editor.avif">
   <img src=".github/images/stills/editor.webp" alt="Capping a discount at 25% in the editor and requesting a regression test in a line comment" width="100%">
 </picture>
+
+---
 
 ### Markdown
 
@@ -119,6 +131,8 @@ queue, and **All changes** still shows their diffs.
   <img src=".github/images/stills/markdown.webp" alt="Opening AGENTS.md from the folder tree and switching a pricing plan between its formatted page and Markdown source" width="100%">
 </picture>
 
+---
+
 ### Also included
 
 - Shell, Codex and Claude terminals, with separate tabs per project.
@@ -128,6 +142,8 @@ queue, and **All changes** still shows their diffs.
 - Several projects open at once.
 
 The Mac walkthroughs use a demo project and scripted agents.
+
+---
 
 ## Performance
 
@@ -154,6 +170,8 @@ differ. Idle CPU covers two minutes, starting 30 seconds after launch. VS Code
 had a new profile with extensions off. Neither app had a terminal or agent
 running. To repeat the test, build the release app and run
 [Compare-Editors.ps1](scripts/Compare-Editors.ps1).
+
+---
 
 ## Get started
 
@@ -183,6 +201,8 @@ To enable **Code Mode** for new Claude Code sessions, add
 settings (`~/.claude/settings.json`). This also affects sessions outside
 STORE Code. Open a new Claude tab, follow the confirmation prompt and look
 for **Code Mode (experimental) is on**.
+
+---
 
 ### iPhone control for Windows and macOS
 
@@ -228,6 +248,8 @@ its device-only Keychain. The desktop stores the pairing encrypted under the
 current user via Windows DPAPI or a macOS Keychain-backed key. No cloud
 relay is involved.
 
+---
+
 #### Remember and switch computers
 
 - On the **Projects** tab, choose **Switch or add computer**. Select a saved
@@ -261,6 +283,8 @@ those files and image support. Shells insert paths first. Press Enter to
 run the command. Use the keyboard button for special keys and the session
 menu for **Paste without Enter**. Desktop sharing retains up to 64 images
 across reconnects and releases the files when sharing stops.
+
+---
 
 #### Talk to the lead or the whole team
 
@@ -300,6 +324,8 @@ simulator app and uploads it with a launch screenshot. Physical devices use
 the local signing steps above. The checked-in Xcode project can be regenerated
 with XcodeGen 2.46 using `xcodegen generate --spec ios/project.yml`.
 
+---
+
 ### Windows download
 
 1. Download [STORE-Code-windows-x64.zip](https://github.com/alexandermburke/STORECode/releases/download/latest/STORE-Code-windows-x64.zip).
@@ -312,12 +338,16 @@ SHA-256 file on the [release page](https://github.com/alexandermburke/STORECode/
 
 Press `Ctrl+O` to open a project.
 
+---
+
 ### macOS
 
 Download the [macOS preview](https://github.com/alexandermburke/STORECode/releases/tag/macos-latest)
 and extract the ZIP. The arm64 build runs on Apple Silicon. Each ZIP has a
 SHA-256 checksum on the release page. The app uses an ad hoc signature and
 has no Apple notarization, so macOS may block it. You can also build locally.
+
+---
 
 #### Build from source on macOS
 
@@ -339,6 +369,8 @@ window controls and a login shell (zsh by default). For agent tabs, follow
 [CLI setup](#set-up-claude-code-and-codex). The app searches the inherited
 PATH plus `~/.local/bin`, `~/.cargo/bin` and the standard Homebrew locations.
 For a custom CLI location, launch the executable from a shell with that PATH.
+
+---
 
 ### Build from source on Windows
 
@@ -366,6 +398,8 @@ Each project is compared with the commit it had when you opened it. Use
 `--base` to pick another one. If a project already has many edits, choose
 **Mark all files reviewed** to start from a clean list.
 
+---
+
 ## Shortcuts
 
 | Windows | macOS | Action |
@@ -381,6 +415,8 @@ On Mac keyboards with media keys, hold Fn to send F7. In a Mac terminal,
 `⌘C` copies a selection, `⇧⌘C` copies the screen, `⌘V` pastes and `Ctrl+C`
 interrupts a command.
 
+---
+
 ## How it compares
 
 Each tool has its own focus, and STORE Code runs alongside any of them.
@@ -394,12 +430,16 @@ Each tool has its own focus, and STORE Code runs alongside any of them.
 
 The quotes are from each project's own page, as of December 2026.
 
+---
+
 ## FAQ
 
 ### Can it replace VS Code?
 
 For reading agent changes and making edits, yes. You can also run both side by
 side and keep your VS Code extensions and debugger.
+
+---
 
 ### Do I need an API key?
 
@@ -408,6 +448,8 @@ side and keep your VS Code extensions and debugger.
 [ChatGPT](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
 plan to run agents without an API key. Each agent uses part of your plan’s
 allowance. Providers can charge separately for API usage or extra credits.
+
+---
 
 ### Do I need to reconnect my MCP servers?
 
@@ -419,9 +461,13 @@ you can keep using them without reinstalling them. STORE Code adds its own
 configured only in another app may need CLI setup, and a server can still
 ask you to sign in again.
 
+---
+
 ### Does it run on Linux?
 
 The desktop targets are Windows 11 and macOS.
+
+---
 
 ## Privacy
 
@@ -433,6 +479,8 @@ The desktop targets are Windows 11 and macOS.
   settings live in `~/Library/Application Support/STORECode/`.
 - Codex and Claude are separate programs. When you start one, it contacts its
   own provider under that provider's terms.
+
+---
 
 ## Development
 

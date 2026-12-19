@@ -164,7 +164,7 @@ impl Program {
                 // TOML accepts JSON-escaped paths.
                 vec!["codex".into(),"-c".into(),format!("mcp_servers.store_code.command={}",json!(path)),
                     "-c".into(),r#"mcp_servers.store_code.args=["agent","mcp"]"#.into(),
-                    "-c".into(),r#"mcp_servers.store_code.env_vars=["STORE_CODE_RELAY_PORT","STORE_CODE_RELAY_TOKEN","STORE_CODE_AGENT_ID"]"#.into()]
+                    "-c".into(),r#"mcp_servers.store_code.env_vars=["STORE_CODE_RELAY_PORT","STORE_CODE_RELAY_TOKEN","STORE_CODE_AGENT_ID","STORE_CODE_BASE","STORE_CODE_PROJECT_ROOT"]"#.into()]
             }
             Self::Claude=>vec!["claude".into(),"--mcp-config".into(),json!({"mcpServers":{"store_code":{"type":"stdio","command":path,"args":["agent","mcp"]}}}).to_string()],
         }

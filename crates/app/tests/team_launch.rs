@@ -234,3 +234,57 @@ fn claude_status_prints_only_usage() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn agent_notes_are_bound_to_the_changed_line_and_file_version() -> Result<()> {
+    use store_code_git::{changeset::Changeset, Repo};
+    let dir = tempfile::tempdir()?;
+    let repo = Repo::init_empty(dir.path())?;
+    let path = "rules.ts";
+    let source = dir.path().join(path);
+    std::fs::write(
+        &source,
+        "import { auth } from 'lib';\nif (ready) return load();\n",
+    )?;
+    let base = repo.resolve_base("HEAD")?;
+    let relay = Relay::for_workspace()?;
+    let mut env: Env = relay.register("codex-1")?.into_iter().collect();
+    env.insert(
+        "STORE_CODE_PROJECT_ROOT".into(),
+        repo.root().to_string_lossy().into_owned(),
+    );
+    env.insert("STORE_CODE_BASE".into(), base.clone());
+    env.insert("STORE_CODE_AGENT_ID".into(), "codex-1".into());
+    let note = |line: usize, reason: &str| -> Result<bool> {
+        let input = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"review_note","arguments":{"path":path,"line":line,"reason":reason}}}),
+        ];
+        let output = invoke("mcp", &env, &input)?;
+        let reply: Value = serde_json::from_str(output.lines().last().unwrap())?;
+        Ok(reply["result"]["isError"] == false)
+    };
+    let mut review = Changeset::default();
+    review.refresh(repo.root(), "HEAD")?;
+    assert!(review.diff(path, true).blocks[0].agent_note().is_none());
+    assert!(!note(1, "Only an import")?);
+    assert!(!note(2, "Bad\ntext")?);
+    assert!(note(2, "Load once ready.")?);
+    assert!(note(2, "Wait for initialization before loading.")?);
+    assert!(review.refresh(repo.root(), "HEAD")?);
+    let step = &review.diff(path, true).blocks[0];
+    assert_eq!(step.notes.len(), 1);
+    assert_eq!(
+        step.agent_note().as_deref(),
+        Some("Agent note · Line 2 — Wait for initialization before loading.")
+    );
+    std::fs::write(
+        &source,
+        "import { auth } from 'lib';\nif (cached) return load();\n",
+    )?;
+    assert!(review.refresh(repo.root(), "HEAD")?);
+    assert!(review.diff(path, true).blocks[0].agent_note().is_none());
+    relay.unregister("codex-1");
+    assert!(!note(2, "Expired session")?);
+    Ok(())
+}

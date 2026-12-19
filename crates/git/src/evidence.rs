@@ -14,7 +14,7 @@ const MAX_RECORD: usize = 4 * 1024 * 1024;
 const MAX_LOG: usize = 16 * 1024;
 /// Match the team goal limit. Agents read long goals from the relay.
 const MAX_GOAL: usize = 64 * 1024;
-const USAGE: &str = "store-code review --base REVISION goal TEXT | walkthrough TEXT | check -- PROGRAM ARGS... | record-edit PATH TOOL_EVENT_ID";
+const USAGE: &str = "store-code review --base REVISION goal TEXT | walkthrough TEXT | check -- PROGRAM ARGS... | record-edit PATH TOOL_EVENT_ID | note PATH LINE REASON";
 type Hash = [u8; 32];
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -251,6 +251,12 @@ fn execute(repo: &Repo, base: &str, args: &[String], agent: Option<&str>) -> Res
                     record.walkthrough = text;
                 }
             })
+        }
+        "note" => {
+            let [path, line, reason] = tail else {
+                bail!(USAGE)
+            };
+            repo.review_note(base, path, line.parse()?, reason)
         }
         "record-edit" => {
             let [name, event] = tail else { bail!(USAGE) };

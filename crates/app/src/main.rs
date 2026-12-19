@@ -663,7 +663,12 @@ fn main() -> anyhow::Result<()> {
         Some("agent") if has_subcommand => {
             args.next();
             if args.peek().is_some_and(|s| s == "mcp") {
-                return store_code_agents::mcp::run();
+                return store_code_agents::mcp::run(|path, line, reason| {
+                    let repo =
+                        store_code_git::Repo::discover(std::env::var("STORE_CODE_PROJECT_ROOT")?)?;
+                    let base = std::env::var("STORE_CODE_BASE")?;
+                    repo.review_note(&base, path, line, reason)
+                });
             }
             if args.peek().is_some_and(|s| s == "status-claude") {
                 use std::io::Read;

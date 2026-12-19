@@ -68,8 +68,9 @@ struct ReviewView: View {
                       PriorityBadge(level: level)
                     }
                   }
-                  Text(pick.label).font(.caption.bold()).foregroundStyle(Color.accentColor)
-                  Text(pick.question).font(.subheadline).foregroundStyle(.secondary)
+                  if let note = pick.agentNote {
+                    Text(note).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                  }
                 }.padding(.vertical, 4)
               }
             }
@@ -173,18 +174,20 @@ struct DiffView: View {
           }
           .padding(8)
         }
-        if let focus {
-          Text(focus.question).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-          ForEach(focus.notes, id: \.self) {
-            Text($0).foregroundStyle(.orange).padding(.horizontal)
-          }
-        }
         if let note = diff.note { Text(note).padding() }
         let first = max(0, (focus?.first ?? 0) - 3)
         let end = min(diff.lines.count, (focus?.last ?? diff.lines.count) + 4)
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
+            if let focus, !stale, !focus.notes.isEmpty {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("Agent note").font(.caption.bold()).foregroundStyle(Color.accentColor)
+                ForEach(focus.notes.indices, id: \.self) { index in
+                  Text(focus.notes[index]).font(.subheadline)
+                }
+              }
+              .frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
             ForEach(first..<max(first, end), id: \.self) { index in
               let row = diff.lines[index]
               DiffRow(row: row).contentShape(Rectangle()).onTapGesture {
