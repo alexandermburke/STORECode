@@ -6,7 +6,8 @@
 
 **A free, open source editor for reviewing code as Claude Code and Codex write it.**
 
-Use your existing CLIs, subscriptions and MCP servers. **STORE Code adds no fees.**
+Orchestrate agents through the official CLIs. Keep your subscriptions and MCP
+servers. **STORE Code adds no fees.**
 
 Built in Rust by STORE Management LLC. No telemetry.
 
@@ -28,11 +29,22 @@ Built in Rust by STORE Management LLC. No telemetry.
 
 **Already use Claude Code or Codex in your terminal?** Open a Git project in
 STORE Code on Windows or macOS and choose **New → Claude** or **New → Codex**.
-The built-in terminal launches the official command-line tool (CLI) installed
-on your computer. If the CLI already works in that project, skip setup. It
-uses your existing sign-in, preferences, project instructions and MCP servers.
+If the CLI already works in that project, skip setup. STORE Code uses your
+existing sign-in, preferences, project instructions and MCP servers.
 When you [sign in with your Claude or ChatGPT subscription](#do-i-need-an-api-key),
 agent sessions count toward that plan’s usage limits.
+
+**Every agent gets an interactive terminal tab.** STORE Code runs your
+installed CLIs directly, so you can use their built-in features while the
+team works.
+
+- **Claude Code** can use [Code Mode](https://code.claude.com/docs/en/code-mode)
+  to run several tool calls in one step, like finding a function, editing it
+  and running its tests. This experimental feature is opt-in and requires a
+  supported model and CLI version.
+- **Codex** lets you adjust reasoning effort with `/model`. Run
+  [`/review`](https://developers.openai.com/codex/cli/slash-commands/) to check
+  the team’s uncommitted changes for bugs, then `/diff` to inspect the edits.
 
 Watch the edits appear as diffs while the agents work. STORE Code remembers
 which files you have reviewed. When an agent changes one, it goes back in the
@@ -155,6 +167,12 @@ Open a fresh terminal and sign in with the account that holds your plan.
 Restart STORE Code, open your Git project, then choose **New → Claude** or
 **New → Codex** in the terminal panel. The paired iPhone uses those same
 desktop sessions.
+
+To enable **Code Mode** for new Claude Code sessions, add
+`"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"` to the `env` object in your user
+settings (`~/.claude/settings.json`). This also affects sessions outside
+STORE Code. Open a new Claude tab, follow the confirmation prompt and look
+for **Code Mode (experimental) is on**.
 
 ### iPhone control for Windows and macOS
 
