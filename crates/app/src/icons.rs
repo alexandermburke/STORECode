@@ -20,6 +20,7 @@ icon_assets!(
         Database,
         GitBranch,
         ListFilter,
+        ArrowDownWideNarrow,
         Pencil,
         Settings,
         Undo2,
@@ -124,6 +125,7 @@ mod tests {
             .chain([folder_icon(true), folder_icon(false)])
             .chain([
                 IconName::ListFilter,
+                IconName::ArrowDownWideNarrow,
                 IconName::Undo2,
                 IconName::Redo2,
                 IconName::CloudCheck,

@@ -6,7 +6,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 use store_code_core::review::ReviewStatus;
-use store_code_git::plan::{deferred, shortlist, topic_picks, Pick};
+use store_code_git::plan::{deferred, file_level, shortlist, topic_picks, Pick};
 use store_code_git::topics::Topic;
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 use store_code_git::{related::Related, surround};
@@ -48,6 +48,8 @@ pub struct Project {
     pub block: usize,
     pub expanded: bool,
     pub local_checks: bool,
+    /// List review queue files by priority instead of by path.
+    pub by_priority: bool,
     pub focus_topics: Option<BTreeSet<Topic>>,
     pub focus_scroll: ListState,
     /// Focus context lines on each side.
@@ -112,6 +114,7 @@ impl Project {
             block: 0,
             expanded: false,
             local_checks: false,
+            by_priority: false,
             focus_topics: None,
             focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
             context: 0,
@@ -239,7 +242,12 @@ impl Project {
         }
         self.changes = changes;
         self.rebuild_tree();
-        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
+        self.layout = ReviewLayout::new(
+            &self.changes,
+            self.since,
+            self.focus_topics.as_ref(),
+            self.by_priority,
+        );
         let restore = |row| {
             crate::anchor::restore_row(
                 &old.positions(),
@@ -471,7 +479,12 @@ impl Project {
         self.source = None;
         if !self.changes.listed(path, self.since) {
             self.since = false;
-            self.layout = ReviewLayout::new(&self.changes, false, self.focus_topics.as_ref());
+            self.layout = ReviewLayout::new(
+                &self.changes,
+                false,
+                self.focus_topics.as_ref(),
+                self.by_priority,
+            );
         }
         self.selected = Some(path.to_string());
         if self.focused {
@@ -554,7 +567,12 @@ impl Project {
     pub fn rebuild(&mut self) {
         self.source = None;
         self.hunk = None;
-        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
+        self.layout = ReviewLayout::new(
+            &self.changes,
+            self.since,
+            self.focus_topics.as_ref(),
+            self.by_priority,
+        );
         let target = self
             .selected
             .as_deref()
@@ -625,11 +643,25 @@ impl ReviewLayout {
         });
     }
 
-    fn new(changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) -> Self {
+    fn new(
+        changes: &Changeset,
+        since: bool,
+        topics: Option<&BTreeSet<Topic>>,
+        by_priority: bool,
+    ) -> Self {
         let mut layout = Self::default();
         layout.update_picks(changes, since, topics);
         let mut width = 0;
-        for file in changes.files() {
+        let mut files: Vec<_> = changes.files().iter().collect();
+        if by_priority {
+            // Pending work first, highest priority first. Ties keep path order.
+            files.sort_by_cached_key(|file| {
+                let done = changes.status(&file.path) == ReviewStatus::Reviewed;
+                let blocks = &changes.diff(&file.path, since).blocks;
+                (done, file_level(&file.path, blocks))
+            });
+        }
+        for file in files {
             let status = changes.status(&file.path);
             let tracked = !store_code_core::document::untracked(&file.path);
             if tracked && matches!(status, ReviewStatus::Pending | ReviewStatus::Changed) {
@@ -776,5 +808,44 @@ mod tests {
         assert_eq!(layout.locate(4).0.path, "b");
         assert_eq!(layout.locate(4).1, 0);
         assert_eq!(layout.locate(5).1, 1);
+    }
+
+    #[test]
+    fn priority_sort_puts_sensitive_files_first_and_keeps_path_order_otherwise(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        std::fs::write(dir.path().join("a_sum.rs"), "let total = first + second;")?;
+        std::fs::write(dir.path().join("b_test.rs"), "assert_eq!(1, 1);")?;
+        std::fs::create_dir(dir.path().join("migrations"))?;
+        std::fs::write(
+            dir.path().join("migrations/1.sql"),
+            "ALTER TABLE t ADD c INT;",
+        )?;
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        let paths = |p: &Project| {
+            p.layout
+                .sections
+                .iter()
+                .map(|s| s.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(&project),
+            ["a_sum.rs", "b_test.rs", "migrations/1.sql"]
+        );
+        project.by_priority = true;
+        project.rebuild();
+        assert_eq!(
+            paths(&project),
+            ["migrations/1.sql", "a_sum.rs", "b_test.rs"]
+        );
+        // Rows still line up with the sorted sections.
+        assert_eq!(project.layout.sections[0].start, 0);
+        assert!(project.layout.sections[1].start > 0);
+        Ok(())
     }
 }

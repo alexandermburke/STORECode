@@ -557,6 +557,29 @@ impl Workspace {
                 }),
             ));
         }
+        let by_priority = current.by_priority;
+        let sort = (!current.all_files).then(|| {
+            icon_button(
+                "sort-priority",
+                crate::icons::extra(gpui_kit::assets::IconName::ArrowDownWideNarrow),
+                if by_priority {
+                    "Sorted by priority. Click to sort by path."
+                } else {
+                    "Sorted by path. Click to sort by priority."
+                },
+            )
+            .text_color(rgb(if by_priority {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let p = &mut this.projects[this.active];
+                p.by_priority = !p.by_priority;
+                p.rebuild();
+                cx.notify();
+            }))
+        });
         let tabs = div()
             .flex_none()
             .flex()
@@ -567,6 +590,7 @@ impl Workspace {
             .mb_1()
             .child(views)
             .child(div().flex_1())
+            .children(sort)
             .child(
                 div()
                     .px_2()
