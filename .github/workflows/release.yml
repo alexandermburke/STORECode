@@ -31,7 +31,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory "STORE Code" | Out-Null
-          Copy-Item target/release/store-code.exe, README.md "STORE Code"
+          Copy-Item target/release/store-code.exe, README.md, LICENSE "STORE Code"
           Compress-Archive "STORE Code" STORE-Code-windows-x64.zip
           $hash = (Get-FileHash STORE-Code-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  STORE-Code-windows-x64.zip" | Out-File STORE-Code-windows-x64.zip.sha256 -Encoding ascii

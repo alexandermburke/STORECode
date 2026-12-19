@@ -13,7 +13,10 @@ targets:
   STORECode:
     type: application
     platform: iOS
-    sources: [STORECode]
+    sources:
+      - STORECode
+      - path: ../LICENSE
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.storemanagement.storecode.phone

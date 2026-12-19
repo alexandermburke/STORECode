@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		70C8724D7EEB9F0D8EE42431 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 47A2372B34B87042BAE665BC /* LICENSE */; };
 		D91576EBEEB2550B902DD1F3 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 5FEEA127569715B2B1DF36CD /* LaunchScreen.storyboard */; };
 		556D6BCEBA7A5EE969193411 /* Lotus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32246C0969ECC3865A650DEC /* Lotus.swift */; };
 		0B976931981E460A11DDEBA7 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A12E58565B11BA5E626CE1 /* Session.swift */; };
@@ -25,6 +26,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		47A2372B34B87042BAE665BC /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = ../LICENSE; sourceTree = "<group>"; };
 		5FEEA127569715B2B1DF36CD /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		32246C0969ECC3865A650DEC /* Lotus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Lotus.swift; sourceTree = "<group>"; };
 		02BC112A3A2F9B13128C92D1 /* FolderTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderTree.swift; sourceTree = "<group>"; };
@@ -69,6 +71,7 @@
 		7C50E7ED1C21891D3E844E0B = {
 			isa = PBXGroup;
 			children = (
+				47A2372B34B87042BAE665BC /* LICENSE */,
 				1D17E542F08A63BE762A303D /* STORECode */,
 				D1F5E1A39CD6FDD44FA2BAD8 /* Products */,
 			);
@@ -142,6 +145,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				642F33935AEFB82C7898D7F7 /* Assets.xcassets in Resources */,
+				70C8724D7EEB9F0D8EE42431 /* LICENSE in Resources */,
 				D91576EBEEB2550B902DD1F3 /* LaunchScreen.storyboard in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

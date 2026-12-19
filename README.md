@@ -433,8 +433,9 @@ cargo fmt --all
 </picture>
 </a>
 
-© STORE Management LLC. Released under the [MIT License](LICENSE).
-Code in `vendor` keeps its own license. The STORE name and logo are not included.
+© 2026 STORE Management LLC. STORE Code is licensed under the
+[GNU General Public License, version 3 or later](LICENSE) (`GPL-3.0-or-later`).
+Code in `vendor` keeps its own license. The license excludes the STORE name and logo.
 
 Codex is a product of OpenAI and Claude is a product of Anthropic. VS Code, Zed
 and T3 Code belong to their owners. STORE Code is not affiliated with any of them.
