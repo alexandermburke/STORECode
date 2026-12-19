@@ -13,6 +13,7 @@ use scroll::VerticalPane;
 use std::sync::{Arc, OnceLock};
 use store_code_agents::{
     launch::Program,
+    orchestrate::Group,
     relay::{Message, Relay, Snapshot},
 };
 use store_code_core::AgentAccess;
@@ -287,6 +288,7 @@ impl Workspace {
         };
         let launchers = programs.clone();
         let job = cx.background_spawn(async move {
+            store_code_agents::launch::check_installed(&launchers).map_err(|e| e.to_string())?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let server = relay.get_or_init(|| Relay::for_workspace().map_err(|e| e.to_string()));
             let server = server.as_ref().map_err(Clone::clone)?;
@@ -388,6 +390,93 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Start an exited tab again in the same slot under the same name.
+    fn restart_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let access = self.settings.access;
+        let p = &mut self.projects[index];
+        let dock = &mut p.dock;
+        let Some(tab) = dock.tabs.get(dock.active).filter(|t| t.exited) else {
+            return;
+        };
+        if dock.starting {
+            return;
+        }
+        dock.starting = true;
+        dock.confirm = false;
+        dock.error = None;
+        let (name, program) = (tab.name.clone(), tab.program);
+        let relay = dock.relay.clone();
+        let base = p.changes.base.clone();
+        let job = cx.background_spawn(async move {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let server = relay.get_or_init(|| Relay::for_workspace().map_err(|e| e.to_string()));
+            let server = server.as_ref().map_err(Clone::clone)?;
+            store_code_agents::launch::restart(server, &exe, &base, &name, program, access)
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let p = &mut this.projects[index];
+                let dock = &mut p.dock;
+                dock.starting = false;
+                match result {
+                    Err(message) => dock.error = Some(message),
+                    Ok(session) => {
+                        let slot = dock
+                            .tabs
+                            .iter()
+                            .position(|t| t.name == session.name && t.exited);
+                        let Some(slot) = slot else {
+                            // The tab was closed while starting.
+                            if let Some(Ok(relay)) = dock.relay.get() {
+                                relay.unregister(&session.name);
+                            }
+                            cx.notify();
+                            return;
+                        };
+                        let panel = cx.new(|cx| {
+                            TerminalPanel::new(
+                                p.path.clone(),
+                                session.command,
+                                session.env,
+                                this.focus.clone(),
+                                cx,
+                            )
+                        });
+                        let tab = &mut dock.tabs[slot];
+                        tab.panel = panel;
+                        tab.exited = false;
+                        tab.notified = 0;
+                        tab.unread_since = None;
+                        if index == this.active && dock.active == slot {
+                            dock.focus(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Select a tab, then close it. Live sessions still ask first.
+    fn close_tab_at(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = &mut self.projects[self.active].dock;
+        if i >= dock.tabs.len() {
+            return;
+        }
+        if dock.active != i || dock.feed || dock.team.visible {
+            dock.confirm = false;
+        }
+        dock.active = i;
+        dock.feed = false;
+        dock.team.visible = false;
+        self.close_tab(window, cx);
     }
 
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -510,6 +599,12 @@ impl Workspace {
         );
         bar = bar.child(self.access_button(compact, cx));
         if d.open && !d.tabs.is_empty() {
+            let attention: std::collections::HashSet<String> = self
+                .agent_rows()
+                .into_iter()
+                .filter(|row| row.running && row.group.needs_attention())
+                .map(|row| row.name)
+                .collect();
             let mut tabs = div()
                 .id(("term-tabs", self.active))
                 .flex()
@@ -523,10 +618,13 @@ impl Workspace {
                 let active = d.active == i && !d.feed && !d.team.visible;
                 let title = tab.panel.read(cx).title().to_owned();
                 let name = if tab.exited {
-                    format!("{} · exited", tab.name)
+                    let code = tab.panel.read(cx).exit_code();
+                    let status = store_code_terminal::exit_label(code).to_lowercase();
+                    format!("{} · {status}", tab.name)
                 } else {
                     tab.name.clone()
                 };
+                let needs_you = !tab.exited && attention.contains(&tab.name);
                 let tab_label = div()
                     .id(("terminal-tab", i))
                     .h(px(28.))
@@ -534,10 +632,19 @@ impl Workspace {
                     .items_center()
                     .px_2()
                     .cursor_pointer()
+                    .gap_1()
                     .text_sm()
                     .whitespace_nowrap()
+                    .when(needs_you, |d| d.child(orchestrate::dot(Group::NeedsYou)))
                     .child(name)
-                    .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                    .tooltip(move |w, cx| {
+                        let text = if needs_you {
+                            format!("{title} · Needs you")
+                        } else {
+                            title.clone()
+                        };
+                        Tooltip::new(text).build(w, cx)
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let dock = &mut this.projects[this.active].dock;
                         dock.active = i;
@@ -553,13 +660,27 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .rounded_md()
+                        .group("terminal-tab")
                         .when(active, |b| b.bg(rgb(theme::SELECTION)))
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.close_tab_at(i, w, cx);
+                            }),
+                        )
                         .child(tab_label)
-                        .when(active && !d.confirm, |b| {
+                        .when(!(active && d.confirm), |b| {
                             b.child(
                                 icon_button(("close-session", i), IconName::Close, "Close session")
                                     .size(px(24.))
-                                    .on_click(cx.listener(|this, _, w, cx| this.close_tab(w, cx))),
+                                    .when(!active, |b| {
+                                        b.invisible().group_hover("terminal-tab", |s| s.visible())
+                                    })
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab_at(i, w, cx);
+                                    })),
                             )
                         }),
                 );
@@ -593,6 +714,17 @@ impl Workspace {
             && d.tabs.get(d.active).is_some_and(|tab| !tab.exited)
         {
             bar = bar.child(self.image_button(Target::Terminal, cx));
+        }
+        if d.open
+            && !d.feed
+            && !d.team.visible
+            && !d.starting
+            && d.tabs.get(d.active).is_some_and(|tab| tab.exited)
+        {
+            bar = bar.child(
+                button("Restart", false)
+                    .on_click(cx.listener(|this, _, w, cx| this.restart_tab(w, cx))),
+            );
         }
         let unread = d.unread();
         bar = bar.child(
@@ -681,7 +813,26 @@ impl Workspace {
                 d.h(px(self.dock_height)).max_h(relative(0.85)).flex_none()
             });
         if let Some(error) = &d.error {
-            dock = dock.child(div().px_3().child(error.clone()));
+            dock = dock.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .bg(rgb(theme::WARNING_BG))
+                    .child(div().flex_1().min_w_0().child(error.clone()))
+                    .child(
+                        icon_button("dismiss-dock-error", IconName::Close, "Dismiss").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.projects[this.active].dock.error = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
         }
         if d.starting {
             dock = dock.child("Starting session...");

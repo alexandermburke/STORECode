@@ -105,6 +105,7 @@ struct Status {
     dirty: bool,
     title: String,
     exited: bool,
+    code: Option<u32>,
     error: Option<String>,
 }
 
@@ -112,6 +113,8 @@ pub struct Frame {
     pub screen: Screen,
     pub title: String,
     pub exited: bool,
+    /// Exit code once the process ends. It can arrive a frame after `exited`.
+    pub code: Option<u32>,
     pub error: Option<String>,
 }
 
@@ -148,6 +151,7 @@ impl InteractiveTerminal {
         std::thread::Builder::new()
             .name("pty-input".into())
             .spawn(move || {
+                let mut code = None;
                 while !worker.lock().exited {
                     // ConPTY holds stdout open until the master closes. Poll on idle,
                     // then drop the session so the reader drains output before Exited.
@@ -156,7 +160,10 @@ impl InteractiveTerminal {
                         Ok(request) => request,
                         Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => match session.child.try_wait() {
-                            Ok(Some(_)) => break,
+                            Ok(Some(status)) => {
+                                code = Some(status.exit_code());
+                                break;
+                            }
                             Ok(None) => continue,
                             Err(err) => {
                                 let mut state = worker.lock();
@@ -221,6 +228,15 @@ impl InteractiveTerminal {
                     };
                     let mut state = worker.lock();
                     state.error = result.err().map(|e| e.to_string());
+                    state.dirty = true;
+                }
+                // Output can end before the process is reaped. Wait briefly for its code.
+                if code.is_none() && worker.lock().exited {
+                    code = wait_for_code(&mut session);
+                }
+                if code.is_some() {
+                    let mut state = worker.lock();
+                    state.code = code;
                     state.dirty = true;
                 }
             })?;
@@ -295,15 +311,37 @@ impl InteractiveTerminal {
         status.dirty = false;
         let title = status.title.clone();
         let exited = status.exited;
+        let code = status.code;
         let error = status.error.take();
         drop(status);
         Some(Frame {
             screen: Screen::capture(&term),
             title,
             exited,
+            code,
             error,
         })
     }
+}
+
+/// Short status for an ended process. Windows NTSTATUS codes read better in hex.
+pub fn exit_label(code: Option<u32>) -> String {
+    match code {
+        None => "Exited".into(),
+        Some(code) if code >= 0x1000_0000 => format!("Exited (code 0x{code:08X})"),
+        Some(code) => format!("Exited (code {code})"),
+    }
+}
+
+fn wait_for_code(session: &mut TerminalSession) -> Option<u32> {
+    for _ in 0..40 {
+        match session.child.try_wait() {
+            Ok(Some(status)) => return Some(status.exit_code()),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -325,6 +363,32 @@ mod tests {
             assert!(Instant::now() < deadline, "Last frame: {last:?}");
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    fn exit_labels_name_the_code() {
+        assert_eq!(exit_label(None), "Exited");
+        assert_eq!(exit_label(Some(0)), "Exited (code 0)");
+        assert_eq!(exit_label(Some(130)), "Exited (code 130)");
+        assert_eq!(exit_label(Some(0xC000_013A)), "Exited (code 0xC000013A)");
+    }
+
+    #[test]
+    fn exit_code_reaches_the_frame() -> Result<()> {
+        let command = if cfg!(windows) {
+            vec!["cmd.exe".into(), "/D".into(), "/C".into(), "exit 7".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "exit 7".into()]
+        };
+        let cwd = std::env::current_dir()?;
+        let term = InteractiveTerminal::spawn(SpawnOptions {
+            cwd: &cwd,
+            command,
+            size: GridSize { cols: 40, rows: 6 },
+        })?;
+        let frame = wait_for(&term, |f| f.exited && f.code.is_some());
+        assert_eq!(frame.code, Some(7));
+        Ok(())
     }
 
     #[test]

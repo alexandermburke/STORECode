@@ -107,26 +107,16 @@ impl Workspace {
         };
         let path = path.to_owned();
         let document = store_code_core::document::untracked(&path);
-        let mark = if clean || document {
-            ""
-        } else {
-            match p.changes.status(&path) {
-                ReviewStatus::Changed => "↻",
-                ReviewStatus::Reviewed => "✓",
-                ReviewStatus::Unavailable => "!",
-                ReviewStatus::Pending => "•",
-            }
-        };
-        let description = match mark {
-            "✓" => "Reviewed",
-            "↻" => "Changed since review",
-            "!" => "Unavailable",
-            "•" => "Pending",
-            _ if document => "Document, not tracked for review",
-            _ => "Unchanged",
+        let status = (!clean && !document).then(|| p.changes.status(&path));
+        let mark = status.map_or("", ReviewStatus::glyph);
+        let description = match status {
+            Some(status) => status.description(),
+            None if document => "Document, not tracked for review",
+            None => "Unchanged",
         };
         // Only prioritize pending changes.
-        let level = matches!(mark, "•" | "↻").then(|| {
+        let pending = matches!(status, Some(ReviewStatus::Pending | ReviewStatus::Changed));
+        let level = pending.then(|| {
             let steps = &p.changes.diff(&path, p.since).blocks;
             let step = in_focus.then(|| steps.get(p.picks()[i].block)).flatten();
             step.map_or_else(|| file_level(&path, steps), |step| step.level())
@@ -268,47 +258,53 @@ impl Workspace {
                 changed,
                 ignored,
             } => {
+                let hint = match *changed {
+                    0 => path.clone(),
+                    1 => format!("{path}\n1 changed file"),
+                    n => format!("{path}\n{n} changed files"),
+                };
                 let path = path.clone();
                 let ignored = *ignored;
-                base.child(
-                    div()
-                        .flex_none()
-                        .w(px(16.))
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(glyph(if *open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })),
-                )
-                .child(
-                    gpui_kit::component::Icon::new(crate::icons::folder_icon(*open))
-                        .size(px(16.))
-                        .flex_none()
-                        .text_color(rgb(if ignored {
-                            theme::TEXT_FAINT
-                        } else {
-                            theme::TEXT_MUTED
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .ml_1()
-                        .when(ignored, |d| d.text_color(rgb(theme::TEXT_FAINT)))
-                        .child(label.clone()),
-                )
-                .when(*changed > 0, |d| {
-                    d.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(theme::WARNING)))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.active == index {
-                        this.open_folder(index, path.clone(), ignored, cx);
-                    }
-                }))
-                .into_any_element()
+                base.tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(glyph(if *open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })),
+                    )
+                    .child(
+                        gpui_kit::component::Icon::new(crate::icons::folder_icon(*open))
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(rgb(if ignored {
+                                theme::TEXT_FAINT
+                            } else {
+                                theme::TEXT_MUTED
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .ml_1()
+                            .when(ignored, |d| d.text_color(rgb(theme::TEXT_FAINT)))
+                            .child(label.clone()),
+                    )
+                    .when(*changed > 0, |d| {
+                        d.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(theme::WARNING)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.active == index {
+                            this.open_folder(index, path.clone(), ignored, cx);
+                        }
+                    }))
+                    .into_any_element()
             }
             Entry::File {
                 path,
@@ -334,7 +330,13 @@ impl Workspace {
                 };
                 let active =
                     p.source.as_ref().map(|s| &s.path).or(p.selected.as_ref()) == Some(path);
+                // Match the review queue marks for files tracked for review.
+                let status = (changed && !store_code_core::document::untracked(path))
+                    .then(|| p.changes.status(path));
                 let mut hint = format!("{path}   ·   {kind}");
+                if let Some(status) = status {
+                    hint += &format!("   ·   {}", status.description());
+                }
                 let relation = p.relation(path);
                 if let Some(reason) = relation {
                     hint += &format!("\nRelated to this change. {reason}.");
@@ -373,6 +375,13 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .w(px(12.))
+                            .flex_none()
+                            .text_color(rgb(theme::ACCENT))
+                            .child(status.map_or("", ReviewStatus::glyph)),
+                    )
+                    .child(
+                        div()
                             .flex_none()
                             .text_xs()
                             .text_color(rgb(kind_color(kind)))
@@ -408,10 +417,12 @@ impl Workspace {
             .max_h(px(190.))
             .overflow_y_scroll();
         let open = self.projects.iter().filter(|p| !p.closed).count();
+        let mut position = 0;
         for (i, p) in self.projects.iter().enumerate() {
             if p.closed {
                 continue;
             }
+            position += 1;
             let name = p
                 .path
                 .file_name()
@@ -422,9 +433,18 @@ impl Workspace {
                 "Loading".into()
             } else if p.error.is_some() {
                 "Error".into()
+            } else if p.layout.markable == 0 {
+                "Up to date".into()
             } else {
                 format!("{} pending", p.layout.markable)
             };
+            let mut hint = p.path.display().to_string();
+            if !p.changes.branch.is_empty() {
+                hint += &format!("\nBranch {}", p.changes.branch);
+            }
+            if position <= 9 {
+                hint += &format!("\n{}{position}", chrome::shortcut("Ctrl+", "⌘"));
+            }
             projects = projects.child(
                 hover(("project", i))
                     .group("project-row")
@@ -438,6 +458,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(i == self.active, |d| d.bg(rgb(theme::SELECTION)))
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
                     .child(
                         div()
                             .flex_1()
@@ -483,13 +504,7 @@ impl Workspace {
                         )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active = i;
-                        this.removing = None;
-                        this.marking_all = None;
-                        window.focus(&this.focus, cx);
-                        this.current().dock.focus(window, cx);
-                        this.save_session(cx);
-                        cx.notify();
+                        this.activate_project(i, window, cx);
                     })),
             );
             if self.removing == Some(i) {
@@ -558,7 +573,9 @@ impl Workspace {
             ));
         }
         let by_priority = current.by_priority;
-        let sort = (!current.all_files).then(|| {
+        // Focus picks are already in priority order.
+        let picking = current.focused && !current.expanded;
+        let sort = (!current.all_files && !picking).then(|| {
             icon_button(
                 "sort-priority",
                 crate::icons::extra(gpui_kit::assets::IconName::ArrowDownWideNarrow),
@@ -577,6 +594,7 @@ impl Workspace {
                 let p = &mut this.projects[this.active];
                 p.by_priority = !p.by_priority;
                 p.rebuild();
+                this.save_session(cx);
                 cx.notify();
             }))
         });
@@ -755,8 +773,45 @@ impl Workspace {
                                     .mode(ScrollbarMode::Always),
                             ),
                     )
+                    .children(self.queue_empty())
                     .children(self.mark_all_row(cx))
             })
+    }
+
+    /// Explain an empty review queue.
+    fn queue_empty(&self) -> Option<AnyElement> {
+        let p = self.current();
+        let rows = if p.focused {
+            p.picks().len()
+        } else {
+            p.layout.sections.len()
+        };
+        if p.all_files || rows > 0 || p.loading() || p.error.is_some() {
+            return None;
+        }
+        let message = if p.changes.files().is_empty() {
+            "No changes yet."
+        } else if p.layout.sections.is_empty() && p.since {
+            "All caught up. Choose All changes to revisit."
+        } else if p.focused && p.focus_topics.as_ref().is_some_and(|t| t.is_empty()) {
+            "Check a Focus topic or choose Automatic."
+        } else if p.focused && p.focus_topics.is_some() {
+            "No steps match your Focus topics."
+        } else if p.focused {
+            "No decisions to check. Choose Show all steps or Continuous."
+        } else {
+            "No changes to show."
+        };
+        Some(
+            div()
+                .flex_none()
+                .mx_3()
+                .my_2()
+                .text_xs()
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(message)
+                .into_any_element(),
+        )
     }
 
     /// Confirm before marking all pending files, including unread ones.
@@ -888,16 +943,30 @@ impl Workspace {
             )
             .child(separator());
         let mut range = segment();
-        for (since, label) in [(true, "Since review"), (false, "All changes")] {
+        for (since, label, about) in [
+            (
+                true,
+                "Since review",
+                "Show what changed since you last marked each file reviewed",
+            ),
+            (
+                false,
+                "All changes",
+                "Show every change from the base, including reviewed files",
+            ),
+        ] {
             range = range.child(
-                segment_button(label, p.since == since).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                segment_button(label, p.since == since)
+                    .tooltip(move |w, cx| Tooltip::new(about).build(w, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let p = &mut this.projects[this.active];
-                        p.since = since;
-                        p.rebuild();
+                        if p.since != since {
+                            p.since = since;
+                            p.rebuild();
+                            this.save_session(cx);
+                        }
                         cx.notify();
-                    },
-                )),
+                    })),
             );
         }
         // Hide review filters in Orchestrate.
@@ -950,21 +1019,21 @@ impl Workspace {
                     label,
                     !orchestrate && p.focused == focused && p.source.is_none(),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let p = &mut this.projects[this.active];
-                    p.dock.orchestrate = false;
-                    p.source = None;
-                    p.focused = focused;
-                    if focused {
-                        p.expanded = false;
-                        p.open_first_pick();
-                    }
-                    if let Some(row) = p.hunk {
-                        p.scroll
-                            .scroll_to_item_strict(row.saturating_sub(1), ScrollStrategy::Top);
-                    }
-                    cx.notify();
-                })),
+                .tooltip(move |w, cx| {
+                    Tooltip::new(if focused {
+                        chrome::shortcut(
+                            "Review the riskiest steps one at a time (Alt+M)",
+                            "Review the riskiest steps one at a time (⌃⌘M)",
+                        )
+                    } else {
+                        chrome::shortcut(
+                            "Review every change as one long diff (Alt+M)",
+                            "Review every change as one long diff (⌃⌘M)",
+                        )
+                    })
+                    .build(w, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.set_focused(focused, cx))),
             );
         }
         let waiting = self.needs_you();
@@ -1028,6 +1097,20 @@ impl Workspace {
             theme::PRIMARY
         }))
         .text_color(rgb(0xffffff))
+        .tooltip(move |w, cx| {
+            Tooltip::new(if reviewed {
+                chrome::shortcut(
+                    "Click to mark not reviewed (Ctrl+Enter)",
+                    "Click to mark not reviewed (⌘Enter)",
+                )
+            } else {
+                chrome::shortcut(
+                    "Mark reviewed and go to the next file (Ctrl+Enter)",
+                    "Mark reviewed and go to the next file (⌘Enter)",
+                )
+            })
+            .build(w, cx)
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.active != index {
                 return;
@@ -1367,6 +1450,27 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_shell)).on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::save_file))
+            .on_action(cx.listener(Self::mark_reviewed))
+            .on_action(cx.listener(Self::toggle_focus_mode))
+            .on_action(cx.listener(Self::close_source))
+            .on_action(cx.listener(|this, _: &ActivateProject1, w, cx| this.activate_nth(0, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject2, w, cx| this.activate_nth(1, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject3, w, cx| this.activate_nth(2, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject4, w, cx| this.activate_nth(3, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject5, w, cx| this.activate_nth(4, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject6, w, cx| this.activate_nth(5, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject7, w, cx| this.activate_nth(6, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject8, w, cx| this.activate_nth(7, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateProject9, w, cx| this.activate_nth(8, w, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.close_popovers() {
+                    cx.notify();
+                }
+            }))
+            // Runs before the popovers see the press. See `popover_dismissed`.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.popover_dismissed = None;
+            }))
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 let Some(drag) = this.drag else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
@@ -1385,6 +1489,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.drag.take().is_some() {
+                        this.save_session(cx);
                         cx.notify();
                     }
                 }),
@@ -1535,6 +1640,7 @@ pub(super) fn resize_handle(
                     Drag::Dock => this.dock_height = DOCK_DEFAULT,
                 }
                 this.drag = None;
+                this.save_session(cx);
             } else {
                 this.drag = Some(drag);
             }
@@ -1552,6 +1658,11 @@ pub(super) fn resize_handle(
 }
 
 pub(super) const DOCK_DEFAULT: f32 = 332.;
+
+/// Keep a saved terminal height usable. Dragging limits it to the window.
+pub(super) fn restored_dock(height: f32) -> f32 {
+    height.clamp(DOCK_MIN, 4000.)
+}
 
 /// Check if the folder is outside a Git repo.
 fn outside_git(error: &str) -> bool {
@@ -1571,9 +1682,16 @@ mod resize_tests {
     }
 
     use super::{
-        continuous_cells, list_height, resize_dock, resize_sidebar, DiffLine, DOCK_MIN, FOOTER,
-        SIDEBAR_MIN,
+        continuous_cells, list_height, resize_dock, resize_sidebar, restored_dock, DiffLine,
+        DOCK_MIN, FOOTER, SIDEBAR_MIN,
     };
+
+    #[test]
+    fn a_saved_terminal_height_stays_usable() {
+        assert_eq!(restored_dock(410.), 410.);
+        assert_eq!(restored_dock(0.), DOCK_MIN);
+        assert_eq!(restored_dock(1e9), 4000.);
+    }
 
     #[test]
     fn continuous_rows_keep_numbers_markers_and_code_aligned() {

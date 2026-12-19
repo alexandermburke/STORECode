@@ -10,7 +10,7 @@ pub mod program;
 mod screen;
 
 pub use input::{MouseAction, MouseButton, TerminalKey};
-pub use interactive::{Frame, InteractiveTerminal, Select};
+pub use interactive::{exit_label, Frame, InteractiveTerminal, Select};
 pub use screen::{Run, Screen};
 
 use alacritty_terminal::event::{Event, EventListener};

@@ -23,6 +23,18 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-c", input::Copy, Some("Terminal")),
         KeyBinding::new("cmd-shift-c", CopyScreen, Some("Terminal")),
         KeyBinding::new("cmd-v", input::Paste, Some("Terminal")),
+        KeyBinding::new("cmd-enter", MarkReviewed, Some("!Terminal && !Input")),
+        KeyBinding::new("ctrl-cmd-m", ToggleFocusMode, Some("!Terminal && !Input")),
+        KeyBinding::new("cmd-[", CloseSource, Some("!Terminal && !Input")),
+        KeyBinding::new("cmd-1", ActivateProject1, Some("!Terminal")),
+        KeyBinding::new("cmd-2", ActivateProject2, Some("!Terminal")),
+        KeyBinding::new("cmd-3", ActivateProject3, Some("!Terminal")),
+        KeyBinding::new("cmd-4", ActivateProject4, Some("!Terminal")),
+        KeyBinding::new("cmd-5", ActivateProject5, Some("!Terminal")),
+        KeyBinding::new("cmd-6", ActivateProject6, Some("!Terminal")),
+        KeyBinding::new("cmd-7", ActivateProject7, Some("!Terminal")),
+        KeyBinding::new("cmd-8", ActivateProject8, Some("!Terminal")),
+        KeyBinding::new("cmd-9", ActivateProject9, Some("!Terminal")),
     ]);
     cx.set_menus([
         Menu::new("STORE Code").items([
@@ -60,6 +72,10 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Next Change", NextChange),
             MenuItem::action("Previous Change", PreviousChange),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Focus and Continuous", ToggleFocusMode),
+            MenuItem::action("Back to Review", CloseSource),
+            MenuItem::action("Mark File Reviewed", MarkReviewed),
         ]),
     ]);
 }

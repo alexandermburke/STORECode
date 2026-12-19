@@ -13,13 +13,51 @@ use std::collections::BTreeSet;
 use store_code_git::surround;
 use store_code_git::topics::Topic;
 
+/// Toolbar popovers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Settings,
+    Topics,
+}
+
 impl Workspace {
+    /// Close any open popover. Return true if one was open.
+    pub fn close_popovers(&mut self) -> bool {
+        let open = self.settings_open || self.topics_open;
+        self.settings_open = false;
+        self.topics_open = false;
+        open
+    }
+
+    /// Toggle from its button. A press outside already closed it, so keep it closed.
+    fn toggle_popover(&mut self, popover: Popover) {
+        if self.popover_dismissed.take() == Some(popover) {
+            return;
+        }
+        let open = match popover {
+            Popover::Settings => self.settings_open,
+            Popover::Topics => self.topics_open,
+        };
+        self.close_popovers();
+        match popover {
+            Popover::Settings => self.settings_open = !open,
+            Popover::Topics => self.topics_open = !open,
+        }
+    }
+
+    /// Close the popover on a press outside it.
+    fn dismiss_on_click_out(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        if self.close_popovers() {
+            self.popover_dismissed = Some(popover);
+            cx.notify();
+        }
+    }
+
     pub fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         icon_button("settings", IconName::Settings, "Settings")
             .when(self.settings_open, |d| d.bg(rgb(theme::SELECTION)))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.topics_open = false;
-                this.settings_open = !this.settings_open;
+                this.toggle_popover(Popover::Settings);
                 cx.notify();
             }))
     }
@@ -46,8 +84,7 @@ impl Workspace {
             )
         })
         .on_click(cx.listener(|this, _, _, cx| {
-            this.settings_open = false;
-            this.topics_open = !this.topics_open;
+            this.toggle_popover(Popover::Topics);
             cx.notify();
         }))
     }
@@ -101,13 +138,19 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child(count.to_string()),
+                            .child(steps(count)),
                     ),
             );
         }
         let count = layout.picks.len();
-        div().absolute().top(px(48.)).right(px(12.)).w(px(342.)).max_h(relative(0.83))
-            .occlude().flex().flex_col().gap_2().p_4().rounded(px(10.))
+        let summary = if selected.is_some_and(BTreeSet::is_empty) {
+            "Check a topic or choose Automatic".to_owned()
+        } else {
+            format!("{} in Focus", steps(count))
+        };
+        div().id("focus-topics-menu").absolute().top(px(48.)).right(px(12.)).w(px(342.)).max_h(relative(0.83))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_on_click_out(Popover::Topics, cx))).flex().flex_col().gap_2().p_4().rounded(px(10.))
             .border_1().border_color(rgb(theme::BORDER)).bg(rgb(theme::SURFACE)).shadow_lg().text_sm()
             .child(div().flex_none().flex().items_center().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Focus topics"))
@@ -124,7 +167,7 @@ impl Workspace {
                 .child(button("Clear", false).on_click(cx.listener(|this, _, _, cx| this.set_topics(Some(BTreeSet::new()), cx)))))
             .child(list)
             .child(div().flex_none().pt_2().border_t_1().border_color(rgb(theme::BORDER))
-                .child(format!("{count} Focus step{}", if count == 1 { "" } else { "s" }))
+                .child(summary)
                 .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED))
                     .child("Topics can overlap. Applies to all projects. Continuous still shows the full diff.")))
             .into_any_element()
@@ -220,6 +263,9 @@ impl Workspace {
                 .max_h(relative(0.83))
                 .overflow_y_scroll()
                 .occlude()
+                .on_mouse_down_out(
+                    cx.listener(|this, _, _, cx| this.dismiss_on_click_out(Popover::Settings, cx)),
+                )
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -306,5 +352,20 @@ impl Workspace {
                 .children(phone)
                 .into_any_element(),
         )
+    }
+}
+
+/// Count Focus steps in words.
+fn steps(count: usize) -> String {
+    format!("{count} step{}", if count == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn step_counts_read_as_words() {
+        assert_eq!(super::steps(0), "0 steps");
+        assert_eq!(super::steps(1), "1 step");
+        assert_eq!(super::steps(12), "12 steps");
     }
 }

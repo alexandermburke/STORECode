@@ -20,6 +20,28 @@ pub enum ReviewStatus {
     Unavailable,
 }
 
+impl ReviewStatus {
+    /// Mark shown beside a file in the review queue and folder view.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Pending => "•",
+            Self::Reviewed => "✓",
+            Self::Changed => "↻",
+            Self::Unavailable => "!",
+        }
+    }
+
+    /// Plain words for the mark, used in tooltips.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Reviewed => "Reviewed",
+            Self::Changed => "Changed since review",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Mark {
     base: Option<Arc<str>>,
@@ -180,6 +202,17 @@ impl ReviewSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_status_has_its_own_mark_and_words() {
+        use ReviewStatus::*;
+        let all = [Pending, Reviewed, Changed, Unavailable];
+        let glyphs: std::collections::HashSet<_> = all.iter().map(|s| s.glyph()).collect();
+        assert_eq!(glyphs.len(), all.len());
+        assert_eq!(Reviewed.glyph(), "✓");
+        assert_eq!(Changed.description(), "Changed since review");
+        assert!(all.iter().all(|s| !s.description().is_empty()));
+    }
 
     fn file(path: &str, before: Option<&str>, after: Option<&str>) -> ReviewFile {
         ReviewFile {

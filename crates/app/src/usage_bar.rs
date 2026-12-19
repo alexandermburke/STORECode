@@ -3,6 +3,7 @@ use super::*;
 use crate::motion::hover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use store_code_agents::limits::{self, Limits};
 
@@ -14,11 +15,29 @@ const ASK: Duration = Duration::from_secs(180);
 const PHONE_GONE: Duration = Duration::from_secs(15);
 const CLAUDE_WAITING: &str = "waiting for Claude";
 const CODEX_WAITING: &str = "waiting for Codex";
+const NOT_INSTALLED: &str = "not installed";
+/// How often the loop checks for a click while it waits.
+const TICK: Duration = Duration::from_millis(250);
+
+/// Set by a click on the bar. The loop asks both CLIs at its next tick.
+static REFRESH: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Usage {
     claude: Limits,
     codex: Limits,
+    /// CLI not found on PATH at the last check.
+    claude_missing: bool,
+    codex_missing: bool,
+}
+
+/// What to show for a provider without usage windows.
+fn waiting(missing: bool, waiting: &'static str) -> &'static str {
+    if missing {
+        NOT_INSTALLED
+    } else {
+        waiting
+    }
 }
 
 /// Usage file shared by Claude tabs and CLI checks.
@@ -26,21 +45,41 @@ pub fn claude_path() -> anyhow::Result<PathBuf> {
     Ok(store_code_git::session::default_path()?.with_file_name("claude-usage-v1.json"))
 }
 
-fn ask_claude() {
-    if let (Some(tool), Ok(file)) = (store_code_terminal::program::tool("claude"), claude_path()) {
+/// Return false when the CLI is missing.
+fn ask_claude() -> bool {
+    let Some(tool) = store_code_terminal::program::tool("claude") else {
+        return false;
+    };
+    if let Ok(file) = claude_path() {
         let _ = limits::check_claude(&tool.program, &tool.path, &file);
     }
+    true
 }
 
-fn ask_codex() -> Option<Limits> {
+/// `None` when the CLI is missing.
+fn ask_codex() -> Option<Option<Limits>> {
     let tool = store_code_terminal::program::tool("codex")?;
-    limits::codex(&tool.program, &tool.path).ok()
+    Some(limits::codex(&tool.program, &tool.path).ok())
+}
+
+/// Wait for the next check. A click on the bar ends the wait early.
+async fn pause(cx: &mut AsyncApp) -> bool {
+    let mut waited = Duration::ZERO;
+    while waited < CHECK {
+        if REFRESH.load(Ordering::Acquire) {
+            return true;
+        }
+        cx.background_executor().timer(TICK).await;
+        waited += TICK;
+    }
+    REFRESH.load(Ordering::Acquire)
 }
 
 /// Refresh limits while the desktop or iPhone is active.
 pub fn follow(cx: &mut Context<Workspace>) {
     cx.spawn(async move |this, cx| {
         let mut asked: Option<Instant> = None;
+        let mut missing: Option<(bool, bool)> = None;
         loop {
             let Ok(active) = this.update(cx, |this, _| {
                 let phone = this.phone_seen.is_some_and(|at| at.elapsed() < PHONE_GONE);
@@ -49,29 +88,36 @@ pub fn follow(cx: &mut Context<Workspace>) {
                 break;
             };
             if active {
-                let ask = asked.is_none_or(|at| at.elapsed() >= ASK);
+                let clicked = REFRESH.swap(false, Ordering::AcqRel);
+                let ask = clicked || asked.is_none_or(|at| at.elapsed() >= ASK);
                 if ask {
                     asked = Some(Instant::now());
                 }
-                let (claude, codex) = cx
+                let (claude, codex, found) = cx
                     .background_spawn(async move {
-                        let codex = std::thread::scope(|s| {
+                        let (claude_found, codex) = std::thread::scope(|s| {
                             let claude = ask.then(|| s.spawn(ask_claude));
-                            let codex = ask.then(ask_codex).flatten();
-                            if let Some(claude) = claude {
-                                let _ = claude.join();
-                            }
-                            codex
+                            let codex = ask.then(ask_codex);
+                            let claude_found = claude.map(|c| c.join().unwrap_or(true));
+                            (claude_found, codex)
                         });
+                        let found = claude_found.zip(codex.as_ref().map(Option::is_some));
+                        let codex = codex.flatten().flatten();
                         let claude = claude_path().ok().and_then(|path| limits::load(&path));
-                        (claude, codex)
+                        (claude, codex, found)
                     })
                     .await;
+                if let Some((claude_found, codex_found)) = found {
+                    missing = Some((!claude_found, !codex_found));
+                }
                 let updated = this.update(cx, |this, cx| {
                     let now = limits::now();
+                    let (claude_missing, codex_missing) = missing.unwrap_or_default();
                     let next = Usage {
                         claude: claude.unwrap_or(this.usage.claude).current(now),
                         codex: codex.unwrap_or(this.usage.codex).current(now),
+                        claude_missing,
+                        codex_missing,
                     };
                     if next != this.usage {
                         this.usage = next;
@@ -82,7 +128,7 @@ pub fn follow(cx: &mut Context<Workspace>) {
                     break;
                 }
             }
-            cx.background_executor().timer(CHECK).await;
+            pause(cx).await;
         }
     })
     .detach();
@@ -141,36 +187,56 @@ pub fn phone_usage(usage: Usage, now: u64) -> serde_json::Value {
         serde_json::json!({"name":name,"windows":windows,"note":note})
     };
     serde_json::json!([
-        provider("Claude", usage.claude, CLAUDE_WAITING),
-        provider("Codex", usage.codex, CODEX_WAITING),
+        provider(
+            "Claude",
+            usage.claude,
+            waiting(usage.claude_missing, CLAUDE_WAITING)
+        ),
+        provider(
+            "Codex",
+            usage.codex,
+            waiting(usage.codex_missing, CODEX_WAITING)
+        ),
     ])
 }
 
 impl Workspace {
     pub fn usage_bar(&self) -> impl IntoElement {
+        let usage = self.usage;
         let providers = [
-            ("Claude", self.usage.claude, CLAUDE_WAITING),
-            ("Codex", self.usage.codex, CODEX_WAITING),
+            ("Claude", usage.claude, usage.claude_missing, CLAUDE_WAITING),
+            ("Codex", usage.codex, usage.codex_missing, CODEX_WAITING),
         ];
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
-            .children(providers.map(|(name, limits, waiting)| {
+            .children(providers.map(|(name, limits, missing, wait)| {
                 let windows = [("5h", limits.five_hour), ("Week", limits.weekly)];
                 let empty = windows.iter().all(|(_, w)| w.is_none());
+                let wait = waiting(missing, wait);
                 hover(name)
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_1()
                     .rounded_md()
+                    .cursor_pointer()
                     .tooltip(move |window, cx| {
-                        Tooltip::new(detail(name, limits, waiting, limits::now())).build(window, cx)
+                        let text = detail(name, limits, wait, limits::now());
+                        Tooltip::new(format!("{text}\nClick to refresh")).build(window, cx)
                     })
+                    .on_click(|_, _, _| REFRESH.store(true, Ordering::Release))
                     .child(name)
-                    .when(empty, |d| d.child("-"))
+                    .when(empty && missing, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(NOT_INSTALLED),
+                        )
+                    })
+                    .when(empty && !missing, |d| d.child("-"))
                     .children(windows.into_iter().filter_map(|(label, window)| {
                         let used = window?.used;
                         let tint = color(used);
@@ -211,6 +277,16 @@ mod tests {
     #[cfg(any(windows, target_os = "macos"))]
     use super::{phone_usage, Usage};
     use store_code_agents::limits::{Limits, Window};
+
+    #[test]
+    fn missing_clis_say_not_installed() {
+        assert_eq!(super::waiting(true, "waiting"), "not installed");
+        assert_eq!(super::waiting(false, "waiting"), "waiting");
+        assert_eq!(
+            detail("Codex", Limits::default(), super::waiting(true, "x"), 0),
+            "Codex usage: not installed"
+        );
+    }
 
     #[test]
     fn detail_names_only_reported_windows() {

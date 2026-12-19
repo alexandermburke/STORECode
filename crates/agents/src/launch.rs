@@ -11,7 +11,79 @@ pub struct Prepared {
     pub env: Vec<(String, String)>,
 }
 
+/// Fail early with a clear message when an agent CLI is missing.
+fn require_installed(programs: &[Program], installed: impl Fn(&str) -> bool) -> Result<()> {
+    for program in programs {
+        let Some(label) = program.cli_label() else {
+            continue;
+        };
+        ensure!(
+            installed(program.name()),
+            "{label} CLI not found on PATH. Install it and try again."
+        );
+    }
+    Ok(())
+}
+
+fn on_path(name: &str) -> bool {
+    store_code_terminal::program::tool(name).is_some()
+}
+
+/// Check that each agent CLI is on PATH before preparing sessions. Reads the disk.
+pub fn check_installed(programs: &[Program]) -> Result<()> {
+    require_installed(programs, on_path)
+}
+
+/// Start an exited tab again under its old name. Agents get a new relay token and no assignment.
+pub fn restart(
+    relay: &Relay,
+    exe: &Path,
+    base: &str,
+    name: &str,
+    program: Program,
+    access: AgentAccess,
+) -> Result<Prepared> {
+    require_installed(&[program], on_path)?;
+    restart_checked(relay, exe, base, name, program, access)
+}
+
+fn restart_checked(
+    relay: &Relay,
+    exe: &Path,
+    base: &str,
+    name: &str,
+    program: Program,
+    access: AgentAccess,
+) -> Result<Prepared> {
+    relay.unregister(name);
+    let env = session_env(relay.register(name)?, name, exe, base, program);
+    let command = program.interactive(exe, None, access);
+    Ok(Prepared {
+        name: name.to_owned(),
+        command,
+        env,
+    })
+}
+
+fn session_env(
+    mut env: Vec<(String, String)>,
+    name: &str,
+    exe: &Path,
+    base: &str,
+    program: Program,
+) -> Vec<(String, String)> {
+    env.push(("STORE_CODE_AGENT_ID".into(), name.to_owned()));
+    env.push(("STORE_CODE_EXE".into(), exe.to_string_lossy().into_owned()));
+    env.push(("STORE_CODE_BASE".into(), base.to_owned()));
+    if program == Program::Claude {
+        // Keep Claude's output in history and its fullscreen diff out of the tab.
+        env.push(("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into()));
+    }
+    env
+}
+
 /// Set up all inboxes first. The lead can assign work before workers start.
+/// Call [`check_installed`] first for a clear missing-CLI message.
 pub fn prepare(
     relay: &Relay,
     exe: &Path,
@@ -41,8 +113,8 @@ pub fn prepare(
     };
     let mut prepared: Vec<Prepared> = Vec::new();
     for (i, name) in names.iter().cloned().enumerate() {
-        let mut env = match relay.register(&name) {
-            Ok(e) => e,
+        let env = match relay.register(&name) {
+            Ok(e) => session_env(e, &name, exe, base, programs[i]),
             Err(e) => {
                 for tab in &prepared {
                     relay.unregister(&tab.name);
@@ -50,13 +122,6 @@ pub fn prepare(
                 return Err(e);
             }
         };
-        env.push(("STORE_CODE_AGENT_ID".into(), name.clone()));
-        env.push(("STORE_CODE_EXE".into(), exe.to_string_lossy().into_owned()));
-        env.push(("STORE_CODE_BASE".into(), base.to_owned()));
-        if programs[i] == Program::Claude {
-            // Keep Claude's output in history and its fullscreen diff out of the tab.
-            env.push(("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into()));
-        }
         let command =
             programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()), access);
         prepared.push(Prepared { name, command, env });
@@ -79,6 +144,15 @@ impl Program {
             Self::Shell => "shell",
             Self::Codex => "codex",
             Self::Claude => "claude",
+        }
+    }
+
+    /// Product name for CLI errors. `None` for the shell.
+    fn cli_label(self) -> Option<&'static str> {
+        match self {
+            Self::Shell => None,
+            Self::Codex => Some("Codex"),
+            Self::Claude => Some("Claude"),
         }
     }
 
@@ -140,6 +214,84 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_clis_fail_with_an_install_hint() {
+        let none = |_: &str| false;
+        assert!(require_installed(&[Program::Shell], none).is_ok());
+        let error = require_installed(&[Program::Shell, Program::Claude], none).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Claude CLI not found on PATH. Install it and try again."
+        );
+        let only_claude = |name: &str| name == "claude";
+        let error = require_installed(&[Program::Claude, Program::Codex], only_claude);
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .starts_with("Codex CLI not found"));
+        assert!(require_installed(&[Program::Claude], only_claude).is_ok());
+    }
+
+    #[test]
+    fn restart_keeps_the_name_and_gets_a_fresh_token() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let exe = Path::new("store-code.exe");
+        let first = prepare(
+            &relay,
+            exe,
+            "HEAD",
+            0,
+            &[Program::Claude],
+            None,
+            AgentAccess::Ask,
+        )?;
+        let token = |env: &[(String, String)]| {
+            env.iter()
+                .find(|(k, _)| k == "STORE_CODE_RELAY_TOKEN")
+                .map(|(_, v)| v.clone())
+        };
+        // The app unregisters a tab when it exits.
+        relay.unregister(&first[0].name);
+        let again = restart_checked(
+            &relay,
+            exe,
+            "HEAD",
+            &first[0].name,
+            Program::Claude,
+            AgentAccess::Ask,
+        )?;
+        assert_eq!(again.name, "claude-1");
+        assert!(token(&again.env).is_some());
+        assert_ne!(token(&again.env), token(&first[0].env));
+        assert!(again
+            .env
+            .contains(&("STORE_CODE_AGENT_ID".into(), "claude-1".into())));
+        assert_eq!(
+            again.command,
+            Program::Claude.interactive(exe, None, AgentAccess::Ask)
+        );
+        // A leftover registration doesn't block the restart.
+        assert!(restart_checked(
+            &relay,
+            exe,
+            "HEAD",
+            "claude-1",
+            Program::Claude,
+            AgentAccess::Ask
+        )
+        .is_ok());
+        let shell = restart_checked(
+            &relay,
+            exe,
+            "HEAD",
+            "shell-2",
+            Program::Shell,
+            AgentAccess::Ask,
+        )?;
+        assert!(shell.command.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn claude_tabs_use_the_classic_renderer() -> Result<()> {

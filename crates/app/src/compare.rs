@@ -226,9 +226,10 @@ impl Workspace {
                     .child(format!("-{}", diff.removed)),
             )
             .when(
-                diff.blocks.len() <= 1
+                (diff.blocks.len() <= 1
                     && (p.show_full_step()
-                        || step.is_none_or(|s| s.spotlight.len() == s.rows.len())),
+                        || step.is_none_or(|s| s.spotlight.len() == s.rows.len())))
+                    || (diff.blocks.len() > 1 && p.on_last_step()),
                 |d| d.child(self.mark_button(path, cx)),
             )
             .when(
@@ -276,7 +277,8 @@ impl Workspace {
                     } else {
                         "Priority"
                     },
-                    p.pick_position().unwrap_or(0) + 1,
+                    p.pick_position()
+                        .map_or_else(|| "-".to_owned(), |i| (i + 1).to_string()),
                     total
                 )))
                 .child(
@@ -296,7 +298,7 @@ impl Workspace {
             )
             .when(step.is_some(), |d| {
                 d.child(
-                    icon_button("context", IconName::BookOpen, "Show surrounding lines")
+                    icon_button("context", IconName::BookOpen, "Open file at this change")
                         .on_click(cx.listener(|this, _, w, cx| this.jump(true, w, cx))),
                 )
                 .child(
@@ -466,9 +468,24 @@ impl Workspace {
 
     /// Link to related files.
     fn related_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let files = self.current().related_files();
+        let p = self.current();
+        let files = p.related_files();
         if files.is_empty() {
-            return None;
+            let stale = p
+                .related
+                .as_ref()
+                .is_none_or(|(key, _)| p.step_key().as_ref() != Some(key));
+            return (p.relating && stale).then(|| {
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_1()
+                    .text_xs()
+                    .bg(rgb(theme::SURFACE))
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Finding related files...")
+                    .into_any_element()
+            });
         }
         let mut bar = div()
             .flex()
@@ -585,12 +602,15 @@ impl Workspace {
             .py_2()
             .bg(rgb(theme::TAB_ACTIVE))
             .child(
-                icon_button("back-review", IconName::ArrowLeft, "Back to review").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.projects[this.active].source = None;
-                        cx.notify();
-                    }),
-                ),
+                icon_button(
+                    "back-review",
+                    IconName::ArrowLeft,
+                    chrome::shortcut("Back to review (Alt+Left)", "Back to review (⌘[)"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.projects[this.active].source = None;
+                    cx.notify();
+                })),
             )
             .child(div().text_sm().truncate().child(source.path.clone()))
             .child(
