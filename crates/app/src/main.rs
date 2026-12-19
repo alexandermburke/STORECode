@@ -49,12 +49,24 @@ actions!(
         PreviousChange,
         TerminalTab,
         TerminalBackTab,
-        SaveFile
+        SaveFile,
+        MarkReviewed,
+        ToggleFocusMode,
+        CloseSource,
+        ActivateProject1,
+        ActivateProject2,
+        ActivateProject3,
+        ActivateProject4,
+        ActivateProject5,
+        ActivateProject6,
+        ActivateProject7,
+        ActivateProject8,
+        ActivateProject9
     ]
 );
 
 use std::collections::BTreeMap;
-use store_code_git::session::{project_key, Session, Settings};
+use store_code_git::session::{project_key, Layout, Session, Settings};
 
 /// Poll interval during activity.
 const BUSY: Duration = Duration::from_millis(90);
@@ -109,6 +121,8 @@ struct Workspace {
     settings: Settings,
     settings_open: bool,
     topics_open: bool,
+    /// Popover closed by the current press outside it, so its own button doesn't reopen it.
+    popover_dismissed: Option<settings::Popover>,
     context_slider: Entity<component::slider::SliderState>,
     lotus_tick: usize,
     stage: sketch::Stage,
@@ -130,6 +144,7 @@ impl Workspace {
     ) -> Self {
         let active = active.min(paths.len().saturating_sub(1));
         let context = last.settings.context;
+        let layout = last.layout.clone();
         let context_slider = Self::context_slider(context, cx);
         let mut workspace = Self {
             #[cfg(any(windows, target_os = "macos"))]
@@ -141,6 +156,9 @@ impl Workspace {
                 .map(|path| Project {
                     context,
                     focus_topics: last.settings.focus_topics.clone(),
+                    by_priority: layout.by_priority,
+                    since: layout.since,
+                    focused: layout.focused,
                     ..Project::new(path)
                 })
                 .collect(),
@@ -149,9 +167,11 @@ impl Workspace {
             folder_error: None,
             new_project_name: None,
             opening_project: false,
-            sidebar: true,
-            side_width: None,
-            dock_height: view::DOCK_DEFAULT,
+            sidebar: layout.sidebar,
+            side_width: layout.side_width.map(|w| w as f32),
+            dock_height: layout
+                .dock_height
+                .map_or(view::DOCK_DEFAULT, |h| view::restored_dock(h as f32)),
             drag: None,
             focus: cx.focus_handle(),
             intro: true,
@@ -160,6 +180,7 @@ impl Workspace {
             settings: last.settings,
             settings_open: false,
             topics_open: false,
+            popover_dismissed: None,
             context_slider,
             pictures: Vec::new(),
             lotus_tick: 0,
@@ -277,11 +298,25 @@ impl Workspace {
         Session {
             folders,
             settings: self.settings.clone(),
+            layout: self.layout(),
             active: open
                 .iter()
                 .position(|(i, _)| *i == self.active)
                 .unwrap_or(0),
             projects: open.into_iter().map(|(_, p)| p.path.clone()).collect(),
+        }
+    }
+
+    /// View choices from the active project and the window layout.
+    fn layout(&self) -> Layout {
+        let p = self.current();
+        Layout {
+            by_priority: p.by_priority,
+            since: p.since,
+            focused: p.focused,
+            sidebar: self.sidebar,
+            side_width: self.side_width.map(|w| w.round() as u32),
+            dock_height: Some(self.dock_height.round() as u32),
         }
     }
 
@@ -458,7 +493,83 @@ impl Workspace {
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = !self.sidebar;
+        self.save_session(cx);
         cx.notify();
+    }
+
+    /// Switch to the project at this sidebar position.
+    fn activate_project(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.get(index).is_none_or(|p| p.closed) {
+            return;
+        }
+        self.active = index;
+        self.removing = None;
+        self.marking_all = None;
+        window.focus(&self.focus, cx);
+        self.current().dock.focus(window, cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Ctrl+1 to Ctrl+9 count open projects in sidebar order.
+    fn activate_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((index, _)) = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.closed)
+            .nth(n)
+        {
+            self.activate_project(index, window, cx);
+        }
+    }
+
+    /// Mark the selected file reviewed and move on, like the Mark file reviewed button.
+    fn mark_reviewed(&mut self, _: &MarkReviewed, _: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let p = &mut self.projects[index];
+        if p.dock.orchestrate || p.loading() {
+            return;
+        }
+        if p.mark_selected() {
+            self.marking_all = None;
+            self.save_marks(index, cx);
+            cx.notify();
+        }
+    }
+
+    /// Switch between Focus and Continuous.
+    fn toggle_focus_mode(&mut self, _: &ToggleFocusMode, _: &mut Window, cx: &mut Context<Self>) {
+        let focused = !self.current().focused || self.current().source.is_some();
+        self.set_focused(focused, cx);
+    }
+
+    /// Show Focus or Continuous and leave Orchestrate and file previews.
+    pub fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let p = &mut self.projects[self.active];
+        p.dock.orchestrate = false;
+        p.source = None;
+        let switched = p.focused != focused;
+        p.focused = focused;
+        if focused && switched {
+            p.expanded = false;
+            p.keep_focus();
+        }
+        if let Some(row) = p.hunk {
+            p.scroll
+                .scroll_to_item_strict(row.saturating_sub(1), ScrollStrategy::Top);
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Leave a file preview and return to the review.
+    fn close_source(&mut self, _: &CloseSource, window: &mut Window, cx: &mut Context<Self>) {
+        let p = &mut self.projects[self.active];
+        if p.source.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
     }
 
     fn navigate(&mut self, backwards: bool, cx: &mut Context<Self>) {
@@ -619,6 +730,18 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Terminal")),
             KeyBinding::new("ctrl-s", SaveFile, Some("!Terminal")),
             KeyBinding::new("ctrl-q", Quit, Some("!Terminal")),
+            KeyBinding::new("ctrl-enter", MarkReviewed, Some("!Terminal && !Input")),
+            KeyBinding::new("alt-m", ToggleFocusMode, Some("!Terminal && !Input")),
+            KeyBinding::new("alt-left", CloseSource, Some("!Terminal && !Input")),
+            KeyBinding::new("ctrl-1", ActivateProject1, Some("!Terminal")),
+            KeyBinding::new("ctrl-2", ActivateProject2, Some("!Terminal")),
+            KeyBinding::new("ctrl-3", ActivateProject3, Some("!Terminal")),
+            KeyBinding::new("ctrl-4", ActivateProject4, Some("!Terminal")),
+            KeyBinding::new("ctrl-5", ActivateProject5, Some("!Terminal")),
+            KeyBinding::new("ctrl-6", ActivateProject6, Some("!Terminal")),
+            KeyBinding::new("ctrl-7", ActivateProject7, Some("!Terminal")),
+            KeyBinding::new("ctrl-8", ActivateProject8, Some("!Terminal")),
+            KeyBinding::new("ctrl-9", ActivateProject9, Some("!Terminal")),
         ]);
 
         let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);

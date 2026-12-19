@@ -254,12 +254,20 @@ impl Workspace {
                     this.new_project_name = None;
                     this.removing = None;
                     this.marking_all = None;
+                    let layout = this.layout();
                     for path in paths {
                         let (index, refresh) =
                             select_project(&mut this.projects, path, this.settings.context);
                         this.active = index;
                         if refresh {
-                            this.projects[index].focus_topics = this.settings.focus_topics.clone();
+                            let p = &mut this.projects[index];
+                            p.focus_topics = this.settings.focus_topics.clone();
+                            // Open new projects with the last view choices.
+                            if p.mark_generation == 0 {
+                                p.by_priority = layout.by_priority;
+                                p.since = layout.since;
+                                p.focused = layout.focused;
+                            }
                             this.refresh(index, cx);
                         }
                     }

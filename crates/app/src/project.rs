@@ -6,7 +6,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 use store_code_core::review::ReviewStatus;
-use store_code_git::plan::{deferred, shortlist, topic_picks, Pick};
+use store_code_git::plan::{deferred, file_level, shortlist, topic_picks, Pick};
 use store_code_git::topics::Topic;
 use store_code_git::{changeset::Changeset, watch::ReviewWatch};
 use store_code_git::{related::Related, surround};
@@ -48,6 +48,8 @@ pub struct Project {
     pub block: usize,
     pub expanded: bool,
     pub local_checks: bool,
+    /// List review queue files by priority instead of by path.
+    pub by_priority: bool,
     pub focus_topics: Option<BTreeSet<Topic>>,
     pub focus_scroll: ListState,
     /// Focus context lines on each side.
@@ -112,6 +114,7 @@ impl Project {
             block: 0,
             expanded: false,
             local_checks: false,
+            by_priority: false,
             focus_topics: None,
             focus_scroll: ListState::new(0, ListAlignment::Top, px(120.)),
             context: 0,
@@ -239,7 +242,12 @@ impl Project {
         }
         self.changes = changes;
         self.rebuild_tree();
-        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
+        self.layout = ReviewLayout::new(
+            &self.changes,
+            self.since,
+            self.focus_topics.as_ref(),
+            self.by_priority,
+        );
         let restore = |row| {
             crate::anchor::restore_row(
                 &old.positions(),
@@ -471,7 +479,12 @@ impl Project {
         self.source = None;
         if !self.changes.listed(path, self.since) {
             self.since = false;
-            self.layout = ReviewLayout::new(&self.changes, false, self.focus_topics.as_ref());
+            self.layout = ReviewLayout::new(
+                &self.changes,
+                false,
+                self.focus_topics.as_ref(),
+                self.by_priority,
+            );
         }
         self.selected = Some(path.to_string());
         if self.focused {
@@ -488,6 +501,7 @@ impl Project {
         if self.error.is_some() || self.changes.status(path) == ReviewStatus::Unavailable {
             return;
         }
+        let anchor = self.focus_anchor();
         let next = self
             .layout
             .sections
@@ -506,7 +520,96 @@ impl Project {
         } else {
             Some(path.to_owned())
         };
-        self.rebuild();
+        self.rebuild_from(anchor);
+    }
+
+    /// Mark the selected file and move to the next file. Return true if marked.
+    pub fn mark_selected(&mut self) -> bool {
+        let Some(path) = self.selected.clone() else {
+            return false;
+        };
+        let status = self.changes.status(&path);
+        if self.source.is_some()
+            || self.error.is_some()
+            || store_code_core::document::untracked(&path)
+            || status == ReviewStatus::Unavailable
+            || !self.layout.sections.iter().any(|s| s.path == path)
+        {
+            return false;
+        }
+        self.mark(&path);
+        // All changes keeps reviewed files listed. Move past this one.
+        if status != ReviewStatus::Reviewed && self.selected.as_deref() == Some(path.as_str()) {
+            if self.focused {
+                let later = self.pick_position().and_then(|i| {
+                    self.picks()[i + 1..]
+                        .iter()
+                        .position(|pick| pick.path != path)
+                        .map(|j| i + 1 + j)
+                });
+                if let Some(next) = later {
+                    self.open_pick(next);
+                }
+            } else if let Some(next) = self
+                .layout
+                .sections
+                .iter()
+                .skip_while(|s| s.path != path)
+                .nth(1)
+                .map(|s| (s.path.clone(), s.start))
+            {
+                self.selected = Some(next.0);
+                self.set_block(0);
+                self.scroll
+                    .scroll_to_item_strict(next.1, gpui_kit::ScrollStrategy::Top);
+            }
+        }
+        true
+    }
+
+    /// Current Focus pick and its position, kept across rebuilds.
+    fn focus_anchor(&self) -> (Option<Pick>, Option<usize>) {
+        let position = self.pick_position();
+        let pick = position.and_then(|_| {
+            Some(Pick {
+                path: self.selected.clone()?,
+                block: self.block,
+            })
+        });
+        (pick, position)
+    }
+
+    /// Reopen the same pick. If it is gone, open the one now at its position.
+    fn restore_pick(&mut self, (pick, position): (Option<Pick>, Option<usize>)) {
+        let picks = self.picks();
+        let same = pick.and_then(|pick| picks.iter().position(|p| *p == pick));
+        let count = picks.len();
+        match same.or(position.filter(|_| count > 0).map(|i| i.min(count - 1))) {
+            Some(index) => self.open_pick(index),
+            None => self.open_first_pick(),
+        }
+    }
+
+    /// Enter Focus near the current file instead of starting over.
+    pub fn keep_focus(&mut self) {
+        if let Some(index) = self.pick_position().or_else(|| {
+            let path = self.selected.as_ref()?;
+            self.picks().iter().position(|p| &p.path == path)
+        }) {
+            self.open_pick(index);
+        } else {
+            self.open_first_pick();
+        }
+    }
+
+    /// Show Mark reviewed on the last Focus step of a file with several steps.
+    pub fn on_last_step(&self) -> bool {
+        let Some(index) = self.pick_position() else {
+            return false;
+        };
+        let picks = self.picks();
+        let path = &picks[index].path;
+        !picks[index + 1..].iter().any(|p| &p.path == path)
     }
 
     /// Mark pending files at the versions on screen.
@@ -551,10 +654,21 @@ impl Project {
         self.rebuild_tree();
     }
 
+    /// Rebuild the layout. Focus keeps the current step when it still exists.
     pub fn rebuild(&mut self) {
+        let anchor = self.focus_anchor();
+        self.rebuild_from(anchor);
+    }
+
+    fn rebuild_from(&mut self, anchor: (Option<Pick>, Option<usize>)) {
         self.source = None;
         self.hunk = None;
-        self.layout = ReviewLayout::new(&self.changes, self.since, self.focus_topics.as_ref());
+        self.layout = ReviewLayout::new(
+            &self.changes,
+            self.since,
+            self.focus_topics.as_ref(),
+            self.by_priority,
+        );
         let target = self
             .selected
             .as_deref()
@@ -566,7 +680,7 @@ impl Project {
                 .scroll_to_item_strict(section.start, gpui_kit::ScrollStrategy::Top);
         }
         if self.focused {
-            self.open_first_pick();
+            self.restore_pick(anchor);
         }
     }
 }
@@ -625,11 +739,25 @@ impl ReviewLayout {
         });
     }
 
-    fn new(changes: &Changeset, since: bool, topics: Option<&BTreeSet<Topic>>) -> Self {
+    fn new(
+        changes: &Changeset,
+        since: bool,
+        topics: Option<&BTreeSet<Topic>>,
+        by_priority: bool,
+    ) -> Self {
         let mut layout = Self::default();
         layout.update_picks(changes, since, topics);
         let mut width = 0;
-        for file in changes.files() {
+        let mut files: Vec<_> = changes.files().iter().collect();
+        if by_priority {
+            // Pending work first, highest priority first. Ties keep path order.
+            files.sort_by_cached_key(|file| {
+                let done = changes.status(&file.path) == ReviewStatus::Reviewed;
+                let blocks = &changes.diff(&file.path, since).blocks;
+                (done, file_level(&file.path, blocks))
+            });
+        }
+        for file in files {
             let status = changes.status(&file.path);
             let tracked = !store_code_core::document::untracked(&file.path);
             if tracked && matches!(status, ReviewStatus::Pending | ReviewStatus::Changed) {
@@ -730,6 +858,119 @@ mod tests {
         assert_eq!(project.layout.every, full);
         assert_eq!(project.layout.reviewed, 1);
         Ok(())
+    }
+
+    #[test]
+    fn priority_sort_puts_sensitive_files_first_and_keeps_path_order_otherwise(
+    ) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        std::fs::write(dir.path().join("a_sum.rs"), "let total = first + second;")?;
+        std::fs::write(dir.path().join("b_test.rs"), "assert_eq!(1, 1);")?;
+        std::fs::create_dir(dir.path().join("migrations"))?;
+        std::fs::write(
+            dir.path().join("migrations/1.sql"),
+            "ALTER TABLE t ADD c INT;",
+        )?;
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        let paths = |p: &Project| {
+            p.layout
+                .sections
+                .iter()
+                .map(|s| s.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(&project),
+            ["a_sum.rs", "b_test.rs", "migrations/1.sql"]
+        );
+        project.by_priority = true;
+        project.rebuild();
+        assert_eq!(
+            paths(&project),
+            ["migrations/1.sql", "a_sum.rs", "b_test.rs"]
+        );
+        // Rows still line up with the sorted sections.
+        assert_eq!(project.layout.sections[0].start, 0);
+        assert!(project.layout.sections[1].start > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn focus_keeps_its_place_when_marking_sorting_and_switching_ranges() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = store_code_git::Repo::init_empty(dir.path())?;
+        for name in ["a.css", "b.css", "c.css", "d.css"] {
+            std::fs::write(dir.path().join(name), ".title { color: blue; }")?;
+        }
+        let mut changes = Changeset::default();
+        changes.refresh(dir.path(), "HEAD")?;
+        let mut project = Project::new(repo.root().to_owned());
+        project.publish(changes);
+        project.set_focus_topics(Some(BTreeSet::from([Topic::Ui])));
+        let order: Vec<String> = project.picks().iter().map(|p| p.path.clone()).collect();
+        assert_eq!(order.len(), 4);
+        let selected = |p: &Project| p.selected.clone().unwrap_or_default();
+        project.open_pick(1);
+        project.by_priority = true;
+        project.rebuild();
+        assert_eq!(selected(&project), order[1]);
+        project.since = false;
+        project.rebuild();
+        assert_eq!(selected(&project), order[1]);
+        project.since = true;
+        project.rebuild();
+        assert_eq!(project.pick_position(), Some(1));
+        // Marking drops the step in Since review. Open the one now in its place.
+        project.mark(&order[1]);
+        assert_eq!(project.pick_position(), Some(1));
+        assert_eq!(selected(&project), order[2]);
+        // Marking the last step opens the new last step.
+        project.open_pick(2);
+        assert_eq!(selected(&project), order[3]);
+        project.mark(&order[3]);
+        assert_eq!(project.pick_position(), Some(1));
+        assert_eq!(selected(&project), order[2]);
+        // All changes keeps reviewed files. The shortcut still moves on.
+        project.since = false;
+        project.rebuild();
+        project.open_pick(0);
+        assert!(project.mark_selected());
+        assert_eq!(project.changes.status(&order[0]), ReviewStatus::Reviewed);
+        assert_eq!(selected(&project), order[1]);
+        // Continuous moves to the next file too.
+        project.focused = false;
+        project.selected = Some(order[2].clone());
+        assert!(project.mark_selected());
+        assert_eq!(project.changes.status(&order[2]), ReviewStatus::Reviewed);
+        assert_eq!(selected(&project), order[3]);
+        // Previews and documents are left alone.
+        project.selected = Some("notes.md".into());
+        assert!(!project.mark_selected());
+        Ok(())
+    }
+
+    #[test]
+    fn mark_reviewed_shows_on_the_last_step_of_each_file() {
+        let mut project = Project::new("repo".into());
+        let pick = |path: &str, block| Pick {
+            path: path.into(),
+            block,
+        };
+        project.layout.picks = vec![pick("a.rs", 0), pick("b.rs", 0), pick("a.rs", 2)];
+        project.selected = Some("a.rs".into());
+        project.block = 0;
+        assert!(!project.on_last_step());
+        project.block = 2;
+        assert!(project.on_last_step());
+        project.selected = Some("b.rs".into());
+        project.block = 0;
+        assert!(project.on_last_step());
+        project.selected = Some("c.rs".into());
+        assert!(!project.on_last_step());
     }
 
     #[test]

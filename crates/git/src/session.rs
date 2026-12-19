@@ -44,6 +44,37 @@ impl Default for Settings {
     }
 }
 
+/// View choices to restore on the next launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    /// Sort the review queue by priority.
+    pub by_priority: bool,
+    /// Since review instead of All changes.
+    pub since: bool,
+    /// Focus instead of Continuous.
+    pub focused: bool,
+    /// Show the projects sidebar.
+    pub sidebar: bool,
+    /// Sidebar width in pixels. `None` follows the window.
+    pub side_width: Option<u32>,
+    /// Terminal panel height in pixels. `None` keeps the default.
+    pub dock_height: Option<u32>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            by_priority: false,
+            since: true,
+            focused: true,
+            sidebar: true,
+            side_width: None,
+            dock_height: None,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     /// Project paths in sidebar order.
@@ -55,6 +86,8 @@ pub struct Session {
     pub folders: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub layout: Layout,
 }
 
 /// Keep one key per checkout across Windows path variants.
@@ -147,6 +180,14 @@ mod tests {
                 team_usage_acknowledged: true,
                 focus_topics: Some(BTreeSet::from([Topic::Ui, Topic::Math])),
             },
+            layout: Layout {
+                by_priority: true,
+                since: false,
+                focused: false,
+                sidebar: false,
+                side_width: Some(260),
+                dock_height: Some(410),
+            },
         };
         save(&path, &session)?;
         save(&path, &session)?;
@@ -173,6 +214,16 @@ mod tests {
         assert!(!legacy.settings.team_usage_acknowledged);
         assert_eq!(legacy.settings.focus_topics, None);
         assert!(!legacy.settings.wrap);
+        // Older sessions open in Focus, Since review, with the sidebar shown.
+        assert_eq!(legacy.layout, Layout::default());
+        assert!(legacy.layout.since && legacy.layout.focused && legacy.layout.sidebar);
+        std::fs::write(
+            &path,
+            br#"{"projects":[],"active":0,"layout":{"by_priority":true}}"#,
+        )?;
+        let partial = load(&path)?.unwrap();
+        assert!(partial.layout.by_priority && partial.layout.since);
+        assert_eq!(partial.layout.dock_height, None);
         let huge = Session {
             folders: [("a".to_owned(), vec!["x".repeat(MAX_BYTES)])].into(),
             ..Default::default()

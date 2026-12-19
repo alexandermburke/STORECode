@@ -8,12 +8,74 @@ use gpui_kit::assets::IconName as Asset;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, Redo, Undo};
 use gpui_kit::component::{IconName, RopeExt};
 use gpui_kit::prelude::FluentBuilder;
+use std::path::Path;
 use store_code_core::{document::document, tree::language};
 use store_code_git::source_text::{SaveOutcome, SourceText};
 use store_code_git::Repo;
 
 /// Wait for a typing pause before saving.
 const AUTO_SAVE: Duration = Duration::from_millis(1000);
+
+thread_local! {
+    /// Documents switched to Edit, by project root. Reopening them keeps Edit.
+    static EDITING_DOCS: std::cell::RefCell<std::collections::HashSet<(PathBuf, String)>> =
+        Default::default();
+}
+
+fn prefers_edit(root: &Path, path: &str) -> bool {
+    EDITING_DOCS.with(|docs| {
+        docs.borrow()
+            .contains(&(root.to_path_buf(), path.to_owned()))
+    })
+}
+
+fn remember_mode(root: &Path, path: &str, reading: bool) {
+    EDITING_DOCS.with(|docs| {
+        let mut docs = docs.borrow_mut();
+        let key = (root.to_path_buf(), path.to_owned());
+        if reading {
+            docs.remove(&key);
+        } else {
+            docs.insert(key);
+        }
+    });
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Quit prompt for unsaved files, live sessions and unsent comments. `None` when nothing is lost.
+fn quit_warning(unsaved: usize, sessions: usize, comments: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if unsaved > 0 {
+        parts.push(format!(
+            "discard {}",
+            plural(unsaved, "unsaved file", "unsaved files")
+        ));
+    }
+    if sessions > 0 {
+        parts.push(format!(
+            "end {}",
+            plural(sessions, "running session", "running sessions")
+        ));
+    }
+    if comments > 0 {
+        parts.push(format!(
+            "lose {}",
+            plural(comments, "unsent comment", "unsent comments")
+        ));
+    }
+    let last = parts.pop()?;
+    let list = if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    };
+    let mut chars = list.chars();
+    let first = chars.next()?.to_uppercase();
+    Some(format!("{first}{}?", chars.as_str()))
+}
 
 /// What triggered the save.
 #[derive(Clone, Copy, PartialEq)]
@@ -93,7 +155,9 @@ impl Workspace {
             lines: Vec::new(),
             spans: Vec::new(),
             editing: true,
-            reading: line.is_none() && document(&name).is_some(),
+            reading: line.is_none()
+                && document(&name).is_some()
+                && !prefers_edit(&project.path, &name),
             pictures: None,
             message: None,
         };
@@ -275,6 +339,7 @@ impl Workspace {
             return;
         };
         source.reading = reading;
+        remember_mode(&project.path, &source.path, reading);
         if reading {
             window.focus(&self.focus, cx);
         } else if let Some(buffer) = project.buffers.get(&source.path) {
@@ -383,6 +448,8 @@ impl Workspace {
                     buffer.conflict = true;
                     return;
                 }
+                // Keep discarded edits in undo history.
+                let undoable = discard && buffer.dirty;
                 buffer.disk = SourceText::parse(raw);
                 buffer.dirty = false;
                 buffer.saved = None;
@@ -391,7 +458,11 @@ impl Workspace {
                 buffer.state.update(cx, |state, cx| {
                     let cursor = state.cursor_position();
                     let scroll = state.scroll_offset();
-                    state.set_value(text, window, cx);
+                    if undoable {
+                        state.replace_all(text, window, cx);
+                    } else {
+                        state.set_value(text, window, cx);
+                    }
                     let offset = state.text().position_to_offset(&cursor);
                     state.set_selected_range(offset..offset, cx);
                     state.set_scroll_offset(scroll, cx);
@@ -415,21 +486,19 @@ impl Workspace {
         }
     }
 
-    /// Ask before losing edits. Return true if it's safe to quit.
+    /// Ask before losing edits, sessions or comments. Return true if it's safe to quit.
     pub fn confirm_quit(&self, window: &mut Window, cx: &mut App) -> bool {
-        let count = self.unsaved();
-        if count == 0 {
+        let open: Vec<_> = self.projects.iter().filter(|p| !p.closed).collect();
+        let sessions = open.iter().map(|p| p.dock.running()).sum();
+        let comments = open.iter().map(|p| p.feedback.unsent()).sum();
+        let Some(message) = quit_warning(self.unsaved(), sessions, comments) else {
             return true;
-        }
-        let detail = format!(
-            "{count} file{} unsaved edits.",
-            if count == 1 { " has" } else { "s have" }
-        );
+        };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Quit and discard unsaved edits?",
-            Some(&detail),
-            &["Keep editing", "Discard and quit"],
+            &message,
+            None,
+            &["Keep working", "Quit"],
             cx,
         );
         cx.spawn(async move |cx| {
@@ -439,6 +508,45 @@ impl Workspace {
         })
         .detach();
         false
+    }
+
+    /// Load the disk version over unsaved edits. Ask first. Undo brings the edits back.
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let project = self.current();
+        let source = project.source.as_ref().filter(|s| s.editing);
+        let Some(path) = source.map(|s| s.path.clone()) else {
+            return;
+        };
+        let dirty = project.buffers.get(&path).is_some_and(|b| b.dirty);
+        if !dirty {
+            self.reload_source(true, window, cx);
+            self.focus_editor(window, cx);
+            return;
+        }
+        let undo = chrome::shortcut("Ctrl+Z", "⌘Z");
+        let detail = format!("You can undo this with {undo}.");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard unsaved edits?",
+            Some(&detail),
+            &["Keep editing", "Discard"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                let current = this.projects[index].source.as_ref();
+                let same = this.active == index && current.is_some_and(|s| s.path == path);
+                if same {
+                    this.reload_source(true, window, cx);
+                    this.focus_editor(window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reopen an unsaved file.
@@ -505,101 +613,99 @@ impl Workspace {
         let redo_label = chrome::shortcut("Redo (Ctrl+Y)", "Redo (⇧⌘Z)");
         let save_label = chrome::shortcut("Save (Ctrl+S)", "Save (⌘S)");
         let (undo, redo) = (path.to_owned(), path.to_owned());
-        let title = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .bg(rgb(theme::TAB_ACTIVE))
-            .child(
-                icon_button("back-review", IconName::ArrowLeft, "Back to review").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.projects[this.active].source = None;
-                        cx.notify();
-                    }),
-                ),
-            )
-            .child(div().text_sm().truncate().child(path.to_owned()))
-            .when_some(kind, |d, kind| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .rounded(px(6.))
-                        .bg(rgb(theme::SELECTION))
-                        .text_xs()
-                        .child(kind),
-                )
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(if buffer.dirty {
-                        theme::WARNING
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(
-                        cloud.map(|(name, color)| extra(name).size(px(14.)).text_color(rgb(color))),
-                    )
-                    .child(status),
-            )
-            .child(div().flex_1())
-            .when(!buffer.dirty, |d| d.children(self.preview_button(path, cx)))
-            .when(kind.is_some(), |d| {
-                d.child(
-                    segment()
-                        .child(segment_button("Read", reading).on_click(
-                            cx.listener(|this, _, window, cx| this.set_reading(true, window, cx)),
-                        ))
-                        .child(segment_button("Edit", !reading).on_click(
-                            cx.listener(|this, _, window, cx| this.set_reading(false, window, cx)),
-                        )),
-                )
-            })
-            .when(!locked && !reading, |d| {
-                d.child(
-                    icon_button("undo", extra(Asset::Undo2), undo_label).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.replay(&undo, true, window, cx)
+        let title =
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .bg(rgb(theme::TAB_ACTIVE))
+                .child(
+                    icon_button("back-review", IconName::ArrowLeft, "Back to review").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.projects[this.active].source = None;
+                            cx.notify();
                         }),
                     ),
                 )
+                .child(div().text_sm().truncate().child(path.to_owned()))
+                .when_some(kind, |d, kind| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .rounded(px(6.))
+                            .bg(rgb(theme::SELECTION))
+                            .text_xs()
+                            .child(kind),
+                    )
+                })
                 .child(
-                    icon_button("redo", extra(Asset::Redo2), redo_label).on_click(cx.listener(
-                        move |this, _, window, cx| this.replay(&redo, false, window, cx),
-                    )),
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if buffer.dirty {
+                            theme::WARNING
+                        } else {
+                            theme::TEXT_MUTED
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(
+                            cloud.map(|(name, color)| {
+                                extra(name).size(px(14.)).text_color(rgb(color))
+                            }),
+                        )
+                        .child(status),
                 )
-            })
-            .when(buffer.dirty && !buffer.conflict, |d| {
-                d.child(button("Discard edits", false).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.reload_source(true, window, cx);
-                        this.focus_editor(window, cx);
-                    },
-                )))
-            })
-            .when(!locked && (!reading || buffer.dirty), |d| {
-                d.child(
-                    button(save_label, false)
-                        .map(|b| {
-                            if savable {
-                                b.bg(rgb(theme::PRIMARY)).text_color(rgb(0xffffff))
-                            } else {
-                                b.text_color(rgb(theme::TEXT_FAINT))
-                            }
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_source(Save::Manual, cx);
-                            this.focus_editor(window, cx);
-                        })),
-                )
-            });
+                .child(div().flex_1())
+                .when(!buffer.dirty, |d| d.children(self.preview_button(path, cx)))
+                .when(kind.is_some(), |d| {
+                    d.child(
+                        segment()
+                            .child(segment_button("Read", reading).on_click(cx.listener(
+                                |this, _, window, cx| this.set_reading(true, window, cx),
+                            )))
+                            .child(segment_button("Edit", !reading).on_click(cx.listener(
+                                |this, _, window, cx| this.set_reading(false, window, cx),
+                            ))),
+                    )
+                })
+                .when(!locked && !reading, |d| {
+                    d.child(
+                        icon_button("undo", extra(Asset::Undo2), undo_label).on_click(cx.listener(
+                            move |this, _, window, cx| this.replay(&undo, true, window, cx),
+                        )),
+                    )
+                    .child(
+                        icon_button("redo", extra(Asset::Redo2), redo_label).on_click(cx.listener(
+                            move |this, _, window, cx| this.replay(&redo, false, window, cx),
+                        )),
+                    )
+                })
+                .when(buffer.dirty && !buffer.conflict, |d| {
+                    d.child(button("Discard edits", false).on_click(
+                        cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)),
+                    ))
+                })
+                .when(!locked && (!reading || buffer.dirty), |d| {
+                    d.child(
+                        button(save_label, false)
+                            .map(|b| {
+                                if savable {
+                                    b.bg(rgb(theme::PRIMARY)).text_color(rgb(0xffffff))
+                                } else {
+                                    b.text_color(rgb(theme::TEXT_FAINT))
+                                }
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_source(Save::Manual, cx);
+                                this.focus_editor(window, cx);
+                            })),
+                    )
+                });
         let notice = |text: String| {
             div()
                 .flex()
@@ -622,12 +728,9 @@ impl Workspace {
                 .when(buffer.conflict, |d| {
                     d.child(
                         notice("This file changed on disk while you were editing.".into())
-                            .child(button("Use disk version", false).on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.reload_source(true, window, cx);
-                                    this.focus_editor(window, cx);
-                                },
-                            )))
+                            .child(button("Use disk version", false).on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_discard(window, cx)),
+                            ))
                             .child(button("Overwrite with mine", false).on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.save_source(Save::Overwrite, cx);
@@ -640,5 +743,40 @@ impl Workspace {
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quit_warning;
+
+    #[test]
+    fn quit_warning_lists_only_what_would_be_lost() {
+        assert_eq!(quit_warning(0, 0, 0), None);
+        assert_eq!(
+            quit_warning(1, 0, 0).as_deref(),
+            Some("Discard 1 unsaved file?")
+        );
+        assert_eq!(
+            quit_warning(0, 3, 2).as_deref(),
+            Some("End 3 running sessions and lose 2 unsent comments?")
+        );
+        assert_eq!(
+            quit_warning(2, 1, 1).as_deref(),
+            Some("Discard 2 unsaved files, end 1 running session and lose 1 unsent comment?")
+        );
+    }
+
+    #[test]
+    fn edit_mode_is_remembered_per_project() {
+        use super::{prefers_edit, remember_mode};
+        use std::path::Path;
+        let (a, b) = (Path::new("a"), Path::new("b"));
+        assert!(!prefers_edit(a, "README.md"));
+        remember_mode(a, "README.md", false);
+        assert!(prefers_edit(a, "README.md"));
+        assert!(!prefers_edit(b, "README.md"));
+        remember_mode(a, "README.md", true);
+        assert!(!prefers_edit(a, "README.md"));
     }
 }

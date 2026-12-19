@@ -64,7 +64,7 @@ impl Source {
         }) || matches!(
             extension,
             "css" | "scss" | "less" | "html" | "svg" | "lock" | "txt"
-        ) || crate::priority::markdown(name)
+        ) || crate::priority::not_code(name)
         {
             return None;
         }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::controls::{glyph, icon_button};
 use crate::view::button;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use store_code_git::evidence::{self, Check};
@@ -15,6 +15,13 @@ pub struct NotesEdit {
     original: (String, String),
     saving: bool,
     error: Option<String>,
+    /// Ctrl+Enter saves from either box.
+    _submit: Vec<Subscription>,
+}
+
+/// True when the draft differs from the notes it started from.
+fn changed(original: &(String, String), goal: Option<&str>, walkthrough: &str) -> bool {
+    goal.is_some_and(|goal| goal != original.0) || walkthrough != original.1
 }
 
 fn badge(checks: &[Check], unavailable: bool) -> (String, u32) {
@@ -74,14 +81,76 @@ impl Workspace {
                 .default_value(data.walkthrough.clone())
         });
         window.focus(&goal.as_ref().unwrap_or(&walkthrough).focus_handle(cx), cx);
+        let submit = goal
+            .iter()
+            .chain([&walkthrough])
+            .map(|input| {
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: true,
+                            ..
+                        }
+                    ) {
+                        this.save_notes(window, cx);
+                    }
+                })
+            })
+            .collect();
+        let p = &mut self.projects[self.active];
+        let data = &p.changes.evidence;
         p.notes_edit = Some(NotesEdit {
             goal,
             walkthrough,
             original: (data.goal.clone(), data.walkthrough.clone()),
             saving: false,
             error: None,
+            _submit: submit,
         });
         cx.notify();
+    }
+
+    /// Close the editor. Ask first if the text changed.
+    fn cancel_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(edit) = &self.projects[index].notes_edit else {
+            return;
+        };
+        if edit.saving {
+            return;
+        }
+        let goal = edit.goal.as_ref().map(|g| g.read(cx).value().to_string());
+        let walkthrough = edit.walkthrough.read(cx).value().to_string();
+        if !changed(&edit.original, goal.as_deref(), &walkthrough) {
+            self.projects[index].notes_edit = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard changes to review notes?",
+            None,
+            &["Keep editing", "Discard"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                let p = &mut this.projects[index];
+                if p.notes_edit.as_ref().is_some_and(|e| !e.saving) {
+                    p.notes_edit = None;
+                    if this.active == index {
+                        window.focus(&this.focus, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn save_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -236,6 +305,11 @@ impl Workspace {
         }
         let mut details = div()
             .id(("notes-details", self.active))
+            .when(p.notes_edit.is_some(), |d| {
+                d.on_action(
+                    cx.listener(|this, _: &Escape, window, cx| this.cancel_notes(window, cx)),
+                )
+            })
             .px_3()
             .pb_2()
             .max_h(px(232.))
@@ -277,23 +351,28 @@ impl Workspace {
             if edit.saving {
                 details = details.child("Saving...");
             } else {
-                details = details.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .py_1()
-                        .child(button("Save notes", true).on_click(
-                            cx.listener(|this, _, window, cx| this.save_notes(window, cx)),
-                        ))
-                        .child(
-                            icon_button("cancel-notes", IconName::Close, "Cancel changes")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.projects[this.active].notes_edit = None;
-                                    window.focus(&this.focus, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                );
+                details =
+                    details.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .py_1()
+                            .child(button("Save notes", true).on_click(
+                                cx.listener(|this, _, window, cx| this.save_notes(window, cx)),
+                            ))
+                            .child(
+                                icon_button("cancel-notes", IconName::Close, "Cancel changes")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel_notes(window, cx)
+                                    })),
+                            )
+                            .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
+                                chrome::shortcut(
+                                    "Ctrl+Enter to save · Esc to cancel",
+                                    "⌘Enter to save · Esc to cancel",
+                                ),
+                            )),
+                    );
             }
         } else if !p.changes.base.is_empty() && p.changes.evidence_error.is_none() {
             details = details
@@ -364,5 +443,19 @@ impl Workspace {
             .fit(),
         );
         panel.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+
+    #[test]
+    fn cancel_asks_only_after_a_real_change() {
+        let original = ("Goal".to_owned(), "Walk".to_owned());
+        assert!(!changed(&original, Some("Goal"), "Walk"));
+        assert!(!changed(&original, None, "Walk"));
+        assert!(changed(&original, Some("Goal 2"), "Walk"));
+        assert!(changed(&original, None, "Walk 2"));
     }
 }

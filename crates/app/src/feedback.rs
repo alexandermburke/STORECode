@@ -2,7 +2,7 @@
 use super::*;
 use crate::controls::icon_button;
 use crate::view::button;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use store_code_core::review::ReviewFile;
@@ -10,6 +10,8 @@ use store_code_core::review::ReviewFile;
 #[derive(Default)]
 pub struct Feedback {
     editing: Option<(Anchor, Entity<InputState>)>,
+    /// Enter adds the comment being edited.
+    _enter: Option<Subscription>,
     drafts: Vec<(Anchor, String)>,
     sending: bool,
     error: Option<String>,
@@ -40,6 +42,11 @@ impl Anchor {
 }
 
 impl Feedback {
+    /// Drafts not yet sent, including the comment being written.
+    pub fn unsent(&self) -> usize {
+        self.drafts.len() + usize::from(self.editing.is_some())
+    }
+
     pub fn sent(&mut self, result: Result<(), String>) {
         self.sending = false;
         if result.is_ok() {
@@ -91,12 +98,83 @@ impl Workspace {
             line,
             version: text.to_owned(),
         };
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What should the agent change?"));
+        self.open_comment(anchor, String::new(), window, cx);
+    }
+
+    /// Put a comment in the editor. Enter adds it and Escape cancels.
+    fn open_comment(
+        &mut self,
+        anchor: Anchor,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("What should the agent change?")
+                .default_value(text)
+        });
+        let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.finish_comment(true, window, cx);
+            }
+        });
         window.focus(&input.focus_handle(cx), cx);
-        p.feedback.editing = Some((anchor, input));
-        p.feedback.error = None;
+        let f = &mut self.projects[self.active].feedback;
+        f.editing = Some((anchor, input));
+        f._enter = Some(enter);
+        f.error = None;
         cx.notify();
+    }
+
+    /// Move a draft back into the editor.
+    fn edit_draft(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let f = &mut self.projects[self.active].feedback;
+        if f.sending || index >= f.drafts.len() {
+            return;
+        }
+        if let Some((_, input)) = &f.editing {
+            window.focus(&input.focus_handle(cx), cx);
+            f.error = Some("Add or cancel the current comment first.".into());
+            cx.notify();
+            return;
+        }
+        let (anchor, text) = f.drafts.remove(index);
+        self.open_comment(anchor, text, window, cx);
+    }
+
+    /// Remove every draft after a confirmation.
+    fn clear_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.active;
+        let count = self.projects[project].feedback.drafts.len();
+        if count == 0 || self.projects[project].feedback.sending {
+            return;
+        }
+        let detail = format!(
+            "{count} unsent comment{}.",
+            if count == 1 { "" } else { "s" }
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Clear all draft comments?",
+            Some(&detail),
+            &["Keep drafts", "Clear all"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let f = &mut this.projects[project].feedback;
+                if !f.sending {
+                    f.drafts.clear();
+                    f.error = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn finish_comment(&mut self, add: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,12 +182,14 @@ impl Workspace {
         let Some((anchor, input)) = draft.editing.take() else {
             return;
         };
+        let enter = draft._enter.take();
         draft.error = None;
         if add {
             let text = input.read(cx).value().trim().to_owned();
             if text.is_empty() || text.len() > 4096 {
                 draft.error = Some("Enter a comment of 1 to 4096 bytes.".into());
                 draft.editing = Some((anchor, input));
+                draft._enter = enter;
                 cx.notify();
                 return;
             }
@@ -117,6 +197,7 @@ impl Workspace {
             if draft.batch().len() > 4096 {
                 let (anchor, _) = draft.drafts.pop().unwrap();
                 draft.editing = Some((anchor, input));
+                draft._enter = enter;
                 draft.error =
                     Some("Batch exceeds 4096 bytes. Shorten the comment or remove a draft.".into());
                 cx.notify();
@@ -189,8 +270,16 @@ impl Workspace {
                     .gap_2()
                     .child(
                         div()
+                            .id(("edit-draft", index))
                             .flex_1()
                             .min_w_0()
+                            .when(!f.sending && f.editing.is_none(), |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(theme::ACCENT)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_draft(index, window, cx)
+                                    }))
+                            })
                             .when(outdated, |d| {
                                 d.text_color(rgb(theme::DANGER)).child("Stale - ")
                             })
@@ -218,7 +307,9 @@ impl Workspace {
             panel =
                 panel
                     .child(format!("Comment on {}:{}", anchor.path, anchor.line))
-                    .child(Input::new(input))
+                    .child(div().child(Input::new(input)).on_action(cx.listener(
+                        |this, _: &Escape, window, cx| this.finish_comment(false, window, cx),
+                    )))
                     .child(
                         div()
                             .flex()
@@ -264,12 +355,16 @@ impl Workspace {
                 );
             }
             panel = panel.child(
-                row.child(div().flex_1()).child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child(format!("{} / 4096 bytes", f.batch().len())),
-                ),
+                row.child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(format!("{} / 4096 bytes", f.batch().len())),
+                    )
+                    .child(button("Clear all", false).on_click(
+                        cx.listener(|this, _, window, cx| this.clear_drafts(window, cx)),
+                    )),
             );
         }
         panel
@@ -299,6 +394,7 @@ mod tests {
         }
         let preview = f.batch();
         assert!(preview.contains("a.rs:2 - Check rounding\na.rs:7 - Check rounding"));
+        assert_eq!(f.unsent(), 2);
         f.sending = true;
         f.sent(Err("No recipient".into()));
         assert_eq!(f.batch(), preview);

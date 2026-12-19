@@ -302,7 +302,7 @@ impl Matches {
         let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
         let parts = || path.split(['/', '.', '-', '_']);
         if priority.deferred
-            || crate::priority::markdown(name)
+            || crate::priority::not_code(name)
             || name.contains(".min.")
             || path.split('/').any(|word| {
                 matches!(

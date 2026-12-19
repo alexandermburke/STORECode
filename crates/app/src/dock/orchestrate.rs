@@ -52,7 +52,7 @@ fn group_color(group: Group) -> u32 {
     }
 }
 
-fn dot(group: Group) -> Div {
+pub(super) fn dot(group: Group) -> Div {
     div()
         .flex_none()
         .size(px(8.))
@@ -140,7 +140,7 @@ fn path_list(items: &[String], max: usize) -> Div {
 }
 
 impl Workspace {
-    fn agent_rows(&self) -> Vec<Row> {
+    pub(super) fn agent_rows(&self) -> Vec<Row> {
         let d = &self.current().dock;
         let agents: Vec<_> = d
             .tabs

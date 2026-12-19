@@ -124,6 +124,11 @@ impl TerminalPanel {
             || (self.session.is_none() && self.error.is_some())
     }
 
+    /// Exit code once the process has ended and been reaped.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.frame.as_ref().and_then(|f| f.code)
+    }
+
     pub fn paste(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             self.last_input = Some(std::time::Instant::now());
@@ -619,11 +624,14 @@ impl Render for TerminalPanel {
             },
         )
         .size_full();
-        let message = self.error.as_deref().or_else(|| {
+        let message = self.error.clone().or_else(|| {
             if self.exited() {
-                Some("Process exited.")
+                Some(format!(
+                    "{}.",
+                    store_code_terminal::exit_label(self.exit_code())
+                ))
             } else if self.session.is_none() {
-                Some("Starting terminal...")
+                Some("Starting terminal...".into())
             } else {
                 None
             }
@@ -673,7 +681,7 @@ impl Render for TerminalPanel {
                 div()
                     .text_xs()
                     .text_color(rgb(theme::WARNING))
-                    .child(message.to_owned()),
+                    .child(message),
             );
         }
         body.child(div().flex_1().min_h_0().overflow_hidden().child(grid))
