@@ -36,6 +36,7 @@ struct TerminalsView: View {
     }
     .navigationTitle("Terminal")
     .toolbar {
+      if snapshot.agentOptions != nil { ModelSettingsLink() }
       Menu {
         ForEach(["Shell", "Codex", "Claude"], id: \.self) { program in
           Button(program, systemImage: program == "Shell" ? "terminal" : "person.2") {
@@ -51,6 +52,84 @@ struct TerminalsView: View {
       }
       .accessibilityLabel("New terminal").disabled(snapshot.dock.starting)
     }
+  }
+}
+
+private struct ModelSettingsLink: View {
+  var body: some View {
+    NavigationLink {
+      ModelSettingsView()
+    } label: {
+      Label("Models", systemImage: "slider.horizontal.3")
+    }
+    .accessibilityLabel("Model, effort and speed")
+  }
+}
+
+private struct ModelSettingsView: View {
+  @EnvironmentObject private var session: Session
+  @State private var saving = false
+
+  var body: some View {
+    Form {
+      if let state = session.state, let options = state.agentOptions {
+        Section {
+          Text(
+            "Applies to new sessions and teams across all projects on \(session.current?.name ?? "this computer"). Running sessions keep their settings."
+          )
+          .font(.subheadline).foregroundStyle(.secondary)
+        }
+        ForEach(["Codex", "Claude"], id: \.self) { provider in
+          Section(provider) {
+            ForEach(options.filter { $0.provider == provider }) { row in
+              if row.available {
+                Menu {
+                  ForEach(row.choices) { choice in
+                    Button {
+                      let command = Command(
+                        op: "setAgentOption", project: state.active,
+                        provider: provider, field: row.field, value: choice.id)
+                      saving = true
+                      Task {
+                        await session.send(command)
+                        saving = false
+                      }
+                    } label: {
+                      if choice.id == row.selected {
+                        Label(choice.label, systemImage: "checkmark")
+                      } else {
+                        Text(choice.label)
+                      }
+                    }
+                  }
+                } label: {
+                  LabeledContent(row.field) {
+                    HStack(spacing: 6) {
+                      Text(row.label)
+                      Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                  }
+                }
+                .disabled(saving)
+              } else {
+                LabeledContent(
+                  row.field, value: row.field == "Model" ? "Waiting for CLI" : "Unavailable"
+                )
+                .foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+        Section {
+          Text(
+            "CLI default uses the settings on your computer. Higher speeds can use more of your plan or incur extra charges."
+          )
+          .font(.footnote).foregroundStyle(.secondary)
+        }
+      }
+    }
+    .navigationTitle("Models")
+    .navigationBarTitleDisplayMode(.inline)
   }
 }
 
@@ -307,6 +386,7 @@ struct AgentsView: View {
     }
     .lotusBackground()
     .navigationTitle("Agents")
+    .toolbar { if snapshot.agentOptions != nil { ModelSettingsLink() } }
     .confirmationDialog(
       "Start \(1+codex+claude) agent sessions on the computer?", isPresented: $starting
     ) {

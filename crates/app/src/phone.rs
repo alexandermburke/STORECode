@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::{mpsc::SyncSender, Arc};
+use store_code_agents::models::{Field, Provider};
 use store_code_core::{document::untracked, review::ReviewStatus};
 use store_code_git::{
     changeset::Changeset,
@@ -95,6 +96,11 @@ enum Action {
     },
     Open {
         path: String,
+    },
+    SetAgentOption {
+        provider: Provider,
+        field: Field,
+        value: String,
     },
     Launch {
         programs: Vec<String>,
@@ -410,6 +416,7 @@ impl Workspace {
                 "base":current.changes.base,"loading":current.loading(),
                 "warning":current.error.as_ref().or(current.save_error.as_ref()).or(current.changes.storage_error.as_ref()),
                 "usage":usage_bar::phone_usage(self.usage, store_code_agents::limits::now()),
+                "agentOptions":self.models.menus(&self.settings.agents),
                 "dock":self.phone_snapshot(cx)});
             let changed =
                 request.project != Some(current.phone_id) || known != Some(current.mark_generation);
@@ -516,6 +523,15 @@ impl Workspace {
                     check(version)?;
                 }
                 current.dock.phone_message(name, body)?;
+            }
+            Action::SetAgentOption {
+                provider,
+                field,
+                value,
+            } => {
+                self.models
+                    .select(&mut self.settings.agents, provider, field, &value)?;
+                self.save_session(cx);
             }
             Action::Launch { programs, goal } => {
                 ensure!(
@@ -715,6 +731,16 @@ mod tests {
                 "dock":{"tabs":[],"statuses":{},"messages":[],"starting":false},
                 "review":review(&Changeset::default(), None)
             });
+            if revision == 1 {
+                let catalog = store_code_agents::models::Catalog {
+                    claude: store_code_agents::models::parse(
+                        super::Provider::Claude,
+                        &json!([{"value":"opus","displayName":"Opus"}]),
+                    ),
+                    ..Default::default()
+                };
+                data["agentOptions"] = json!(catalog.menus(&Default::default()));
+            }
             // Older desktops omit usage. Test both formats.
             if matches!(revision, 7 | 71 | 74 | 75) {
                 data["usage"] = json!([
@@ -759,6 +785,17 @@ mod tests {
             }
             call.reply.send(Ok(ready(data))).ok().context("Client quit")
         };
+        respond(&rx, 1, 1)?;
+        let change = receive(&rx)?;
+        assert_eq!(change.request.project, Some(1));
+        assert!(
+            matches!(change.request.action, Action::SetAgentOption {provider: super::Provider::Claude,field: super::Field::Model,value} if value=="opus")
+        );
+        change
+            .reply
+            .send(Ok(ready(serde_json::Value::Null)))
+            .ok()
+            .context("Client quit")?;
         respond(&rx, 1, 1)?;
         let next = receive(&rx)?;
         assert_eq!(next.request.project, Some(1));

@@ -76,6 +76,14 @@ enum LinkSmoke {
     guard let credential = store.item?.current, credential.token != pair.token else {
       fatalError("No separate resume key")
     }
+    guard let row = phone.state?.agentOptions?.first(where: { $0.id == "Claude.Model" }),
+      let option = row.choices.first(where: { $0.label == "Opus" })
+    else { fatalError("Missing model menu") }
+    let changed = await phone.send(
+      Command(
+        op: "setAgentOption", project: 1, provider: row.provider, field: row.field, value: option.id
+      ))
+    precondition(changed)
     let diff = try await phone.read(
       Command(op: "diff", project: 1, path: "test.rs", since: true), as: Diff.self)
     precondition(diff.lines.first?.text == "✓")

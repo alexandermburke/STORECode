@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use store_code_core::AgentAccess;
+use store_code_core::AgentSettings;
 
 /// Shared project settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,8 +21,9 @@ pub struct Settings {
     pub lotus: bool,
     /// Lines of context on each side in Focus.
     pub context: u32,
-    /// Access for new Codex and Claude sessions.
-    pub access: AgentAccess,
+    /// Keep the original top-level access field in existing session files.
+    #[serde(flatten)]
+    pub agents: AgentSettings,
     /// One warning across all projects.
     pub team_usage_acknowledged: bool,
     /// None keeps the automatic shortlist.
@@ -37,7 +38,7 @@ impl Default for Settings {
             auto_save: true,
             lotus: true,
             context: 10,
-            access: AgentAccess::Ask,
+            agents: AgentSettings::default(),
             team_usage_acknowledged: false,
             focus_topics: None,
         }
@@ -159,6 +160,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_permissions_survive_model_settings_upgrade() {
+        let settings: Settings = serde_json::from_str(r#"{"access":"approve_for_me"}"#).unwrap();
+        assert_eq!(
+            settings.agents.access,
+            store_code_core::AgentAccess::ApproveForMe
+        );
+        assert_eq!(settings.agents.codex, Default::default());
+        assert_eq!(settings.agents.claude, Default::default());
+    }
+
+    #[test]
     fn round_trips_and_drops_missing_folders() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("nested").join("session-v1.json");
@@ -176,7 +188,17 @@ mod tests {
                 auto_save: false,
                 lotus: false,
                 context: 40,
-                access: AgentAccess::Full,
+                agents: AgentSettings {
+                    access: store_code_core::AgentAccess::Full,
+                    codex: store_code_core::ModelSettings {
+                        model: "example".into(),
+                        ..Default::default()
+                    },
+                    claude: store_code_core::ModelSettings {
+                        effort: "high".into(),
+                        ..Default::default()
+                    },
+                },
                 team_usage_acknowledged: true,
                 focus_topics: Some(BTreeSet::from([Topic::Ui, Topic::Math])),
             },

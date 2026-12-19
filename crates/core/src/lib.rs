@@ -68,6 +68,24 @@ impl AgentAccess {
     }
 }
 
+/// Empty fields inherit the user's CLI configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelSettings {
+    pub model: String,
+    pub effort: String,
+    pub speed: String,
+}
+
+/// Snapshot these together before starting any members of a team.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentSettings {
+    pub access: AgentAccess,
+    pub codex: ModelSettings,
+    pub claude: ModelSettings,
+}
+
 /// Task status on the Mission Control board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TaskStatus {

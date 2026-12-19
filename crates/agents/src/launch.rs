@@ -3,7 +3,7 @@ use crate::{relay::Relay, team::TeamPlan};
 use anyhow::{ensure, Result};
 use serde_json::json;
 use std::path::Path;
-use store_code_core::AgentAccess;
+use store_code_core::{AgentAccess, AgentSettings};
 
 pub struct Prepared {
     pub name: String,
@@ -41,10 +41,10 @@ pub fn restart(
     base: &str,
     name: &str,
     program: Program,
-    access: AgentAccess,
+    settings: &AgentSettings,
 ) -> Result<Prepared> {
     require_installed(&[program], on_path)?;
-    restart_checked(relay, exe, base, name, program, access)
+    restart_checked(relay, exe, base, name, program, settings)
 }
 
 fn restart_checked(
@@ -53,11 +53,11 @@ fn restart_checked(
     base: &str,
     name: &str,
     program: Program,
-    access: AgentAccess,
+    settings: &AgentSettings,
 ) -> Result<Prepared> {
     relay.unregister(name);
     let env = session_env(relay.register(name)?, name, exe, base, program);
-    let command = program.interactive(exe, None, access);
+    let command = program.interactive(exe, None, settings);
     Ok(Prepared {
         name: name.to_owned(),
         command,
@@ -91,7 +91,7 @@ pub fn prepare(
     serial: usize,
     programs: &[Program],
     goal: Option<&str>,
-    access: AgentAccess,
+    settings: &AgentSettings,
 ) -> Result<Vec<Prepared>> {
     ensure!(!programs.is_empty(), "Choose a terminal.");
     let names: Vec<_> = programs
@@ -123,7 +123,7 @@ pub fn prepare(
             }
         };
         let command =
-            programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()), access);
+            programs[i].interactive(exe, prompts.as_ref().map(|v| v[i].1.clone()), settings);
         prepared.push(Prepared { name, command, env });
     }
     if prompts.is_some() {
@@ -187,20 +187,46 @@ impl Program {
         self,
         exe: &Path,
         assignment: Option<String>,
-        access: AgentAccess,
+        settings: &AgentSettings,
     ) -> Vec<String> {
         let mut args = self.command(exe);
-        args.extend(self.access(access).iter().map(|flag| flag.to_string()));
+        args.extend(
+            self.access(settings.access)
+                .iter()
+                .map(|flag| flag.to_string()),
+        );
         match self {
             Program::Shell => {}
             Program::Codex => {
+                let selected = &settings.codex;
+                if !selected.model.is_empty() {
+                    args.extend(["--model".into(), selected.model.clone()]);
+                }
+                for (key, value) in [
+                    ("model_reasoning_effort", &selected.effort),
+                    ("service_tier", &selected.speed),
+                ] {
+                    if !value.is_empty() {
+                        args.extend(["-c".into(), format!("{key}={}", json!(value))]);
+                    }
+                }
                 args.extend(["-c".into(),r#"tui.status_line=["context-used","used-tokens","five-hour-limit","weekly-limit"]"#.into()]);
                 if let Some(prompt) = assignment {
                     args.extend(["--".into(), prompt]);
                 }
             }
             Program::Claude => {
-                let status = json!({"statusLine":{"type":"command","command":r#""$STORE_CODE_EXE" agent status-claude"#}});
+                let selected = &settings.claude;
+                for (flag, value) in [("--model", &selected.model), ("--effort", &selected.effort)]
+                {
+                    if !value.is_empty() {
+                        args.extend([flag.into(), value.clone()]);
+                    }
+                }
+                let mut status = json!({"statusLine":{"type":"command","command":r#""$STORE_CODE_EXE" agent status-claude"#}});
+                if !selected.speed.is_empty() {
+                    status["fastMode"] = json!(selected.speed == "fast");
+                }
                 args.extend(["--settings".into(), status.to_string()]);
                 if let Some(prompt) = assignment {
                     args.insert(1, prompt);
@@ -214,6 +240,75 @@ impl Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_team_member_and_restart_uses_its_provider_settings() -> Result<()> {
+        use store_code_core::ModelSettings;
+        let relay = Relay::for_workspace()?;
+        let exe = Path::new("store-code");
+        let settings = AgentSettings {
+            codex: ModelSettings {
+                model: "example".into(),
+                effort: "xhigh".into(),
+                speed: "fast".into(),
+            },
+            claude: ModelSettings {
+                model: "opus".into(),
+                effort: "high".into(),
+                speed: "default".into(),
+            },
+            access: AgentAccess::ApproveForMe,
+        };
+        let tabs = prepare(
+            &relay,
+            exe,
+            "HEAD",
+            0,
+            &[Program::Codex, Program::Claude, Program::Codex],
+            Some("Review files"),
+            &settings,
+        )?;
+        for i in [0, 2] {
+            let args = &tabs[i].command;
+            assert!(args.windows(2).any(|pair| pair == ["--model", "example"]));
+            assert!(args
+                .iter()
+                .any(|arg| arg == r#"model_reasoning_effort="xhigh""#));
+            assert!(args.iter().any(|arg| arg == r#"service_tier="fast""#));
+            assert!(args.iter().any(|arg| arg == "--approve-for-me"));
+            assert_eq!(args[args.len() - 2], "--");
+        }
+        let claude = &tabs[1].command;
+        assert!(claude.windows(2).any(|pair| pair == ["--model", "opus"]));
+        assert!(claude.windows(2).any(|pair| pair == ["--effort", "high"]));
+        let config = |args: &[String]| {
+            let flags = args
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&flags[1]).unwrap()
+        };
+        assert_eq!(config(claude)["fastMode"], false);
+        assert!(config(claude)["statusLine"]["command"].is_string());
+        let mut changed = settings.clone();
+        changed.claude.speed = "fast".into();
+        let again = restart_checked(&relay, exe, "HEAD", "claude-2", Program::Claude, &changed)?;
+        assert_eq!(config(&again.command)["fastMode"], true);
+        let plain = AgentSettings::default();
+        assert!(config(&Program::Claude.interactive(exe, None, &plain))
+            .get("fastMode")
+            .is_none());
+        for program in [Program::Claude, Program::Codex] {
+            let args = program.interactive(exe, None, &plain);
+            assert!(!args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--model" | "--effort")
+                    || a.contains("service_tier")
+                    || a.contains("model_reasoning_effort")));
+        }
+        assert!(Program::Shell.interactive(exe, None, &settings).is_empty());
+        Ok(())
+    }
 
     #[test]
     fn missing_clis_fail_with_an_install_hint() {
@@ -244,7 +339,7 @@ mod tests {
             0,
             &[Program::Claude],
             None,
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )?;
         let token = |env: &[(String, String)]| {
             env.iter()
@@ -259,7 +354,7 @@ mod tests {
             "HEAD",
             &first[0].name,
             Program::Claude,
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )?;
         assert_eq!(again.name, "claude-1");
         assert!(token(&again.env).is_some());
@@ -269,7 +364,7 @@ mod tests {
             .contains(&("STORE_CODE_AGENT_ID".into(), "claude-1".into())));
         assert_eq!(
             again.command,
-            Program::Claude.interactive(exe, None, AgentAccess::Ask)
+            Program::Claude.interactive(exe, None, &AgentSettings::default())
         );
         // A leftover registration doesn't block the restart.
         assert!(restart_checked(
@@ -278,7 +373,7 @@ mod tests {
             "HEAD",
             "claude-1",
             Program::Claude,
-            AgentAccess::Ask
+            &AgentSettings::default()
         )
         .is_ok());
         let shell = restart_checked(
@@ -287,7 +382,7 @@ mod tests {
             "HEAD",
             "shell-2",
             Program::Shell,
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )?;
         assert!(shell.command.is_empty());
         Ok(())
@@ -304,13 +399,21 @@ mod tests {
             0,
             &[Program::Claude],
             None,
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )?;
         assert!(tabs[0]
             .env
             .contains(&("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".into(), "1".into())));
         for program in [Program::Codex, Program::Shell] {
-            let tabs = prepare(&relay, exe, "HEAD", 10, &[program], None, AgentAccess::Ask)?;
+            let tabs = prepare(
+                &relay,
+                exe,
+                "HEAD",
+                10,
+                &[program],
+                None,
+                &AgentSettings::default(),
+            )?;
             assert!(tabs[0]
                 .env
                 .iter()
@@ -325,7 +428,18 @@ mod tests {
         let launch = |access| -> Result<Vec<Vec<String>>> {
             let relay = Relay::for_workspace()?;
             let team = [Program::Codex, Program::Claude, Program::Codex];
-            let tabs = prepare(&relay, exe, "HEAD", 0, &team, Some("Check"), access)?;
+            let tabs = prepare(
+                &relay,
+                exe,
+                "HEAD",
+                0,
+                &team,
+                Some("Check"),
+                &AgentSettings {
+                    access,
+                    ..Default::default()
+                },
+            )?;
             Ok(tabs.into_iter().map(|tab| tab.command).collect())
         };
         let plain = launch(AgentAccess::Ask)?;
@@ -350,7 +464,16 @@ mod tests {
             assert!(team[1]
                 .windows(2)
                 .any(|pair| pair == ["--permission-mode", claude]));
-            assert!(Program::Shell.interactive(exe, None, access).is_empty());
+            assert!(Program::Shell
+                .interactive(
+                    exe,
+                    None,
+                    &AgentSettings {
+                        access,
+                        ..Default::default()
+                    }
+                )
+                .is_empty());
         }
         Ok(())
     }
@@ -367,7 +490,7 @@ mod tests {
             0,
             &[Program::Codex, Program::Claude],
             Some("Check"),
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )
         .is_err());
         assert!(prepare(
@@ -377,7 +500,7 @@ mod tests {
             0,
             &[Program::Codex, Program::Shell],
             Some("Check"),
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )
         .is_err());
         assert_eq!(
@@ -391,7 +514,7 @@ mod tests {
             2,
             &[Program::Claude, Program::Codex],
             Some("Check"),
-            AgentAccess::Ask,
+            &AgentSettings::default(),
         )?;
         assert_eq!(tabs[0].name, "claude-3");
         assert_eq!(tabs[1].name, "codex-4");
@@ -403,14 +526,21 @@ mod tests {
         let path = Path::new("C:/My Apps/store-code.exe");
         let goal = "Team assignment: report 'a' & $b | c";
         for program in [Program::Codex, Program::Claude] {
-            let args = program.interactive(path, Some(goal.into()), AgentAccess::Ask);
+            let args = program.interactive(path, Some(goal.into()), &AgentSettings::default());
             assert_eq!(args.iter().filter(|s| *s == goal).count(), 1);
             assert!(args
                 .iter()
                 .any(|arg| arg.contains("context-used") || arg.contains("status-claude")));
         }
         assert!(Program::Shell
-            .interactive(path, Some(goal.into()), AgentAccess::Full)
+            .interactive(
+                path,
+                Some(goal.into()),
+                &AgentSettings {
+                    access: AgentAccess::Full,
+                    ..Default::default()
+                }
+            )
             .is_empty());
     }
     #[test]

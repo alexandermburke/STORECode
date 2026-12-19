@@ -23,6 +23,7 @@ icon_assets!(
         ArrowDownWideNarrow,
         Pencil,
         Settings,
+        SlidersHorizontal,
         Undo2,
         Redo2,
         CloudCheck,

@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use store_code_agents::limits::{self, Limits};
+use store_code_agents::models::Model;
 
 /// How often to read Claude usage saved by tabs and checks.
 const CHECK: Duration = Duration::from_secs(5);
@@ -45,21 +46,19 @@ pub fn claude_path() -> anyhow::Result<PathBuf> {
     Ok(store_code_git::session::default_path()?.with_file_name("claude-usage-v1.json"))
 }
 
-/// Return false when the CLI is missing.
-fn ask_claude() -> bool {
-    let Some(tool) = store_code_terminal::program::tool("claude") else {
-        return false;
-    };
-    if let Ok(file) = claude_path() {
-        let _ = limits::check_claude(&tool.program, &tool.path, &file);
-    }
-    true
+/// A failed refresh keeps the last good catalog for that provider.
+fn ask_claude() -> Option<Vec<Model>> {
+    let tool = store_code_terminal::program::tool("claude")?;
+    Some(
+        claude_path()
+            .and_then(|file| limits::check_claude(&tool.program, &tool.path, &file))
+            .unwrap_or_default(),
+    )
 }
 
-/// `None` when the CLI is missing.
-fn ask_codex() -> Option<Option<Limits>> {
+fn ask_codex() -> Option<(Option<Limits>, Vec<Model>)> {
     let tool = store_code_terminal::program::tool("codex")?;
-    Some(limits::codex(&tool.program, &tool.path).ok())
+    Some(limits::codex(&tool.program, &tool.path).unwrap_or_default())
 }
 
 /// Wait for the next check. A click on the bar ends the wait early.
@@ -93,24 +92,35 @@ pub fn follow(cx: &mut Context<Workspace>) {
                 if ask {
                     asked = Some(Instant::now());
                 }
-                let (claude, codex, found) = cx
+                let (claude, checks) = cx
                     .background_spawn(async move {
-                        let (claude_found, codex) = std::thread::scope(|s| {
-                            let claude = ask.then(|| s.spawn(ask_claude));
-                            let codex = ask.then(ask_codex);
-                            let claude_found = claude.map(|c| c.join().unwrap_or(true));
-                            (claude_found, codex)
+                        let checks = ask.then(|| {
+                            std::thread::scope(|s| {
+                                let claude = s.spawn(ask_claude);
+                                let codex = ask_codex();
+                                (claude.join().unwrap_or_default(), codex)
+                            })
                         });
-                        let found = claude_found.zip(codex.as_ref().map(Option::is_some));
-                        let codex = codex.flatten().flatten();
                         let claude = claude_path().ok().and_then(|path| limits::load(&path));
-                        (claude, codex, found)
+                        (claude, checks)
                     })
                     .await;
-                if let Some((claude_found, codex_found)) = found {
-                    missing = Some((!claude_found, !codex_found));
-                }
                 let updated = this.update(cx, |this, cx| {
+                    let mut codex = None;
+                    if let Some((claude_models, codex_check)) = checks {
+                        missing = Some((claude_models.is_none(), codex_check.is_none()));
+                        let (usage, codex_models) = codex_check.unwrap_or_default();
+                        codex = usage;
+                        for (catalog, fresh) in [
+                            (&mut this.models.claude, claude_models.unwrap_or_default()),
+                            (&mut this.models.codex, codex_models),
+                        ] {
+                            if !fresh.is_empty() && *catalog != fresh {
+                                *catalog = fresh;
+                                cx.notify();
+                            }
+                        }
+                    }
                     let now = limits::now();
                     let (claude_missing, codex_missing) = missing.unwrap_or_default();
                     let next = Usage {

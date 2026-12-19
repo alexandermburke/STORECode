@@ -86,6 +86,21 @@ struct Command: Encodable {
   var intent: TeamIntent?
   var audience: TeamAudience?
   var images: [Data]?
+  var provider: String?
+  var field: String?
+  var value: String?
+}
+
+/// Supplied by the paired desktop so each host can offer different CLI versions.
+struct AgentOption: Decodable, Identifiable {
+  struct Choice: Decodable, Identifiable {
+    let id, label: String
+  }
+  let provider, field, selected: String
+  let choices: [Choice]
+  var id: String { provider + "." + field }
+  var label: String { choices.first { $0.id == selected }?.label ?? selected }
+  var available: Bool { choices.count > 1 || !selected.isEmpty }
 }
 
 struct Reply<T: Decodable>: Decodable {
@@ -103,6 +118,7 @@ struct Snapshot: Decodable {
   let warning: String?
   let dock: Dock
   let usage: [ProviderUsage]?
+  let agentOptions: [AgentOption]?
   var review: Review?
   var current: Project? { projects.first { $0.id == active } }
 }

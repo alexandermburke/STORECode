@@ -6,6 +6,7 @@ pub mod claude_stream;
 pub mod launch;
 pub mod limits;
 pub mod mcp;
+pub mod models;
 pub mod notify;
 pub mod orchestrate;
 pub mod outlook;

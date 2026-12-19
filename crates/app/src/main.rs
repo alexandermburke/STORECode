@@ -118,6 +118,7 @@ struct Workspace {
     removing: Option<usize>,
     /// Project awaiting confirmation to mark all files reviewed.
     marking_all: Option<usize>,
+    models: store_code_agents::models::Catalog,
     settings: Settings,
     settings_open: bool,
     topics_open: bool,
@@ -177,6 +178,7 @@ impl Workspace {
             intro: true,
             removing: None,
             marking_all: None,
+            models: Default::default(),
             settings: last.settings,
             settings_open: false,
             topics_open: false,

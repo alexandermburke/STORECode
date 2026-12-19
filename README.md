@@ -46,16 +46,18 @@ team works.
   [`/review`](https://developers.openai.com/codex/cli/slash-commands/) to check
   the team’s uncommitted changes for bugs, then `/diff` to inspect the edits.
 
-Watch the edits appear as diffs while the agents work. STORE Code remembers
-which files you have reviewed. When an agent changes one, it goes back in the
-queue.
-
-It works as an alternative to VS Code, Zed or T3 Code if most of your day is
-reading agent changes. It also runs fine next to any of them.
+**Review changes from any app.** Keep coding in Claude Code, Codex, VS Code
+or another editor. Open the same project folder in STORE Code and saved
+edits automatically appear in **Review**. **Focus** highlights the design
+decisions it finds, even if you started the agent elsewhere.
 
 ## Features
 
 ### Reviewing changes
+
+STORE Code watches files on disk. If you use Git worktrees, open the worktree
+the agent is editing. When a reviewed file changes again, it returns to the
+queue.
 
 **Focus** looks for design decisions in changed lines, such as a database
 migration, an access rule, a service contract or deployment configuration.
@@ -70,6 +72,14 @@ of the queue and **All changes** to revisit reviewed files.
 </picture>
 
 ### Running several agents
+
+Open **Models** in the terminal toolbar to choose a model, effort and speed
+separately for Codex and Claude. On iPhone, tap the sliders in **Terminal** or
+**Agents**. Your choices apply across projects on that computer to new tabs,
+restarted tabs and new teams. Running sessions keep their settings.
+
+Choose **CLI default** to inherit a setting. The installed CLIs supply the
+choices for each model. Faster modes can use more of your plan or cost extra.
 
 Give a lead agent a goal and up to four workers. They can be Codex, Claude or a
 mix. Teams work in parallel by default. While the lead assigns files, each
@@ -274,7 +284,7 @@ independently started terminals running.
 
 On Windows and Mac, the status bar shows the five-hour and weekly account
 limits that Claude and Codex report. On iPhone they appear in **Projects** and
-**Agents**. The permissions button beside **Team** sets how much new agent
+**Agents**. The permissions button beside **Models** sets how much new agent
 sessions may do before they ask.
 
 The phone follows the selected computer’s active project. Switch between

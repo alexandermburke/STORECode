@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
 };
 use store_code_agents::{launch::Program, relay::Relay, team::TeamPlan};
-use store_code_core::AgentAccess;
+use store_code_core::AgentSettings;
 
 const EXE: &str = env!("CARGO_BIN_EXE_store-code");
 type Env = BTreeMap<String, String>;
@@ -85,7 +85,7 @@ fn launched_lead_sees_worker_updates_and_answers_the_reviewers_question() -> Res
         0,
         &[Program::Codex, Program::Claude],
         Some("Review pricing"),
-        AgentAccess::Ask,
+        &AgentSettings::default(),
     )?;
     let lead = tabs[0].env.iter().cloned().collect();
     let worker = tabs[1].env.iter().cloned().collect();
@@ -192,7 +192,11 @@ fn native_launch_keeps_each_assignment_literal_and_enables_usage() -> Result<()>
             .iter()
             .zip([Program::Codex, Program::Claude, Program::Codex])
     {
-        let args = provider.interactive(Path::new(EXE), Some(prompt.clone()), AgentAccess::Ask);
+        let args = provider.interactive(
+            Path::new(EXE),
+            Some(prompt.clone()),
+            &AgentSettings::default(),
+        );
         assert_eq!(args[0], provider.name());
         assert!(prompt.contains(id) && prompt.ends_with(goal));
         assert_eq!(args.iter().filter(|arg| *arg == prompt).count(), 1);

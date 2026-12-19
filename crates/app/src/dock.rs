@@ -268,7 +268,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let index = self.active;
-        let access = self.settings.access;
+        let agents = self.settings.agents.clone();
         let p = &mut self.projects[index];
         let dock = &mut p.dock;
         if dock.starting {
@@ -299,7 +299,7 @@ impl Workspace {
                 serial,
                 &launchers,
                 assignment.as_deref(),
-                access,
+                &agents,
             )
             .map_err(|e| e.to_string())
         });
@@ -395,7 +395,7 @@ impl Workspace {
     /// Start an exited tab again in the same slot under the same name.
     fn restart_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
-        let access = self.settings.access;
+        let agents = self.settings.agents.clone();
         let p = &mut self.projects[index];
         let dock = &mut p.dock;
         let Some(tab) = dock.tabs.get(dock.active).filter(|t| t.exited) else {
@@ -414,7 +414,7 @@ impl Workspace {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let server = relay.get_or_init(|| Relay::for_workspace().map_err(|e| e.to_string()));
             let server = server.as_ref().map_err(Clone::clone)?;
-            store_code_agents::launch::restart(server, &exe, &base, &name, program, access)
+            store_code_agents::launch::restart(server, &exe, &base, &name, program, &agents)
                 .map_err(|e| e.to_string())
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -506,13 +506,95 @@ impl Workspace {
         cx.notify();
     }
 
+    fn models_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::{
+            button::{Button, ButtonVariants},
+            menu::{DropdownMenu, PopupMenuItem},
+        };
+        use store_code_agents::models::Field;
+        let workspace = cx.weak_entity();
+        Button::new("agent-models")
+            .ghost()
+            .icon(crate::icons::extra(
+                gpui_kit::assets::IconName::SlidersHorizontal,
+            ))
+            .when(!compact, |b| b.label("Models"))
+            .tooltip("Model, effort and speed for new sessions and teams")
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, window, cx| {
+                let Some(entity) = workspace.upgrade() else {
+                    return menu;
+                };
+                let state = entity.read(cx);
+                let menus = state.models.menus(&state.settings.agents);
+                menu = menu.min_w(px(238.));
+                for row in menus {
+                    let provider = row.provider;
+                    let field = row.field;
+                    if field == Field::Model {
+                        menu = menu.label(format!("{provider:?} · New sessions"));
+                    }
+                    let label = row
+                        .choices
+                        .iter()
+                        .find(|choice| choice.id == row.selected)
+                        .map_or(row.selected.as_str(), |choice| choice.label.as_str());
+                    if row.choices.len() == 1 && row.selected.is_empty() {
+                        let detail = if field == Field::Model {
+                            "Waiting for CLI"
+                        } else {
+                            "Unavailable"
+                        };
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("{field:?}   {detail}")).disabled(true),
+                        );
+                        continue;
+                    }
+                    let title = format!("{field:?}   {label}");
+                    let workspace = workspace.clone();
+                    menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
+                        sub = sub.min_w(px(154.)).max_h(px(320.)).scrollable(true);
+                        for choice in &row.choices {
+                            let workspace = workspace.clone();
+                            let id = choice.id.clone();
+                            sub = sub.item(
+                                PopupMenuItem::new(choice.label.clone())
+                                    .checked(id == row.selected)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = workspace.update(cx, |this, cx| {
+                                            match this.models.select(
+                                                &mut this.settings.agents,
+                                                provider,
+                                                field,
+                                                &id,
+                                            ) {
+                                                Ok(()) => this.save_session(cx),
+                                                Err(error) => {
+                                                    this.projects[this.active].dock.error =
+                                                        Some(error.to_string())
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    }),
+                            );
+                        }
+                        sub
+                    });
+                    if field == Field::Speed {
+                        menu = menu.separator();
+                    }
+                }
+                menu.label("Higher speeds may cost more")
+            })
+    }
+
     /// Permissions for new agent tabs. Keep Full access highlighted.
     fn access_button(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::component::{
             button::{Button, ButtonVariants},
             menu::{DropdownMenu, PopupMenuItem},
         };
-        let current = self.settings.access;
+        let current = self.settings.agents.access;
         let full = current == AgentAccess::Full;
         let workspace = cx.weak_entity();
         Button::new("agent-access")
@@ -535,7 +617,7 @@ impl Workspace {
                             .checked(access == current)
                             .on_click(move |_, _, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    this.settings.access = access;
+                                    this.settings.agents.access = access;
                                     this.save_session(cx);
                                     cx.notify();
                                 });
@@ -597,7 +679,9 @@ impl Workspace {
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
-        bar = bar.child(self.access_button(compact, cx));
+        bar = bar
+            .child(self.models_button(compact, cx))
+            .child(self.access_button(compact, cx));
         if d.open && !d.tabs.is_empty() {
             let attention: std::collections::HashSet<String> = self
                 .agent_rows()

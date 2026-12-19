@@ -1,5 +1,6 @@
 //! Read limits from the local Claude and Codex CLIs and Claude's status line.
 //! Checking limits here doesn't read credentials or use quota.
+use crate::models::{self, Model, Provider};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -155,7 +156,7 @@ pub fn load(path: &Path) -> Option<Limits> {
 
 /// Ask the Claude CLI for usage and save it. This sends no prompt.
 /// Skip settings, hooks and MCP servers so the check stays small.
-pub fn check_claude(program: &Path, path: &OsStr, file: &Path) -> Result<()> {
+pub fn check_claude(program: &Path, path: &OsStr, file: &Path) -> Result<Vec<Model>> {
     let mut command = Command::new(program);
     command
         .args(["-p", "--input-format", "stream-json"])
@@ -165,29 +166,50 @@ pub fn check_claude(program: &Path, path: &OsStr, file: &Path) -> Result<()> {
         .current_dir(std::env::temp_dir());
     let request = |id: &str, kind: &str| json!({"type":"control_request","request_id":id,"request":{"subtype":kind}});
     let messages = [request("1", "initialize"), request("2", "get_usage")];
-    let answer = ask(command, path, &messages, |message| {
-        message["type"] == "control_response" && message["response"]["request_id"] == "2"
-    })
-    .context("Could not read Claude limits")?;
+    let [usage, init] = ask(command, path, &messages, |message| {
+        if message["type"] != "control_response" {
+            return None;
+        }
+        match message["response"]["request_id"].as_str()? {
+            "2" => Some(0),
+            "1" => Some(1),
+            _ => None,
+        }
+    })?;
     let now = now();
-    let limits = Limits::from_claude_cli(&answer["response"]["response"], now)
-        .context("Claude limits unavailable")?;
-    save(limits, file, now)
+    if let Some(limits) = Limits::from_claude_cli(&usage["response"]["response"], now) {
+        save(limits, file, now)?;
+    }
+    Ok(models::parse(
+        Provider::Claude,
+        &init["response"]["response"]["models"],
+    ))
 }
 
-/// Ask the Codex CLI.
-pub fn codex(program: &Path, path: &OsStr) -> Result<Limits> {
+/// Read both responses from one CLI process, even when usage is unavailable.
+pub fn codex(program: &Path, path: &OsStr) -> Result<(Option<Limits>, Vec<Model>)> {
     let mut command = Command::new(program);
     command.arg("app-server");
     let messages = [
         json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"store_code","version":"0.1.0"}}}),
         json!({"method":"initialized"}),
         json!({"id":2,"method":"account/rateLimits/read"}),
+        json!({"id":3,"method":"model/list","params":{}}),
     ];
-    let answer = ask(command, path, &messages, |message| message["id"] == 2)
-        .context("Could not read Codex limits")?;
-    anyhow::ensure!(answer["result"].is_object(), "Codex limits unavailable");
-    Ok(Limits::from_codex(&answer["result"], now()))
+    let [usage, catalog] = ask(command, path, &messages, |message| {
+        match message["id"].as_u64()? {
+            2 => Some(0),
+            3 => Some(1),
+            _ => None,
+        }
+    })?;
+    let limits = usage["result"]
+        .is_object()
+        .then(|| Limits::from_codex(&usage["result"], now()));
+    Ok((
+        limits,
+        models::parse(Provider::Codex, &catalog["result"]["data"]),
+    ))
 }
 
 /// Send JSON lines and wait up to 20 seconds. npm installs use `path` to find Node.
@@ -195,8 +217,8 @@ fn ask(
     mut command: Command,
     path: &OsStr,
     messages: &[Value],
-    wanted: fn(&Value) -> bool,
-) -> Result<Value> {
+    slot: fn(&Value) -> Option<usize>,
+) -> Result<[Value; 2]> {
     command
         .env("PATH", path)
         .stdin(Stdio::piped())
@@ -217,19 +239,34 @@ fn ask(
         }
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
-            let answer = BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-                .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-                .find(wanted);
-            let _ = send.send(answer);
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if let Some(index) = slot(&message) {
+                    if send.send((index, message)).is_err() {
+                        break;
+                    }
+                }
+            }
         });
-        // Closing stdin stops the CLI before it can reply.
-        let answer = receive.recv_timeout(TIMEOUT);
+        // Keep either answer if a CLI lacks one of the two methods.
+        let start = std::time::Instant::now();
+        let mut replies = [Value::Null, Value::Null];
+        while let Ok((index, message)) =
+            receive.recv_timeout(TIMEOUT.saturating_sub(start.elapsed()))
+        {
+            replies[index] = message;
+            if replies.iter().all(|r| !r.is_null()) {
+                break;
+            }
+        }
         drop(stdin);
-        answer
-            .context("The CLI did not answer in time")?
-            .context("The CLI closed without an answer")
+        anyhow::ensure!(
+            replies.iter().any(|r| !r.is_null()),
+            "The CLI did not answer in time"
+        );
+        Ok(replies)
     })();
     let _ = child.kill();
     let _ = child.wait();
@@ -341,11 +378,12 @@ mod tests {
     fn live_claude_reports_limits() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("usage.json");
-        check_claude(
+        let models = check_claude(
             Path::new("claude"),
             &std::env::var_os("PATH").unwrap(),
             &file,
         )?;
+        assert!(!models.is_empty());
         let limits = load(&file).unwrap();
         println!("{limits:?}");
         assert!(limits.weekly.is_some());
@@ -356,7 +394,9 @@ mod tests {
     #[test]
     #[ignore]
     fn live_codex_reports_limits() -> Result<()> {
-        let limits = codex(Path::new("codex"), &std::env::var_os("PATH").unwrap())?;
+        let (limits, models) = codex(Path::new("codex"), &std::env::var_os("PATH").unwrap())?;
+        assert!(!models.is_empty());
+        let limits = limits.unwrap();
         println!("{limits:?}");
         assert!(limits.five_hour.is_some() || limits.weekly.is_some());
         Ok(())
