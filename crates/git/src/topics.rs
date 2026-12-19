@@ -93,7 +93,8 @@ fn split_literals(line: &str) -> (String, Vec<&str>) {
     while i < bytes.len() {
         let c = bytes[i];
         let prev = i.checked_sub(1).map(|p| bytes[p]);
-        if line[i..].starts_with("//")
+        // Compare bytes: i can sit inside a multi-byte character.
+        if bytes[i..].starts_with(b"//")
             || (c == b'#' && prev.is_none_or(|p| p == b' ') && bytes.get(i + 1) == Some(&b' '))
         {
             break;
@@ -374,7 +375,16 @@ impl Matches {
 
 #[cfg(test)]
 mod tests {
-    use super::cosmetic;
+    use super::{cosmetic, split_literals};
+
+    #[test]
+    fn split_literals_handles_multi_byte_text() {
+        let (code, literals) = split_literals("let a = 1; // note — with a dash");
+        assert_eq!(code, "leta=1;");
+        assert!(literals.is_empty());
+        let (_, literals) = split_literals("x(\"a — b\") — y");
+        assert_eq!(literals, ["a — b"]);
+    }
 
     #[test]
     fn copy_comment_and_spacing_edits_are_cosmetic() {
