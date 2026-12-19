@@ -18,7 +18,7 @@ const OPACITY: f32 = 0.34;
 const BEHIND_TEXT: f32 = 0.13;
 /// Opacity beside the text.
 const BESIDE_TEXT: f32 = 0.4;
-/// Max text width and space for the art.
+/// Min text width beside the art, and space for the art.
 pub const TEXT_WIDTH: f32 = 1080.;
 pub const ART_WIDTH: f32 = 700.;
 /// Lightest to darkest.
@@ -355,8 +355,16 @@ pub enum Place {
     Beside,
 }
 
-/// Center the art and let clicks pass through.
-pub fn backdrop(tick: usize, stage: &Stage, place: Place) -> impl IntoElement {
+/// Give the text all the width the art doesn't need.
+pub fn text_width(place: Place, width: f32) -> f32 {
+    match place {
+        Place::Beside => (width - ART_WIDTH).max(TEXT_WIDTH),
+        Place::Alone | Place::Behind => width,
+    }
+}
+
+/// Center the art beside `text` and let clicks pass through.
+pub fn backdrop(tick: usize, stage: &Stage, place: Place, text: f32) -> impl IntoElement {
     let caption = (place == Place::Beside && !stage.shot.agent.is_empty()).then(|| {
         let agent = &stage.shot.agent;
         let doing = stage.shot.scene.label();
@@ -390,11 +398,7 @@ pub fn backdrop(tick: usize, stage: &Stage, place: Place) -> impl IntoElement {
         .top_0()
         .bottom_0()
         .right_0()
-        .left(px(if place == Place::Beside {
-            TEXT_WIDTH
-        } else {
-            0.
-        }))
+        .left(px(if place == Place::Beside { text } else { 0. }))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -416,7 +420,19 @@ pub const STILL: usize = CYCLE / 2;
 
 #[cfg(test)]
 mod tests {
+    use super::{text_width, Place, ART_WIDTH, TEXT_WIDTH};
     use super::{Cell, COLUMNS, CYCLE, PETALS, ROWS, SOLID, STILL};
+
+    #[test]
+    fn text_takes_the_width_the_art_leaves() {
+        assert_eq!(text_width(Place::Beside, 2400.), 2400. - ART_WIDTH);
+        assert_eq!(
+            text_width(Place::Beside, TEXT_WIDTH + ART_WIDTH),
+            TEXT_WIDTH
+        );
+        assert_eq!(text_width(Place::Behind, 1500.), 1500.);
+        assert_eq!(text_width(Place::Alone, 900.), 900.);
+    }
     use crate::sketch::Stage;
     use store_code_agents::scene::{Scene, Shot};
 

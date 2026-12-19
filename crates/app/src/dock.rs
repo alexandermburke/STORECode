@@ -727,7 +727,12 @@ impl Workspace {
                                     row.child(div().text_color(rgb(theme::TEXT_MUTED)).child(time))
                                 }),
                         )
-                        .child(orchestrate::message_text("inbox", message, cx)),
+                        .child(orchestrate::message_text(
+                            "inbox",
+                            message,
+                            scroll::message_lines(d.full),
+                            cx,
+                        )),
                 );
             }
             dock = dock.child(crate::motion::enter(

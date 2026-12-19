@@ -7,16 +7,26 @@ use store_code_agents::relay::{CheckOutcome, StepState};
 
 const MUTED: u32 = theme::TEXT_MUTED;
 
-/// Wrap the full answer and keep the original text available to copy.
-pub(super) fn message_text(place: &str, message: &Message, cx: &mut Context<Workspace>) -> Div {
+/// Wrap the answer and keep the original text available to copy.
+/// `lines` caps its height. `None` shows the whole message.
+pub(super) fn message_text(
+    place: &str,
+    message: &Message,
+    lines: Option<usize>,
+    cx: &mut Context<Workspace>,
+) -> Div {
     let text = message.body.clone();
     div()
         .flex()
         .items_start()
         .min_w_0()
         .gap_2()
-        .max_w(px(980.))
-        .child(VerticalPane::message(place, message.id, text.clone()))
+        .child(VerticalPane::message(
+            place,
+            message.id,
+            text.clone(),
+            lines,
+        ))
         .child(
             icon_button(
                 ElementId::Name(format!("copy-{place}-{}", message.id).into()),
@@ -440,11 +450,6 @@ impl Workspace {
             self.active,
             d.agent.as_deref().unwrap_or_default()
         );
-        let page = div()
-            .px_6()
-            .py_5()
-            .text_sm()
-            .child(body.max_w(px(crate::lotus::TEXT_WIDTH)));
         let (tick, stage) = if cx.reduce_motion() {
             let still = crate::sketch::Stage::still(&self.shots());
             (crate::lotus::STILL, still)
@@ -459,14 +464,26 @@ impl Workspace {
         } else {
             Place::Behind
         };
+        let lotus = self.settings.lotus;
+        let text = if lotus {
+            crate::lotus::text_width(place, width)
+        } else {
+            width
+        };
+        // Leave the page padding out of the text width.
+        let page = div()
+            .px_6()
+            .py_5()
+            .text_sm()
+            .child(body.max_w(px((text - 48.).max(0.))));
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .when(self.settings.lotus, |d| {
-                d.child(crate::lotus::backdrop(tick, &stage, place))
+            .when(lotus, |d| {
+                d.child(crate::lotus::backdrop(tick, &stage, place, text))
             })
             .child(VerticalPane::new(ElementId::Name(key.into()), page))
             .into_any_element()
@@ -628,7 +645,7 @@ impl Workspace {
                                     },
                                 ),
                         )
-                        .child(message_text("overview", message, cx)),
+                        .child(message_text("overview", message, None, cx)),
                 );
         }
         Some(section("Team replies", None, body))
@@ -852,7 +869,7 @@ impl Workspace {
                         .flex()
                         .gap_2()
                         .child(div().flex_none().text_color(rgb(MUTED)).child(name))
-                        .child(div().flex_1().min_w_0().truncate().child(text)),
+                        .child(div().flex_1().min_w_0().line_clamp(3).child(text)),
                 );
             }
             if look.more > 0 {
@@ -895,7 +912,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_clamp(2)
+                    .line_clamp(4)
                     .when(row.group.needs_attention(), |d| {
                         d.text_color(rgb(theme::WARNING))
                     })
@@ -961,7 +978,7 @@ impl Workspace {
                 card()
                     .p_4()
                     .bg(rgb(theme::SURFACE))
-                    .child(message_text("detail", message, cx)),
+                    .child(message_text("detail", message, None, cx)),
             ));
         }
         if let Some(input) = dock.reply.as_ref().filter(|_| row.running) {
@@ -1158,7 +1175,7 @@ impl Workspace {
                             .child(route(m, count))
                             .when_some(m.time_label(), |row, time| row.child(muted(time))),
                     )
-                    .child(message_text("history", m, cx)),
+                    .child(message_text("history", m, scroll::message_lines(false), cx)),
             );
         }
         if more {

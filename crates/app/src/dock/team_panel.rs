@@ -817,6 +817,7 @@ impl Workspace {
                                         .child(super::orchestrate::message_text(
                                             &format!("team-{i}"),
                                             m,
+                                            super::scroll::message_lines(d.full),
                                             cx,
                                         ))
                                 })),
