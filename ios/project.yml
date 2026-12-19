@@ -17,6 +17,8 @@ targets:
       - STORECode
       - path: ../LICENSE
         buildPhase: resources
+      - path: ../NOTICE
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.storemanagement.storecode.phone

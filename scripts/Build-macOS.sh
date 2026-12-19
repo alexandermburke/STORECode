@@ -19,7 +19,7 @@ contents="$app/Contents"
 icons="$stage/store-code.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
 install -m 755 target/release/store-code "$contents/MacOS/store-code"
-install -m 644 LICENSE "$contents/Resources/LICENSE"
+install -m 644 LICENSE NOTICE "$contents/Resources/"
 for size in 16 32 128 256 512; do
     for scale in 1 2; do
         pixels=$((size * scale))
