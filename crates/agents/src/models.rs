@@ -80,6 +80,17 @@ pub fn parse(provider: Provider, data: &Value) -> Vec<Model> {
         else {
             continue;
         };
+        // Pin an explicit selection to the model shown, even if an alias such
+        // as "opus" is remapped later. CLI default still follows the profile.
+        let resolved = item["resolvedModel"]
+            .as_str()
+            .filter(|v| valid(v))
+            .unwrap_or(id);
+        let id = if claude && id != "default" {
+            resolved
+        } else {
+            id
+        };
         if item["hidden"] == true || models.iter().any(|m: &Model| m.name.id == id) {
             continue;
         }
@@ -89,7 +100,8 @@ pub fn parse(provider: Provider, data: &Value) -> Vec<Model> {
             .unwrap_or(id);
         let mut speeds = Vec::new();
         let efforts = if claude {
-            if item["supportsFastMode"] == true {
+            // Some CLI versions still advertise the retired Opus 4.8 fast tier.
+            if item["supportsFastMode"] == true && !resolved.starts_with("claude-opus-4-8") {
                 speeds.push(Choice::new("fast", "Fast"));
             }
             array(&item["supportedEffortLevels"])
@@ -105,10 +117,20 @@ pub fn parse(provider: Provider, data: &Value) -> Vec<Model> {
                         .as_str()
                         .filter(|s| s.len() <= 48 && !s.contains(char::is_control))
                         .unwrap_or(key);
-                    speeds.push(Choice::new(
-                        if key == "priority" { "fast" } else { key },
-                        label,
-                    ));
+                    let mut choice =
+                        Choice::new(if key == "priority" { "fast" } else { key }, label);
+                    // Display only speed estimates actually supplied for this tier.
+                    if let Some(factor) = tier["description"]
+                        .as_str()
+                        .and_then(|s| s.split_once("x speed"))
+                        .map(|(factor, _)| factor)
+                        .filter(|s| {
+                            s.len() <= 5 && s.parse::<f32>().is_ok_and(|n| n.is_finite() && n > 0.)
+                        })
+                    {
+                        choice.label = format!("{label} · {factor}×");
+                    }
+                    speeds.push(choice);
                 }
             }
             if speeds.is_empty() && array(&item["additionalSpeedTiers"]).any(|v| v == "fast") {
@@ -251,6 +273,29 @@ impl Catalog {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pins_resolved_models_and_only_displays_advertised_speeds() {
+        let claude = parse(
+            Provider::Claude,
+            &json!([
+                {"value":"default","resolvedModel":"claude-opus-5-5"},
+                {"value":"opus","resolvedModel":"claude-opus-5-5","supportsFastMode":true},
+                {"value":"claude-opus-4-8","supportsFastMode":true}
+            ]),
+        );
+        assert!(claude[0].default);
+        assert_eq!(claude[1].name.id, "claude-opus-5-5");
+        assert_eq!(claude[1].speeds[1].id, "fast");
+        assert!(claude[2].speeds.is_empty());
+        let codex = parse(
+            Provider::Codex,
+            &json!([{
+                "model":"gpt-6.3-astra","serviceTiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}]
+            }]),
+        );
+        assert_eq!(codex[0].speeds[1], Choice::new("fast", "Fast · 2×"));
+    }
 
     #[test]
     fn menus_follow_the_model_and_reject_unlisted_values() -> Result<()> {
