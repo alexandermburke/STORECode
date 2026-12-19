@@ -26,9 +26,201 @@ pub fn markdown(path: &str) -> bool {
     })
 }
 
+/// Files nobody codes in: docs, notes, logs, tables, documents and media.
+/// Focus reviews code, configuration, build files and schemas only.
+pub fn not_code(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    if markdown(name) {
+        return true;
+    }
+    // Credentials always need a look.
+    if name.starts_with(".env") {
+        return false;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        // Extensionless scripts and build files.
+        return !(matches!(
+            name,
+            "dockerfile"
+                | "containerfile"
+                | "makefile"
+                | "gnumakefile"
+                | "justfile"
+                | "procfile"
+                | "jenkinsfile"
+                | "gemfile"
+                | "rakefile"
+                | "podfile"
+                | "brewfile"
+                | "vagrantfile"
+                | "caddyfile"
+                | "codeowners"
+        ) || dir
+            .split('/')
+            .any(|d| matches!(d, "bin" | "scripts" | ".husky" | "hooks")));
+    };
+    // Dotfiles like .gitignore and .npmrc configure tools.
+    if stem.is_empty() {
+        return false;
+    }
+    if matches!(
+        name,
+        "cmakelists.txt" | "requirements.txt" | "constraints.txt"
+    ) {
+        return false;
+    }
+    !matches!(
+        ext,
+        "rs" | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "hxx"
+            | "m"
+            | "mm"
+            | "cs"
+            | "fs"
+            | "fsx"
+            | "vb"
+            | "java"
+            | "kt"
+            | "kts"
+            | "scala"
+            | "groovy"
+            | "gradle"
+            | "go"
+            | "swift"
+            | "dart"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "mts"
+            | "cts"
+            | "vue"
+            | "svelte"
+            | "astro"
+            | "py"
+            | "pyi"
+            | "pyx"
+            | "rb"
+            | "php"
+            | "pl"
+            | "pm"
+            | "lua"
+            | "luau"
+            | "r"
+            | "jl"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hrl"
+            | "clj"
+            | "cljs"
+            | "elm"
+            | "hs"
+            | "ml"
+            | "mli"
+            | "zig"
+            | "nim"
+            | "sol"
+            | "v"
+            | "sv"
+            | "vhd"
+            | "asm"
+            | "s"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ps1"
+            | "psm1"
+            | "psd1"
+            | "bat"
+            | "cmd"
+            | "sql"
+            | "prisma"
+            | "graphql"
+            | "gql"
+            | "proto"
+            | "thrift"
+            | "avsc"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "sass"
+            | "less"
+            | "styl"
+            | "xaml"
+            | "storyboard"
+            | "xib"
+            | "json"
+            | "jsonc"
+            | "json5"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "properties"
+            | "xml"
+            | "plist"
+            | "tf"
+            | "tfvars"
+            | "hcl"
+            | "nix"
+            | "cmake"
+            | "mk"
+            | "gn"
+            | "bzl"
+            | "bazel"
+            | "star"
+            | "dockerfile"
+            | "pem"
+            | "key"
+            | "p12"
+            | "pfx"
+            | "csproj"
+            | "fsproj"
+            | "vcxproj"
+            | "sln"
+            | "props"
+            | "targets"
+            | "pbxproj"
+            | "xcconfig"
+            | "entitlements"
+            | "manifest"
+            | "wgsl"
+            | "glsl"
+            | "hlsl"
+            | "metal"
+            | "shader"
+            | "cu"
+            | "lock"
+            | "snap"
+            | "map"
+            | "svg"
+            | "ejs"
+            | "hbs"
+            | "erb"
+            | "jinja"
+            | "j2"
+            | "liquid"
+            | "twig"
+    )
+}
+
 /// Rank by path and changed lines only.
 pub fn classify(path: &str, changed: &[&str]) -> Priority {
-    if markdown(path) {
+    if not_code(path) {
         return prompt(4, "Docs", "Do the examples match the current behavior?");
     }
     let path = path.replace('\\', "/");
@@ -310,7 +502,7 @@ fn sensitive(text: &str) -> Option<Priority> {
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
+    use super::{classify, not_code};
 
     #[test]
     fn example_inputs_are_not_live_operations() {
@@ -408,6 +600,25 @@ mod tests {
     }
 
     #[test]
+    fn code_config_and_build_files_stay_reviewable() {
+        for path in [
+            "src/app/page.tsx",
+            "crates/git/src/lib.rs",
+            "Dockerfile",
+            "scripts/deploy",
+            ".gitignore",
+            ".env.production",
+            "requirements.txt",
+            "CMakeLists.txt",
+            ".github/workflows/ci.yml",
+            "package.json",
+            "infra/main.tf",
+        ] {
+            assert!(!not_code(path), "{path}");
+        }
+    }
+
+    #[test]
     fn defer_noise_unless_the_path_itself_needs_attention() {
         for path in [
             "README.md",
@@ -415,6 +626,15 @@ mod tests {
             "migrations/permissions.MARKDOWN",
             "auth.MDX",
             "docs/setup.txt",
+            "src/context/agent-update-log.txt",
+            "billing/invoices.csv",
+            "server.log",
+            "LICENSE",
+            "notes/refunds.rst",
+            "public/OWNERTEMPLATE.pptx",
+            "data/rates.xlsx",
+            "assets/logo.png",
+            "notes",
             "Cargo.lock",
             "pnpm-lock.yaml",
             "dist/index.js",
