@@ -170,12 +170,24 @@ impl TerminalPanel {
         );
     }
 
-    /// Submit one line only at an empty prompt. Leave drafts and dialogs alone.
+    fn quiet(&self) -> bool {
+        !self.exited()
+            && self
+                .last_input
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(4))
+    }
+
+    pub fn notify_codex(&self, line: String) -> Option<std::sync::mpsc::Receiver<bool>> {
+        if !self.quiet() || !self.frame.as_ref()?.screen.empty_codex_prompt() {
+            return None;
+        }
+        self.session.as_ref()?.codex_notice(line).ok()
+    }
+
+    /// Submit one line only at an empty Claude prompt. Leave drafts and dialogs alone.
     /// Return true once the paste succeeds.
-    pub fn notify(&mut self, line: String, cx: &mut Context<Self>) -> bool {
-        const QUIET: Duration = Duration::from_secs(4);
-        if self.exited()
-            || self.last_input.is_some_and(|at| at.elapsed() < QUIET)
+    pub fn notify_claude(&mut self, line: String, cx: &mut Context<Self>) -> bool {
+        if !self.quiet()
             || line.chars().any(char::is_control)
             || !self.frame.as_ref().is_some_and(|f| f.screen.empty_prompt())
         {
@@ -184,7 +196,6 @@ impl TerminalPanel {
         let Some(session) = &self.session else {
             return false;
         };
-        // Bracketed paste tells Codex to submit on Enter instead of adding a newline.
         if session.paste(line).is_err() {
             return false;
         }

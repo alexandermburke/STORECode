@@ -534,11 +534,9 @@ impl Workspace {
                             team.recipient = None;
                         }
                         if count == 1 {
-                            "Delivered. The agent is notified in its terminal.".into()
+                            "Sent to the agent’s inbox.".into()
                         } else {
-                            format!(
-                                "Delivered to {count} agents. Each is notified in its terminal."
-                            )
+                            format!("Sent to {count} agent inboxes.")
                         }
                     }
                     Err(e) => e,

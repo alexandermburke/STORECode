@@ -12,7 +12,7 @@ use alacritty_terminal::{
 use anyhow::{ensure, Result};
 use parking_lot::Mutex;
 use std::sync::{
-    mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError},
+    mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     Arc,
 };
 
@@ -25,6 +25,7 @@ pub struct InteractiveTerminal {
 enum Request {
     Key(TerminalKey),
     Paste(String),
+    CodexNotice(String, SyncSender<bool>),
     Resize(GridSize),
     Wheel {
         lines: i32,
@@ -192,6 +193,26 @@ impl InteractiveTerminal {
                             paste(&text, session.with_term(|term| *term.mode()))
                                 .and_then(|bytes| session.write(&bytes))
                         }
+                        Request::CodexNotice(line, reply) => {
+                            // The UI frame can be stale by the time the worker gets here.
+                            // Send Enter in the same write so it cannot land after a user's edit.
+                            let mode = session.with_term(|term| {
+                                let mode = *term.mode();
+                                (mode.contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE)
+                                    && Screen::capture(term).empty_codex_prompt())
+                                .then_some(mode)
+                            });
+                            let Some(mode) = mode else {
+                                let _ = reply.send(false);
+                                continue;
+                            };
+                            let result = paste(&line, mode).and_then(|mut bytes| {
+                                bytes.push(b'\r');
+                                session.write(&bytes)
+                            });
+                            let _ = reply.send(result.is_ok());
+                            result
+                        }
                         Request::Resize(size) => session.resize(size),
                         Request::Mouse {
                             button,
@@ -261,6 +282,17 @@ impl InteractiveTerminal {
     pub fn paste(&self, text: String) -> Result<()> {
         ensure!(text.len() <= 1024 * 1024, "Paste up to 1 MiB at a time.");
         self.send(Request::Paste(text))
+    }
+
+    /// A true receipt confirms a PTY write, not an inbox read.
+    pub fn codex_notice(&self, line: String) -> Result<Receiver<bool>> {
+        ensure!(
+            line.starts_with("[STORE Code] ") && !line.chars().any(char::is_control),
+            "Invalid inbox notice"
+        );
+        let (tx, rx) = sync_channel(1);
+        self.send(Request::CodexNotice(line, tx))?;
+        Ok(rx)
     }
 
     /// Positive lines scroll back. Fullscreen apps get wheel events or arrow keys.
@@ -363,6 +395,41 @@ mod tests {
             assert!(Instant::now() < deadline, "Last frame: {last:?}");
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn inbox_notice_rechecks_the_prompt_before_submitting() -> Result<()> {
+        // Simulate the terminal UI locally, without running a provider.
+        let script = r#"
+            stty -echo
+            printf '\033[?2004h\033[7;1H› \033[2mAsk Codex\033[0m\033[7;3H'
+            IFS= read -r line
+            test "$line" = "$(printf '\033[200~[STORE Code] notice\033[201~')" || exit 1
+            printf '\033[7;1H› draft\033[K'
+            IFS= read -r line
+            test "$line" = done
+        "#;
+        let cwd = std::env::current_dir()?;
+        let term = InteractiveTerminal::spawn(SpawnOptions {
+            command: vec!["sh".into(), "-c".into(), script.into()],
+            cwd: &cwd,
+            size: GridSize { cols: 80, rows: 10 },
+        })?;
+        wait_for(&term, |f| f.screen.empty_codex_prompt());
+        let send = || term.codex_notice("[STORE Code] notice".into());
+        assert!(send()?.recv_timeout(Duration::from_secs(2))?);
+        wait_for(&term, |f| f.screen.text().contains("› draft"));
+        assert!(!send()?.recv_timeout(Duration::from_secs(2))?);
+        for key in ["d", "o", "n", "e", "enter"] {
+            term.key(TerminalKey {
+                key: key.into(),
+                text: Some(key.into()),
+                ..Default::default()
+            })?;
+        }
+        assert_eq!(wait_for(&term, |f| f.code.is_some()).code, Some(0));
+        Ok(())
     }
 
     #[test]

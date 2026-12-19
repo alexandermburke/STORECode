@@ -286,7 +286,7 @@ impl Workspace {
                 match result {
                     Ok(()) => {
                         d.reply_images.sent();
-                        d.reply_notice = Some(format!("Sent. {name} is notified in its terminal."));
+                        d.reply_notice = Some(format!("Sent to {name}’s inbox."));
                         d.reply_ghost = None;
                         d.reply = Some(cx.new(|cx| {
                             TextareaState::new(window, cx)

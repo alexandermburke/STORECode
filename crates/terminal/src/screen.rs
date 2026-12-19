@@ -38,6 +38,9 @@ impl Screen {
     /// Only accept a fully visible, empty Codex or Claude prompt.
     /// Skip drafts, dialogs and partially scrolled prompts.
     pub fn empty_prompt(&self) -> bool {
+        if self.display_offset != 0 || self.selection.is_some() {
+            return false;
+        }
         let Some(text) = self.prompt() else {
             return false;
         };
@@ -48,6 +51,48 @@ impl Screen {
             [(_, faint)] => *faint,
             [_, rest @ ..] => rest.iter().all(|(_, faint)| *faint),
         }
+    }
+
+    /// Newer Codex versions leave blank rows around the composer instead of rules.
+    /// Only trust the active input row, never a prompt quoted in terminal output.
+    pub fn empty_codex_prompt(&self) -> bool {
+        let Some((2, row)) = self.cursor else {
+            return false;
+        };
+        if self.display_offset != 0 || self.selection.is_some() || row == 0 {
+            return false;
+        }
+        let Some([above, input, below]) = self.rows.get(row - 1..=row + 1) else {
+            return false;
+        };
+        let text = |runs: &[Run]| runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        if !text(input).starts_with("› ") {
+            return false;
+        }
+        let rule = |runs: &[Run]| text(runs).starts_with("───");
+        if rule(above) && rule(below) {
+            return self.empty_prompt();
+        }
+        // Codex reserves at most two footer rows below the blank spacer.
+        // A draft can have a cursor at its start, so require a dim placeholder.
+        if self.rows.len() - row > 4
+            || !text(above).trim().is_empty()
+            || !text(below).trim().is_empty()
+        {
+            return false;
+        }
+        let mut placeholder = false;
+        for run in input {
+            for (i, c) in run.text.chars().enumerate() {
+                if run.column + i >= 2 && !c.is_whitespace() {
+                    if !run.faint {
+                        return false;
+                    }
+                    placeholder = true;
+                }
+            }
+        }
+        placeholder
     }
 
     /// Read the suggested prompt from an empty box. Skip stock examples.
@@ -285,6 +330,50 @@ mod tests {
             blend(row[0].foreground, row[0].background, 0.55)
         );
         assert_ne!(row[1].foreground, row[0].foreground);
+    }
+
+    #[test]
+    fn codex_requires_the_live_composer_and_never_a_draft_or_dialog() {
+        let capture = |text: &str| {
+            let mut term = Term::new(
+                Default::default(),
+                &GridSize {
+                    cols: 100,
+                    rows: 10,
+                },
+                VoidListener,
+            );
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut term, text.as_bytes());
+            Screen::capture(&term)
+        };
+        // Codex 0.166 draws a dim placeholder with a visible cursor at column 2.
+        let prompt = "\x1b[7;1H› \x1b[2mAsk Codex to do anything\x1b[0m\x1b[9;3HContext 0% used\x1b[10;3H? for shortcuts\x1b[7;3H";
+        let mut live = capture(prompt);
+        assert!(live.empty_codex_prompt());
+        live.display_offset = 1;
+        assert!(!live.empty_codex_prompt());
+        live.display_offset = 0;
+        live.selection = Some("selected".to_owned());
+        assert!(!live.empty_codex_prompt());
+        for change in [
+            "\x1b[?25l",           // dialog hid the cursor
+            "\x1b[7;5H",           // cursor inside a draft
+            "\x1b[7;3Hn\x1b[7;3H", // edited first character, then Home
+            "\x1b[8;3Hsecond line\x1b[7;3H",
+            "\x1b[7;3H\x1b[K", // incomplete redraw
+            "\x1b[6;1HContinue?\x1b[7;3H",
+            "\x1b[7;1H› 1. Yes\x1b[7;3H",
+        ] {
+            assert!(
+                !capture(&format!("{prompt}{change}")).empty_codex_prompt(),
+                "{change:?}"
+            );
+        }
+        assert!(!capture("› \x1b[2mAsk Codex\x1b[0m\x1b[1;3H").empty_codex_prompt());
+        assert!(
+            capture("─────\r\n› \x1b[2mAsk Codex\x1b[0m\r\n─────\x1b[2;3H").empty_codex_prompt()
+        );
     }
 
     #[test]

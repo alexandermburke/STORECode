@@ -32,6 +32,8 @@ struct Tab {
     exited: bool,
     /// Last message ID we notified this agent about.
     notified: u64,
+    /// Pending Codex write, tracked separately from the relay's read mark.
+    notice_write: Option<(u64, std::sync::mpsc::Receiver<bool>)>,
     /// Give the agent time to read its inbox before we interrupt.
     unread_since: Option<std::time::Instant>,
 }
@@ -162,6 +164,15 @@ impl Dock {
             if tab.exited || tab.program == Program::Shell {
                 continue;
             }
+            if let Some((id, receipt)) = &tab.notice_write {
+                match receipt.try_recv() {
+                    Ok(true) => tab.notified = *id,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    _ => {} // The prompt changed or the write failed. Retry after the grace period.
+                }
+                tab.notice_write = None;
+                tab.unread_since = None;
+            }
             // No read mark means the relay isn't connected.
             let Some(&read) = self.snapshot.read.get(&tab.name) else {
                 tab.unread_since = None;
@@ -177,7 +188,12 @@ impl Dock {
                 continue;
             }
             let last = last.id;
-            if tab.panel.update(cx, |panel, cx| panel.notify(text, cx)) {
+            if tab.program == Program::Codex {
+                tab.notice_write = tab.panel.read(cx).notify_codex(text).map(|rx| (last, rx));
+            } else if tab
+                .panel
+                .update(cx, |panel, cx| panel.notify_claude(text, cx))
+            {
                 tab.notified = last;
                 tab.unread_since = None;
             }
@@ -349,6 +365,7 @@ impl Workspace {
                                 panel,
                                 exited: false,
                                 notified: 0,
+                                notice_write: None,
                                 unread_since: None,
                             });
                         }
@@ -451,6 +468,7 @@ impl Workspace {
                         tab.panel = panel;
                         tab.exited = false;
                         tab.notified = 0;
+                        tab.notice_write = None;
                         tab.unread_since = None;
                         if index == this.active && dock.active == slot {
                             dock.focus(window, cx);
