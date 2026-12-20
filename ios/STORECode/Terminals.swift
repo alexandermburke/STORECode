@@ -466,6 +466,7 @@ struct AgentDetail: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
             Text(message.body).textSelection(.enabled)
+            SharedImages(project: project, message: message)
           }
         }
       }

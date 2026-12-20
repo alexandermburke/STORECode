@@ -995,14 +995,18 @@ impl Workspace {
         } else if let Some(tab) = d.tabs.get(d.active) {
             dock = dock.child(crate::motion::enter(
                 ElementId::Name(format!("dock-tab-{}-{}", self.active, d.active).into()),
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .px_2()
-                    .overflow_hidden()
-                    .child(tab.panel.clone()),
+                self.drop_images(
+                    Target::Terminal,
+                    div().id(("dock-terminal", self.active)),
+                    cx,
+                )
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .px_2()
+                .overflow_hidden()
+                .child(tab.panel.clone()),
             ));
         }
         dock.into_any_element()
@@ -1020,14 +1024,40 @@ impl Workspace {
                 "screen":panel.phone_screen()})
         }).collect();
         let messages = &dock.snapshot.messages;
+        // Tell the phone how many images each agent message names.
+        let messages: Vec<_> = messages[messages.len().saturating_sub(80)..]
+            .iter()
+            .map(|m| {
+                let mut value = serde_json::to_value(m).unwrap_or_default();
+                let images = Dock::message_images(m).len();
+                if images > 0 {
+                    value["images"] = images.into();
+                }
+                value
+            })
+            .collect();
         json!({"imageInput":true,"tabs":tabs,"goal":dock.team_goal(),"statuses":dock.snapshot.statuses,
             "outlook":self.phone_outlook(),"team":self.phone_team_state(),
-            "messages":&messages[messages.len().saturating_sub(80)..],"error":dock.error,"starting":dock.starting})
+            "messages":messages,"error":dock.error,"starting":dock.starting})
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Dock {
+    /// Image paths an agent named. Your own messages share nothing.
+    fn message_images(message: &Message) -> Vec<String> {
+        if message.from == store_code_agents::orchestrate::REVIEWER {
+            return Vec::new();
+        }
+        store_code_agents::shared_images::image_paths(&message.body)
+    }
+
+    /// The path behind the phone's request, found again from the message itself.
+    pub(super) fn shared_image(&self, id: u64, index: usize) -> Option<String> {
+        let message = self.snapshot.messages.iter().find(|m| m.id == id)?;
+        Self::message_images(message).into_iter().nth(index)
+    }
+
     pub(super) fn phone_message(&self, name: String, body: String) -> anyhow::Result<()> {
         let Some(Ok(relay)) = self.relay.get() else {
             anyhow::bail!("Start an agent first")

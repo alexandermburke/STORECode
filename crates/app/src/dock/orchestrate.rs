@@ -1092,6 +1092,12 @@ impl Workspace {
     }
 
     fn reply_box(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
+        let fields = self.reply_fields(input, cx);
+        let zone = div().id("reply-drop").rounded_md().child(fields);
+        div().child(self.drop_images(Target::Reply, zone, cx))
+    }
+
+    fn reply_fields(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
         div()
             .flex()

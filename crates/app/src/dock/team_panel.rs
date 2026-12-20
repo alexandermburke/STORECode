@@ -52,6 +52,18 @@ pub(super) struct TeamRun {
     pub members: Vec<String>,
 }
 
+/// Height of one roster line. Labels center in it so they share a baseline.
+const ROW_HEIGHT: f32 = 28.;
+
+/// A roster cell that keeps its text centered on the first line.
+fn row_cell() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .min_h(px(ROW_HEIGHT))
+}
+
 const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
 /// Reuse the goal box for team messages.
 pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
@@ -737,18 +749,17 @@ impl Workspace {
                         .min_h(px(32.))
                         .gap_2()
                         .child(
-                            div()
+                            row_cell()
                                 .text_color(rgb(theme::TEXT_MUTED))
                                 .text_xs()
                                 .w(px(52.))
                                 .child(if i == 0 { "Lead" } else { "Worker" }),
                         )
                         .child(
-                            div()
+                            row_cell()
                                 .id(("recipient", i))
                                 .w(px(92.))
                                 .px_2()
-                                .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
                                 .when(recipient.as_ref() == Some(name), |b| {
@@ -765,7 +776,7 @@ impl Workspace {
                                 })),
                         )
                         .child(
-                            div()
+                            row_cell()
                                 .text_xs()
                                 .text_color(rgb(match &t.ending {
                                     _ if !alive => theme::TEXT_MUTED,
@@ -786,7 +797,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .when(direct.is_empty() && fallback.is_none(), |d| {
-                                    d.child(div().text_color(rgb(theme::TEXT_MUTED)).child(
+                                    d.child(row_cell().text_color(rgb(theme::TEXT_MUTED)).child(
                                         if waiting && alive {
                                             "Waiting for a reply".to_owned()
                                         } else {
@@ -801,8 +812,7 @@ impl Workspace {
                                     div()
                                         .pb_1()
                                         .child(
-                                            div()
-                                                .flex()
+                                            row_cell()
                                                 .flex_wrap()
                                                 .gap_2()
                                                 .text_xs()
@@ -841,8 +851,9 @@ impl Workspace {
                 );
             }
             let messages = VerticalPane::new(panel_id, body);
-            let mut body = div()
-                .id(("team-composer", self.active))
+            let composer =
+                self.drop_images(Target::Team, div().id(("team-composer", self.active)), cx);
+            let mut body = composer
                 .overflow_y_scroll()
                 .max_h(relative(0.65))
                 .flex_none()

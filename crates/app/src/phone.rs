@@ -2,6 +2,7 @@
 //! Only the UI thread can change GPUI entities.
 mod attachments;
 mod qr;
+mod shared;
 mod transport;
 use super::*;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -127,6 +128,11 @@ enum Action {
         name: String,
         body: String,
         revision: Option<u64>,
+    },
+    /// An image an agent named in a message, by its position in the message.
+    MessageImage {
+        id: u64,
+        index: usize,
     },
 }
 
@@ -464,6 +470,13 @@ impl Workspace {
             Ok(())
         };
         match request.action {
+            Action::MessageImage { id, index } => {
+                let path = current
+                    .dock
+                    .shared_image(id, index)
+                    .context("This image is no longer in the messages")?;
+                return Ok(Box::new(move || shared::load(std::path::Path::new(&path))));
+            }
             Action::Diff { path, since } => {
                 ensure!(changes.has_change(&path), "This diff is gone");
                 let changes = changes.clone();
