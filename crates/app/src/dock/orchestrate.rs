@@ -16,17 +16,23 @@ pub(super) fn message_text(
     cx: &mut Context<Workspace>,
 ) -> Div {
     let text = message.body.clone();
+    let shown = store_code_agents::shared_images::readable(&text);
+    let media = media_row(place, message);
     div()
         .flex()
         .items_start()
         .min_w_0()
         .gap_2()
-        .child(VerticalPane::message(
-            place,
-            message.id,
-            text.clone(),
-            lines,
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(VerticalPane::message(place, message.id, shown, lines))
+                .children(media),
+        )
         .child(
             icon_button(
                 ElementId::Name(format!("copy-{place}-{}", message.id).into()),
@@ -37,6 +43,116 @@ pub(super) fn message_text(
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             })),
         )
+}
+
+/// Screenshots and recordings an agent named, shown under its message.
+/// Click one to open it in the default app.
+fn media_row(place: &str, message: &Message) -> Option<Div> {
+    use store_code_agents::shared_images as shared;
+    if message.from == REVIEWER {
+        return None;
+    }
+    let images = shared::image_paths(&message.body);
+    let videos = shared::video_paths(&message.body);
+    if images.is_empty() && videos.is_empty() {
+        return None;
+    }
+    let mut row = div().flex().flex_wrap().gap_2().pt_1();
+    let open = |path: &str| {
+        let path = std::path::PathBuf::from(path);
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_with_system(&path)
+    };
+    for (i, path) in images.iter().enumerate() {
+        let name = shared::file_name(path).to_owned();
+        row = row.child(
+            div()
+                .id(ElementId::Name(
+                    format!("image-{place}-{}-{i}", message.id).into(),
+                ))
+                .cursor_pointer()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .bg(rgb(theme::EDITOR))
+                .tooltip({
+                    let tip = format!("Open {name}");
+                    move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+                })
+                .on_click(open(path))
+                .child(
+                    img(std::path::PathBuf::from(path))
+                        .max_w(px(360.))
+                        .max_h(px(240.))
+                        .min_w(px(96.))
+                        .min_h(px(64.))
+                        .with_fallback(move || {
+                            div()
+                                .p_3()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{name} is gone from this computer"))
+                                .into_any_element()
+                        }),
+                ),
+        );
+    }
+    for (i, path) in videos.iter().enumerate() {
+        let name = shared::label(&message.body, path)
+            .unwrap_or_else(|| shared::file_name(path))
+            .to_owned();
+        row = row.child(
+            crate::motion::hover(ElementId::Name(
+                format!("video-{place}-{}-{i}", message.id).into(),
+            ))
+            .cursor_pointer()
+            .w(px(240.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::EDITOR))
+            .tooltip({
+                let tip = path.clone();
+                move |w, cx| Tooltip::new(tip.clone()).build(w, cx)
+            })
+            .on_click(open(path))
+            .child(
+                div()
+                    .h(px(120.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(theme::SURFACE))
+                    .child(
+                        div()
+                            .size(px(44.))
+                            .rounded(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(theme::ACCENT))
+                            .child(
+                                gpui_kit::component::Icon::new(IconName::Play)
+                                    .text_color(rgb(theme::TEXT)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_sm().truncate().child(name))
+                    .child(muted("Video · opens in your player")),
+            ),
+        );
+    }
+    Some(row)
 }
 
 /// Who one of your messages went to. `team` is the team size, or 0 in a one-agent chat.

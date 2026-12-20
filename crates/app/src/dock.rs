@@ -1033,6 +1033,26 @@ impl Workspace {
                 if images > 0 {
                     value["images"] = images.into();
                 }
+                let videos = Dock::message_videos(m);
+                if !videos.is_empty() {
+                    let names: Vec<_> = videos
+                        .iter()
+                        .map(|path| {
+                            use store_code_agents::shared_images as shared;
+                            json!({
+                                "name": shared::label(&m.body, path)
+                                    .unwrap_or_else(|| shared::file_name(path)),
+                                "ext": path.rsplit_once('.').map_or("", |(_, ext)| ext)
+                                    .to_ascii_lowercase(),
+                            })
+                        })
+                        .collect();
+                    value["videos"] = names.into();
+                }
+                let shown = store_code_agents::shared_images::readable(&m.body);
+                if shown != m.body {
+                    value["display"] = shown.into();
+                }
                 value
             })
             .collect();
@@ -1050,6 +1070,20 @@ impl Dock {
             return Vec::new();
         }
         store_code_agents::shared_images::image_paths(&message.body)
+    }
+
+    /// Video paths an agent named. Your own messages share nothing.
+    fn message_videos(message: &Message) -> Vec<String> {
+        if message.from == store_code_agents::orchestrate::REVIEWER {
+            return Vec::new();
+        }
+        store_code_agents::shared_images::video_paths(&message.body)
+    }
+
+    /// The video behind the phone's request, found again from the message.
+    pub(super) fn shared_video(&self, id: u64, index: usize) -> Option<String> {
+        let message = self.snapshot.messages.iter().find(|m| m.id == id)?;
+        Self::message_videos(message).into_iter().nth(index)
     }
 
     /// The path behind the phone's request, found again from the message itself.

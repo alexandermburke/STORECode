@@ -465,7 +465,7 @@ struct AgentDetail: View {
               Text(time.formatted(date: .abbreviated, time: .standard))
                 .font(.caption).foregroundStyle(.secondary)
             }
-            Text(message.body).textSelection(.enabled)
+            Text(message.shown).textSelection(.enabled)
             SharedImages(project: project, message: message)
           }
         }

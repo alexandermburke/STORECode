@@ -283,6 +283,7 @@ fn involves(message: &Message, name: &str) -> bool {
 
 /// Trim and shorten the first nonempty line.
 pub fn one_line(text: &str, max: usize) -> String {
+    let text = crate::shared_images::readable(text);
     let line = text
         .lines()
         .map(str::trim)
