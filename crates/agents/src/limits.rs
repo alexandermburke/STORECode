@@ -191,7 +191,7 @@ pub fn codex(program: &Path, path: &OsStr) -> Result<(Option<Limits>, Vec<Model>
     let mut command = Command::new(program);
     command.arg("app-server");
     let messages = [
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"store_code","version":"0.1.0"}}}),
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"store_code","version":env!("CARGO_PKG_VERSION")}}}),
         json!({"method":"initialized"}),
         json!({"id":2,"method":"account/rateLimits/read"}),
         json!({"id":3,"method":"model/list","params":{}}),
