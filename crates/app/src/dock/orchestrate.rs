@@ -661,9 +661,13 @@ impl Workspace {
         view
     }
 
-    /// The recent team conversation, as a chat thread.
+    /// The recent team conversation, as a chat thread. The Team panel shows
+    /// the same thread, so only show it here while that panel is closed.
     fn team_replies(&self, cx: &mut Context<Self>) -> Option<Div> {
         let d = &self.current().dock;
+        if d.open && d.team.visible {
+            return None;
+        }
         let run = d.team.running.as_ref()?;
         let lead = run.members.first().map_or("", String::as_str);
         let goal = plan::goal_message(&run.goal, lead, run.after, &d.snapshot.messages);

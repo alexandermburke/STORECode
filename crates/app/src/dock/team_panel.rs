@@ -843,7 +843,7 @@ impl Workspace {
                         .child(format!("Waiting for {}...", waiting.join(", "))),
                 );
             }
-            let messages = VerticalPane::new(panel_id, body);
+            let messages = VerticalPane::new(panel_id, body).follow_end();
             let composer =
                 self.drop_images(Target::Team, div().id(("team-composer", self.active)), cx);
             let mut body = composer
