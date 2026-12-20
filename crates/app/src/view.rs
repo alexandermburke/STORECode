@@ -1418,7 +1418,8 @@ impl Render for Workspace {
         let phone_overlay = self.phone_overlay(cx);
         #[cfg(not(any(windows, target_os = "macos")))]
         let phone_overlay = None::<AnyElement>;
-        let root = div();
+        // Lets any selectable text in the window be highlighted and copied.
+        let root = div().child(gpui_kit::base::TextSelectionLayer);
         #[cfg(any(windows, target_os = "macos"))]
         let root = root
             .on_action(cx.listener(Self::pair_phone))
@@ -1453,6 +1454,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::mark_reviewed))
             .on_action(cx.listener(Self::toggle_focus_mode))
             .on_action(cx.listener(Self::close_source))
+            .on_action(cx.listener(|this, _: &crate::FocusMessage, w, cx| this.focus_message(w, cx)))
             .on_action(cx.listener(|this, _: &ActivateProject1, w, cx| this.activate_nth(0, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateProject2, w, cx| this.activate_nth(1, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateProject3, w, cx| this.activate_nth(2, w, cx)))

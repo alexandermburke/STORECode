@@ -39,6 +39,91 @@ pub(super) fn message_text(
         )
 }
 
+/// Who one of your messages went to. `team` is the team size, or 0 in a one-agent chat.
+fn sent_to(to: &[&str], team: usize) -> String {
+    match to {
+        _ if team == 0 => "You".into(),
+        _ if team > 1 && to.len() == team => "You → Team".into(),
+        names => format!("You → {}", names.join(", ")),
+    }
+}
+
+/// A chat thread: your messages on the right, replies on the left, oldest first.
+/// `reply` lists agents you can answer from here.
+pub(super) fn chat_thread(
+    place: &str,
+    turns: &[plan::Turn],
+    lead: Option<&str>,
+    team: usize,
+    lines: Option<usize>,
+    reply: &dyn Fn(&str) -> bool,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let mut thread = div().flex().flex_col().gap_4().min_w_0();
+    for turn in turns {
+        let m = turn.message;
+        let mine = turn.mine();
+        let who = if mine {
+            sent_to(&turn.to, team)
+        } else if lead == Some(m.from.as_str()) {
+            format!("{} · Lead", m.from)
+        } else {
+            m.from.clone()
+        };
+        let name = m.from.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if mine { MUTED } else { theme::TEXT }))
+                    .child(who),
+            )
+            .when_some(m.time_label(), |d, time| d.child(muted(time)))
+            .when(!mine && reply(&m.from), |d| {
+                d.child(
+                    crate::motion::hover(ElementId::Name(
+                        format!("answer-{place}-{}", m.id).into(),
+                    ))
+                    .cursor_pointer()
+                    .px_2()
+                    .rounded_md()
+                    .text_color(rgb(theme::ACCENT))
+                    .child("Reply")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.select_agent(Some(name.clone()), w, cx);
+                    })),
+                )
+            });
+        let bubble = div()
+            .max_w(relative(0.86))
+            .min_w_0()
+            .px_3()
+            .py_2()
+            .rounded(px(12.))
+            .bg(rgb(if mine {
+                theme::SELECTION
+            } else {
+                theme::SURFACE
+            }))
+            .child(message_text(place, m, lines, cx));
+        thread = thread.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .map(|d| if mine { d.items_end() } else { d.items_start() })
+                .child(header)
+                .child(bubble),
+        );
+    }
+    thread
+}
+
 fn reply_completion<'a>(hint: Option<&'a str>, draft: &str, sending: bool) -> Option<&'a str> {
     hint.filter(|_| draft.is_empty() && !sending)
 }
@@ -58,6 +143,14 @@ pub(super) fn dot(group: Group) -> Div {
         .size(px(8.))
         .rounded(px(4.))
         .bg(rgb(group_color(group)))
+}
+
+/// Text the reviewer can highlight and copy.
+pub(super) fn selectable(
+    id: String,
+    text: impl Into<SharedString>,
+) -> gpui_kit::base::SelectableText {
+    gpui_kit::base::SelectableText::new(ElementId::Name(id.into()), text)
 }
 
 fn muted(text: impl Into<SharedString>) -> Div {
@@ -301,6 +394,22 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Put the cursor in the message box on screen: the Team panel first,
+    /// then the reply box of the agent open in Orchestrate.
+    pub fn focus_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = &self.projects[self.active].dock;
+        let team = d.team.goal.clone().filter(|_| d.open && d.team.visible);
+        let reply = d.reply.clone().filter(|_| {
+            d.orchestrate
+                && d.agent
+                    .as_ref()
+                    .is_some_and(|name| d.tabs.iter().any(|tab| &tab.name == name && !tab.exited))
+        });
+        if let Some(input) = message_box(team, reply) {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
     }
 
     fn open_agent_terminal(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -568,87 +677,44 @@ impl Workspace {
         view
     }
 
+    /// The recent team conversation, as a chat thread. The Team panel shows
+    /// the same thread, so only show it here while that panel is closed.
     fn team_replies(&self, cx: &mut Context<Self>) -> Option<Div> {
         let d = &self.current().dock;
+        if d.open && d.team.visible {
+            return None;
+        }
         let run = d.team.running.as_ref()?;
-        let request = run.request.as_ref()?;
-        let replies = request.replies(&d.snapshot.messages);
-        let mut body = card()
-            .p_4()
-            .gap_3()
-            .bg(rgb(theme::SURFACE))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(muted("Your message"))
-                    .when_some(
-                        d.snapshot
-                            .messages
-                            .iter()
-                            .find(|m| request.sent.get(&m.to) == Some(&m.id))
-                            .and_then(Message::time_label),
-                        |row, time| row.child(muted(time)),
-                    ),
-            )
-            .child(div().child(request.prompt.clone()));
-        if replies.is_empty() {
-            body = body.child(muted("No direct replies yet."));
+        let lead = run.members.first().map_or("", String::as_str);
+        let goal = plan::goal_message(&run.goal, lead, run.after, &d.snapshot.messages);
+        let turns = plan::with_goal(
+            plan::chat(
+                &d.snapshot.messages,
+                |name| run.members.iter().any(|m| m == name),
+                run.after,
+                12,
+            ),
+            &goal,
+            &run.members,
+        );
+        if turns.is_empty() {
+            return None;
         }
-        for message in replies {
-            let name = message.from.clone();
-            let role = if run.members.first() == Some(&name) {
-                " · Lead"
-            } else {
-                ""
-            };
-            body =
-                body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(theme::BORDER))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(format!("{name}{role}")),
-                                )
-                                .when(message.reply_to.is_none(), |bar| {
-                                    bar.child(muted("Direct message"))
-                                })
-                                .when_some(message.time_label(), |bar, time| bar.child(muted(time)))
-                                .when(
-                                    d.tabs.iter().any(|tab| tab.name == name && !tab.exited),
-                                    |bar| {
-                                        bar.child(
-                                            crate::motion::hover(ElementId::Name(
-                                                format!("answer-{}", message.id).into(),
-                                            ))
-                                            .cursor_pointer()
-                                            .px_2()
-                                            .rounded_md()
-                                            .text_color(rgb(theme::ACCENT))
-                                            .child("Reply")
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.select_agent(Some(name.clone()), w, cx);
-                                            })),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(message_text("overview", message, None, cx)),
-                );
-        }
-        Some(section("Team replies", None, body))
+        let live = |name: &str| d.tabs.iter().any(|tab| tab.name == name && !tab.exited);
+        let thread = chat_thread(
+            "overview",
+            &turns,
+            run.members.first().map(String::as_str),
+            run.members.len(),
+            None,
+            &live,
+            cx,
+        );
+        Some(section(
+            "Team conversation",
+            Some("Your messages and replies to you".into()),
+            card().p_4().bg(rgb(theme::EDITOR)).child(thread),
+        ))
     }
 
     /// Show the full update once the team finishes.
@@ -666,8 +732,8 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(muted(name))
-                    .child(div().child(text)),
+                    .child(muted(name.clone()))
+                    .child(selectable(format!("note-{name}"), text)),
             );
         }
         if !update.reports.is_empty() {
@@ -696,8 +762,8 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(muted(name))
-                            .child(div().child(text)),
+                            .child(muted(name.clone()))
+                            .child(selectable(format!("report-{name}"), text)),
                     );
                 }
             }
@@ -859,7 +925,10 @@ impl Workspace {
             );
         }
         if let Some(goal) = self.working_toward(rows) {
-            view = view.child(fact("Working toward", div().line_clamp(3).child(goal)));
+            view = view.child(fact(
+                "Working toward",
+                div().child(selectable("goal".into(), goal)),
+            ));
         }
         if !look.now.is_empty() {
             let mut list = div().flex().flex_col().gap_1();
@@ -868,8 +937,14 @@ impl Workspace {
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().flex_none().text_color(rgb(MUTED)).child(name))
-                        .child(div().flex_1().min_w_0().line_clamp(3).child(text)),
+                        .child(div().flex_none().text_color(rgb(MUTED)).child(name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(3)
+                                .child(selectable(format!("now-{name}"), text)),
+                        ),
                 );
             }
             if look.more > 0 {
@@ -963,27 +1038,13 @@ impl Workspace {
                             "Question for you"
                         },
                     ))
-                    .child(div().child(reason.to_owned())),
+                    .child(selectable(
+                        format!("reason-{}", row.name),
+                        reason.to_owned(),
+                    )),
             );
         }
-        let dock = &self.current().dock;
-        if let Some(message) = plan::latest_to_reviewer(&row.name, &dock.snapshot.messages) {
-            view = view.child(section(
-                "Latest message to you",
-                Some(
-                    message
-                        .time_label()
-                        .map_or_else(|| row.name.clone(), |time| format!("{} · {time}", row.name)),
-                ),
-                card()
-                    .p_4()
-                    .bg(rgb(theme::SURFACE))
-                    .child(message_text("detail", message, None, cx)),
-            ));
-        }
-        if let Some(input) = dock.reply.as_ref().filter(|_| row.running) {
-            view = view.child(self.reply_box(input, cx));
-        }
+        view = view.child(self.chat_with(row, cx));
         if let Some(summary) = row.status.as_ref().and_then(|s| s.summary.as_ref()) {
             view = view.child(section(
                 "Final update",
@@ -991,7 +1052,7 @@ impl Workspace {
                 card()
                     .p_4()
                     .bg(rgb(theme::SURFACE))
-                    .child(div().child(summary.clone())),
+                    .child(selectable(format!("summary-{}", row.name), summary.clone())),
             ));
         }
         let concerns = self.agent_concerns(row);
@@ -1009,7 +1070,7 @@ impl Workspace {
                 .items_start()
                 .gap_8()
                 .child(
-                    self.conversation(row, cx)
+                    self.agent_traffic(row, cx)
                         .flex_grow(3.)
                         .flex_basis(px(420.)),
                 )
@@ -1092,6 +1153,12 @@ impl Workspace {
     }
 
     fn reply_box(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
+        let fields = self.reply_fields(input, cx);
+        let zone = div().id("reply-drop").rounded_md().child(fields);
+        div().child(self.drop_images(Target::Reply, zone, cx))
+    }
+
+    fn reply_fields(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
         div()
             .flex()
@@ -1142,21 +1209,86 @@ impl Workspace {
             )
     }
 
-    fn conversation(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+    /// You and this agent, like a chat app, with the reply box below.
+    fn chat_with(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        const SHOWN: usize = 40;
+        let d = &self.current().dock;
+        // Skip the team setup prompt for team members.
+        let after = d
+            .team
+            .running
+            .as_ref()
+            .filter(|run| run.members.contains(&row.name))
+            .map_or(0, |run| run.after);
+        let turns = plan::chat(&d.snapshot.messages, |n| n == row.name, after, SHOWN);
+        let mut body = card().p_4().gap_4().bg(rgb(theme::EDITOR));
+        // Keep what the agent was told to do in view, in full.
+        let assignment = plan::assignment(&row.name, self.team_lead(), &d.snapshot.messages)
+            .filter(|m| !turns.iter().any(|t| t.message.id == m.id));
+        if let Some(m) = assignment {
+            let from = if m.from == REVIEWER {
+                "From you".to_owned()
+            } else {
+                format!("From {}", m.from)
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::ACCENT))
+                                    .child("Assignment"),
+                            )
+                            .child(muted(from))
+                            .when_some(m.time_label(), |d, time| d.child(muted(time))),
+                    )
+                    .child(message_text("assignment", m, None, cx)),
+            );
+        }
+        body = if turns.is_empty() {
+            body.child(muted(if row.running {
+                "No messages yet. Send one below."
+            } else {
+                "No messages with you."
+            }))
+        } else {
+            body.child(chat_thread("detail", &turns, None, 0, None, &|_| false, cx))
+        };
+        if let Some(input) = d.reply.as_ref().filter(|_| row.running) {
+            body = body.child(
+                div()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(self.reply_box(input, cx)),
+            );
+        }
+        section("Conversation", None, body)
+    }
+
+    /// Messages between this agent and other agents.
+    fn agent_traffic(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         const SHOWN: usize = 12;
         let d = &self.current().dock;
         let mut body = div().flex().flex_col().gap_3().min_w_0();
-        let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN + 2);
-        let pinned = plan::latest_to_reviewer(&row.name, &d.snapshot.messages);
-        feed.retain(|(m, _)| pinned.is_none_or(|latest| latest.id != m.id));
+        let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN * 3);
+        feed.retain(|(m, _)| m.from != REVIEWER && m.to != REVIEWER);
         let more = feed.len() > SHOWN;
         feed.truncate(SHOWN);
         if feed.is_empty() {
-            body = body.child(muted(if pinned.is_some() {
-                "No earlier messages."
-            } else {
-                "No messages yet. Open the terminal to see what it is doing."
-            }));
+            body = body.child(muted("No messages with other agents."));
         }
         for (m, count) in feed {
             body = body.child(
@@ -1183,7 +1315,7 @@ impl Workspace {
                 "Older messages are under Project messages in the panel below.",
             ));
         }
-        section("Message history", None, body)
+        section("With other agents", None, body)
     }
 
     /// Flag issues in the agent's report.
@@ -1214,13 +1346,11 @@ impl Workspace {
     fn report(&self, row: &Row) -> Div {
         let mut view = div().flex().flex_col().gap_5().min_w_0();
         let Some(status) = &row.status else {
-            return view
-                .child(section(
-                    "Plan and checks",
-                    None,
-                    muted("This agent has not reported a plan or checks yet."),
-                ))
-                .children(self.assigned(row));
+            return view.child(section(
+                "Plan and checks",
+                None,
+                muted("This agent has not reported a plan or checks yet."),
+            ));
         };
         if !status.plan.is_empty() {
             let (done, total) = row.progress().unwrap_or_default();
@@ -1309,24 +1439,7 @@ impl Workspace {
                 path_list(&status.files, 10),
             ));
         }
-        view.children(self.assigned(row))
-    }
-
-    fn assigned(&self, row: &Row) -> Option<Div> {
-        let m = plan::assignment(
-            &row.name,
-            self.team_lead(),
-            &self.current().dock.snapshot.messages,
-        )?;
-        let from = if m.from == REVIEWER { "you" } else { &m.from };
-        Some(section(
-            "Assignment",
-            Some(format!("From {from}")),
-            div()
-                .text_color(rgb(MUTED))
-                .line_clamp(8)
-                .child(m.body.clone()),
-        ))
+        view
     }
 }
 
@@ -1340,9 +1453,21 @@ fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::ACCENT)))
 }
 
+/// The Team panel wins when it is open, since it sits under the cursor.
+fn message_box<T>(team: Option<T>, reply: Option<T>) -> Option<T> {
+    team.or(reply)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reply_completion;
+    use super::{message_box, reply_completion};
+
+    #[test]
+    fn slash_prefers_the_open_team_box() {
+        assert_eq!(message_box(Some("team"), Some("reply")), Some("team"));
+        assert_eq!(message_box(None, Some("reply")), Some("reply"));
+        assert_eq!(message_box::<&str>(None, None), None);
+    }
 
     #[test]
     fn tab_only_fills_an_empty_idle_reply() {

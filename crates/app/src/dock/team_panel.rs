@@ -52,6 +52,18 @@ pub(super) struct TeamRun {
     pub members: Vec<String>,
 }
 
+/// Height of one roster line. Labels center in it so they share a baseline.
+const ROW_HEIGHT: f32 = 28.;
+
+/// A roster cell that keeps its text centered on the first line.
+fn row_cell() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .min_h(px(ROW_HEIGHT))
+}
+
 const HINT: &str = "Describe the goal, constraints and what to verify. Shift+Enter adds a line";
 /// Reuse the goal box for team messages.
 pub(super) const MESSAGE: &str = "Message the team. Click a name to message one agent";
@@ -606,12 +618,21 @@ impl Workspace {
                 .iter()
                 .filter(|t| !t.exited && t.program != Program::Shell)
                 .count();
-            let mut title = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pb_2()
-                .child(div().flex_1().min_w_0().child(self.goal().to_owned()));
+            let mut title =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(super::orchestrate::selectable(
+                                format!("team-goal-{}", self.active),
+                                self.goal().to_owned(),
+                            )),
+                    );
             let waiting = t
                 .ending
                 .as_ref()
@@ -696,128 +717,57 @@ impl Workspace {
                     );
                 }
             }
-            let replies = group
-                .request
-                .as_ref()
-                .map(|r| r.replies(&d.snapshot.messages))
-                .unwrap_or_default();
+            // Agents: click one to message only them, click again for everyone.
+            let alive = |name: &str| d.tabs.iter().any(|tab| tab.name == name && !tab.exited);
+            let mut roster = div().flex().flex_wrap().items_center().gap_2().pb_3();
             for (i, name) in group.members.iter().enumerate() {
                 let tab = d.tabs.iter().position(|t| t.name == *name);
-                let alive = tab.is_some_and(|index| !d.tabs[index].exited);
-                let waiting = group
-                    .request
-                    .as_ref()
-                    .is_some_and(|r| r.sent.contains_key(name))
-                    && t.ending.is_none();
-                let direct = if waiting {
-                    replies
-                        .iter()
-                        .copied()
-                        .filter(|m| m.from == *name)
-                        .collect::<Vec<_>>()
-                } else {
-                    plan::latest_to_reviewer(name, &d.snapshot.messages)
-                        .into_iter()
-                        .collect()
+                let (state, color) = match &t.ending {
+                    _ if !alive(name) => ("Closed", theme::TEXT_FAINT),
+                    Some(ending) if ending.wrap.saved(name) => ("Saved", theme::SUCCESS),
+                    Some(_) => ("Saving", theme::WARNING),
+                    None => ("Open", theme::SUCCESS),
                 };
-                let status = d.snapshot.statuses.get(name);
-                let fallback = if direct.is_empty() && !waiting && status.is_none() {
-                    plan::activity(name, &d.snapshot.messages, 1)
-                        .first()
-                        .map(|(m, _)| *m)
-                } else {
-                    None
+                let tip = match d.snapshot.statuses.get(name) {
+                    Some(status) => format!("{state} · {}", status.activity),
+                    None => state.to_owned(),
                 };
+                let chosen = recipient.as_ref() == Some(name);
                 let id = name.clone();
-                body = body.child(
+                roster = roster.child(
                     div()
                         .flex()
-                        .items_start()
-                        .py_1()
-                        .min_h(px(32.))
-                        .gap_2()
+                        .items_center()
+                        .gap_1()
                         .child(
-                            div()
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .text_xs()
-                                .w(px(52.))
-                                .child(if i == 0 { "Lead" } else { "Worker" }),
-                        )
-                        .child(
-                            div()
+                            row_cell()
                                 .id(("recipient", i))
-                                .w(px(92.))
+                                .gap_2()
                                 .px_2()
-                                .py_1()
                                 .rounded_md()
+                                .border_1()
+                                .border_color(rgb(if chosen {
+                                    theme::ACCENT
+                                } else {
+                                    theme::BORDER
+                                }))
+                                .when(chosen, |b| b.bg(rgb(theme::SELECTION)))
                                 .cursor_pointer()
-                                .when(recipient.as_ref() == Some(name), |b| {
-                                    b.bg(rgb(theme::SELECTION))
-                                })
+                                .child(div().size(px(7.)).rounded(px(4.)).bg(rgb(color)))
                                 .child(name.clone())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(if i == 0 { "Lead" } else { "Worker" }),
+                                )
+                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
-                                    // Click again to message everyone.
                                     let chosen = team.recipient.as_ref() == Some(&id);
                                     team.recipient = (!chosen).then(|| id.clone());
                                     team.borrowed = false;
                                     cx.notify();
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(match &t.ending {
-                                    _ if !alive => theme::TEXT_MUTED,
-                                    Some(ending) if !ending.wrap.saved(name) => theme::WARNING,
-                                    _ => theme::SUCCESS,
-                                }))
-                                .w(px(44.))
-                                .flex_none()
-                                .child(match &t.ending {
-                                    _ if !alive => "Closed",
-                                    Some(ending) if ending.wrap.saved(name) => "Saved",
-                                    Some(_) => "Saving",
-                                    None => "Open",
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .when(direct.is_empty() && fallback.is_none(), |d| {
-                                    d.child(div().text_color(rgb(theme::TEXT_MUTED)).child(
-                                        if waiting && alive {
-                                            "Waiting for a reply".to_owned()
-                                        } else {
-                                            status.map_or_else(
-                                                || "No messages yet".into(),
-                                                |s| s.activity.clone(),
-                                            )
-                                        },
-                                    ))
-                                })
-                                .children(direct.into_iter().chain(fallback).map(|m| {
-                                    div()
-                                        .pb_1()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .gap_2()
-                                                .text_xs()
-                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                .when(fallback.is_some(), |bar| {
-                                                    bar.child(format!("{} → {}", m.from, m.to))
-                                                })
-                                                .children(m.time_label()),
-                                        )
-                                        .child(super::orchestrate::message_text(
-                                            &format!("team-{i}"),
-                                            m,
-                                            super::scroll::message_lines(d.full),
-                                            cx,
-                                        ))
                                 })),
                         )
                         .when_some(tab, |b, index| {
@@ -840,9 +790,63 @@ impl Workspace {
                         }),
                 );
             }
-            let messages = VerticalPane::new(panel_id, body);
-            let mut body = div()
-                .id(("team-composer", self.active))
+            body = body.child(roster);
+            // Your messages and the replies, oldest first, like a chat app.
+            let messages = &d.snapshot.messages;
+            let lead = group.members.first().map_or("", String::as_str);
+            let goal = plan::goal_message(&group.goal, lead, group.after, messages);
+            let turns = plan::with_goal(
+                plan::chat(
+                    messages,
+                    |name| group.members.iter().any(|m| m == name),
+                    group.after,
+                    60,
+                ),
+                &goal,
+                &group.members,
+            );
+            body = if turns.is_empty() {
+                body.child(div().text_color(rgb(theme::TEXT_MUTED)).child(
+                    "No messages yet. Ask the lead for an update or message the team below.",
+                ))
+            } else {
+                body.child(super::orchestrate::chat_thread(
+                    "team",
+                    &turns,
+                    group.members.first().map(String::as_str),
+                    group.members.len(),
+                    super::scroll::message_lines(d.full),
+                    &|_| false,
+                    cx,
+                ))
+            };
+            let waiting: Vec<&str> = group
+                .request
+                .as_ref()
+                .filter(|_| t.ending.is_none())
+                .map(|request| {
+                    let replies = request.replies(messages);
+                    request
+                        .sent
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|name| alive(name) && !replies.iter().any(|m| m.from == *name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !waiting.is_empty() {
+                body = body.child(
+                    div()
+                        .pt_3()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(format!("Waiting for {}...", waiting.join(", "))),
+                );
+            }
+            let messages = VerticalPane::new(panel_id, body).follow_end();
+            let composer =
+                self.drop_images(Target::Team, div().id(("team-composer", self.active)), cx);
+            let mut body = composer
                 .overflow_y_scroll()
                 .max_h(relative(0.65))
                 .flex_none()

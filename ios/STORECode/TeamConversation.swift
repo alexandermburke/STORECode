@@ -75,7 +75,7 @@ struct TeamConversation: View {
             }
           }
           ForEach(messages) { message in
-            ChatBubble(message: message, lead: chat.lead).id(message.id)
+            ChatBubble(project: project, message: message, lead: chat.lead).id(message.id)
           }
         }.padding(.horizontal, 16).padding(.vertical, 14)
       }
@@ -129,6 +129,7 @@ struct TeamConversation: View {
 }
 
 private struct ChatBubble: View {
+  let project: UInt64
   let message: Message
   let lead: String
   private var mine: Bool { message.from == "reviewer" }
@@ -154,7 +155,113 @@ private struct ChatBubble: View {
         .background(
           mine ? Color.accentColor.opacity(0.24) : Color(white: 0.14),
           in: RoundedRectangle(cornerRadius: 16))
+      SharedImages(project: project, message: message)
     }.padding(mine ? .leading : .trailing, 24)
       .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+  }
+}
+
+/// Images an agent named in a message, loaded from the computer when shown.
+struct SharedImages: View {
+  let project: UInt64
+  let message: Message
+
+  var body: some View {
+    if let count = message.images, count > 0 {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(0..<min(count, 4), id: \.self) { index in
+            SharedImageTile(project: project, message: message.id, index: index)
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct SharedImageReply: Decodable { let image: String }
+
+/// Keep loaded images while the app runs so snapshots don't refetch them.
+@MainActor private enum SharedImageCache {
+  static var images = [String: UIImage]()
+}
+
+private struct SharedImageTile: View {
+  let project, message: UInt64
+  let index: Int
+  @EnvironmentObject private var session: Session
+  @State private var image: UIImage?
+  @State private var problem: String?
+  @State private var showing = false
+  private var key: String { "\(project)-\(message)-\(index)" }
+
+  var body: some View {
+    Group {
+      if let image {
+        Button {
+          showing = true
+        } label: {
+          Image(uiImage: image).resizable().scaledToFill()
+        }.buttonStyle(.plain)
+      } else if let problem {
+        Text(problem).font(.caption).foregroundStyle(.secondary).padding(8)
+      } else {
+        ProgressView()
+      }
+    }
+    .frame(width: 168, height: 112)
+    .background(Color(white: 0.14))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .accessibilityLabel("Image \(index + 1) from this message")
+    .task(id: key) { await load() }
+    .fullScreenCover(isPresented: $showing) {
+      if let image { SharedImageViewer(image: image) }
+    }
+  }
+
+  private func load() async {
+    if let cached = SharedImageCache.images[key] {
+      image = cached
+      return
+    }
+    do {
+      let reply = try await session.read(
+        Command(op: "messageImage", project: project, id: message, index: index),
+        as: SharedImageReply.self)
+      guard let data = Data(base64Encoded: reply.image), let decoded = UIImage(data: data) else {
+        throw LinkError("This image can't be shown.")
+      }
+      SharedImageCache.images[key] = decoded
+      image = decoded
+      problem = nil
+    } catch {
+      problem = error.localizedDescription
+    }
+  }
+}
+
+/// Full screen. Pinch or double-tap to zoom.
+private struct SharedImageViewer: View {
+  let image: UIImage
+  @Environment(\.dismiss) private var dismiss
+  @State private var scale: CGFloat = 1
+
+  var body: some View {
+    NavigationStack {
+      Image(uiImage: image).resizable().scaledToFit()
+        .scaleEffect(scale)
+        .gesture(MagnifyGesture().onChanged { scale = min(max($0.magnification, 1), 6) })
+        .onTapGesture(count: 2) { withAnimation { scale = scale > 1 ? 1 : 2.5 } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.black)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+          ToolbarItem(placement: .primaryAction) {
+            ShareLink(
+              item: Image(uiImage: image),
+              preview: SharePreview("Image", image: Image(uiImage: image)))
+          }
+        }
+    }
   }
 }

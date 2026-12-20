@@ -28,6 +28,15 @@ impl Draft {
     }
 }
 
+/// Keep only raster images from a drop. Other files stay where they are.
+fn dropped_images(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    paths
+        .iter()
+        .filter(|p| crate::pictures::raster(&p.to_string_lossy()))
+        .cloned()
+        .collect()
+}
+
 impl Dock {
     fn editor_id(&self, target: Target) -> Option<EntityId> {
         match target {
@@ -66,6 +75,24 @@ impl Workspace {
             "Attach images or paste a screenshot",
         )
         .on_click(cx.listener(move |this, _, _, cx| this.attach_images(target, None, cx)))
+    }
+
+    /// Accept image files dragged from Explorer and highlight the panel while dragging.
+    pub(super) fn drop_images<E: InteractiveElement + 'static>(
+        &self,
+        target: Target,
+        zone: E,
+        cx: &mut Context<Self>,
+    ) -> E {
+        zone.drag_over::<ExternalPaths>(|style, _, _, _| {
+            style.bg(rgba((theme::ACCENT << 8) | 0x1f))
+        })
+        .on_drop(cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
+            let images = dropped_images(dropped.paths());
+            if !images.is_empty() {
+                this.attach_images(target, Some(Source::Files(images)), cx);
+            }
+        }))
     }
 
     pub(super) fn previews(&self, target: Target, cx: &mut Context<Self>) -> Div {
@@ -218,7 +245,17 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, Source};
+    use super::{dropped_images, Draft, Source};
+    use std::path::PathBuf;
+
+    #[test]
+    fn drops_keep_only_raster_images() {
+        let dropped = ["shot.PNG", "notes.txt", "photo.jpg", "logo.svg"].map(PathBuf::from);
+        assert_eq!(
+            dropped_images(&dropped),
+            [PathBuf::from("shot.PNG"), PathBuf::from("photo.jpg")]
+        );
+    }
 
     #[test]
     fn preparing_a_message_keeps_the_draft_until_delivery() -> anyhow::Result<()> {

@@ -89,6 +89,8 @@ struct Command: Encodable {
   var provider: String?
   var field: String?
   var value: String?
+  var id: UInt64?
+  var index: Int?
 }
 
 /// Supplied by the paired desktop so each host can offer different CLI versions.
@@ -293,6 +295,8 @@ struct Message: Decodable, Identifiable {
   let from, to, body: String
   let batch, reply_to: UInt64?
   let sent_at_ms: Int64?
+  /// Images the agent named. Load each one with `messageImage`.
+  let images: Int?
   var sentAt: Date? {
     sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
   }

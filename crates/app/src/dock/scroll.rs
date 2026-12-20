@@ -5,6 +5,13 @@ use gpui_kit::*;
 
 const MESSAGE_LINES: usize = 12;
 pub(super) const LINE_HEIGHT: f32 = 24.;
+/// How close to the end still counts as reading the newest message.
+const END_SLACK: f32 = 24.;
+
+/// True when the view shows the end, or has nothing to scroll.
+fn at_end(offset: f32, max: f32) -> bool {
+    max + offset <= END_SLACK
+}
 
 /// Cap a message in a small panel. Show all of it when the view has room.
 pub(super) fn message_lines(full: bool) -> Option<usize> {
@@ -17,6 +24,7 @@ pub(super) struct VerticalPane {
     content: Div,
     message: bool,
     lines: Option<usize>,
+    follow: bool,
 }
 
 impl VerticalPane {
@@ -26,7 +34,15 @@ impl VerticalPane {
             content,
             message: false,
             lines: None,
+            follow: false,
         }
+    }
+
+    /// Open at the newest content and stay there while it grows, unless
+    /// the reader scrolled up.
+    pub(super) fn follow_end(mut self) -> Self {
+        self.follow = true;
+        self
     }
 
     /// Wrap a message. `lines` caps its height with its own scrollbar.
@@ -37,9 +53,13 @@ impl VerticalPane {
                 .pr_4()
                 .text_size(px(15.))
                 .line_height(px(LINE_HEIGHT))
-                .child(text),
+                .child(gpui_kit::base::SelectableText::new(
+                    ElementId::Name(format!("text-{place}-{id}").into()),
+                    text,
+                )),
             message: true,
             lines,
+            follow: false,
         }
     }
 }
@@ -50,6 +70,14 @@ impl RenderOnce for VerticalPane {
             .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
+        if self.follow
+            && at_end(
+                f32::from(handle.offset().y),
+                f32::from(handle.max_offset().y),
+            )
+        {
+            handle.scroll_to_bottom();
+        }
         let content = self
             .content
             .id("content")
@@ -80,7 +108,19 @@ impl RenderOnce for VerticalPane {
 
 #[cfg(test)]
 mod tests {
-    use super::{message_lines, MESSAGE_LINES};
+    use super::{at_end, message_lines, END_SLACK, MESSAGE_LINES};
+
+    #[test]
+    fn following_stops_once_the_reader_scrolls_up() {
+        // Nothing to scroll yet, or a new pane.
+        assert!(at_end(0., 0.));
+        // At the end, or within a line of it.
+        assert!(at_end(-400., 400.));
+        assert!(at_end(-400. + END_SLACK, 400.));
+        // Scrolled up to read older messages.
+        assert!(!at_end(-200., 400.));
+        assert!(!at_end(0., 400.));
+    }
 
     #[test]
     fn messages_are_capped_only_in_a_small_panel() {

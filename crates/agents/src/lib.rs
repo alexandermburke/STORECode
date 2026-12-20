@@ -12,6 +12,7 @@ pub mod orchestrate;
 pub mod outlook;
 pub mod relay;
 pub mod scene;
+pub mod shared_images;
 pub mod team;
 pub mod usage;
 pub mod wrap_up;

@@ -414,6 +414,95 @@ pub fn assignment<'a>(
     })
 }
 
+/// One line of a chat thread with you.
+#[derive(Debug)]
+pub struct Turn<'a> {
+    pub message: &'a Message,
+    /// Everyone one of your messages went to. Empty for replies.
+    pub to: Vec<&'a str>,
+}
+
+impl Turn<'_> {
+    pub fn mine(&self) -> bool {
+        self.message.from == REVIEWER
+    }
+}
+
+/// Your messages to anyone `with` accepts and their messages to you, oldest first.
+/// Skips setup messages up to `after`. One team send appears once with every
+/// recipient. Keeps the last `limit` turns.
+pub fn chat<'a>(
+    messages: &'a [Message],
+    with: impl Fn(&str) -> bool,
+    after: u64,
+    limit: usize,
+) -> Vec<Turn<'a>> {
+    let mut turns: Vec<Turn> = Vec::new();
+    let mut batches = std::collections::HashMap::new();
+    for m in messages.iter().filter(|m| m.id > after) {
+        if m.from == REVIEWER && with(&m.to) {
+            if let Some(batch) = m.batch {
+                if let Some(&i) = batches.get(&batch) {
+                    let turn: &mut Turn = &mut turns[i];
+                    turn.to.push(&m.to);
+                    continue;
+                }
+                batches.insert(batch, turns.len());
+            }
+            turns.push(Turn {
+                message: m,
+                to: vec![&m.to],
+            });
+        } else if m.to == REVIEWER && with(&m.from) {
+            turns.push(Turn {
+                message: m,
+                to: Vec::new(),
+            });
+        }
+    }
+    let skip = turns.len().saturating_sub(limit);
+    turns.drain(..skip);
+    turns
+}
+
+/// Your team goal as a message, timed like the setup message it went out with.
+pub fn goal_message(goal: &str, lead: &str, after: u64, messages: &[Message]) -> Message {
+    Message {
+        id: after,
+        sent_at_ms: messages
+            .iter()
+            .find(|m| m.id == after)
+            .and_then(|m| m.sent_at_ms),
+        from: REVIEWER.into(),
+        to: lead.into(),
+        body: goal.trim().into(),
+        reply_to: None,
+        batch: None,
+    }
+}
+
+/// Open a team chat with your goal so it never starts mid-task.
+/// Skips it when a message you sent already carries the goal.
+pub fn with_goal<'a>(
+    turns: Vec<Turn<'a>>,
+    goal: &'a Message,
+    members: &'a [String],
+) -> Vec<Turn<'a>> {
+    let shown = goal.body.is_empty()
+        || turns
+            .iter()
+            .any(|t| t.mine() && t.message.body.contains(&goal.body));
+    if shown {
+        return turns;
+    }
+    let mut all = vec![Turn {
+        message: goal,
+        to: members.iter().map(String::as_str).collect(),
+    }];
+    all.extend(turns);
+    all
+}
+
 /// Pin the latest direct message so the unread preview opens to the full text.
 pub fn activity<'a>(
     name: &str,
@@ -458,6 +547,62 @@ pub fn latest_to_reviewer<'a>(name: &str, messages: &'a [Message]) -> Option<&'a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_shows_both_sides_in_order_and_merges_team_sends() {
+        let mut team = msg(4, REVIEWER, "lead", "Status?");
+        team.batch = Some(4);
+        let mut copy = msg(5, REVIEWER, "worker", "Status?");
+        copy.batch = Some(4);
+        let messages = [
+            msg(1, REVIEWER, "lead", "Role prompt"),
+            msg(2, "lead", "worker", "Private assignment"),
+            msg(3, "other", REVIEWER, "Separate tab"),
+            team,
+            copy,
+            msg(6, "worker", REVIEWER, "Tests pass."),
+            msg(7, "lead", REVIEWER, "Almost done."),
+        ];
+        let members = ["lead", "worker"];
+        let turns = chat(&messages, |n| members.contains(&n), 1, 10);
+        let ids: Vec<_> = turns.iter().map(|t| t.message.id).collect();
+        assert_eq!(ids, [4, 6, 7]);
+        assert!(turns[0].mine());
+        assert_eq!(turns[0].to, ["lead", "worker"]);
+        assert!(!turns[1].mine() && turns[1].to.is_empty());
+
+        let solo = chat(&messages, |n| n == "worker", 0, 10);
+        assert_eq!(
+            solo.iter().map(|t| t.message.id).collect::<Vec<_>>(),
+            [5, 6]
+        );
+        assert_eq!(solo[0].to, ["worker"]);
+
+        let last = chat(&messages, |n| members.contains(&n), 0, 2);
+        assert_eq!(
+            last.iter().map(|t| t.message.id).collect::<Vec<_>>(),
+            [6, 7]
+        );
+    }
+
+    #[test]
+    fn team_chats_open_with_the_goal_once() {
+        let members = vec!["lead".to_owned(), "worker".to_owned()];
+        let messages = [
+            msg(3, REVIEWER, "lead", "Role prompt"),
+            msg(4, "lead", REVIEWER, "On it."),
+        ];
+        let goal = goal_message("  Ship the menu  ", "lead", 3, &messages);
+        assert_eq!(goal.body, "Ship the menu");
+        let turns = with_goal(chat(&messages, |_| true, 3, 10), &goal, &members);
+        assert_eq!(turns.len(), 2);
+        assert!(turns[0].mine() && turns[0].message.body == "Ship the menu");
+        assert_eq!(turns[0].to, ["lead", "worker"]);
+
+        let carried = [msg(1, REVIEWER, "lead", "Role: lead. Goal: Ship the menu")];
+        let turns = with_goal(chat(&carried, |_| true, 0, 10), &goal, &members);
+        assert_eq!(turns.len(), 1, "The goal is already in the thread");
+    }
 
     fn msg(id: u64, from: &str, to: &str, body: &str) -> Message {
         Message {
