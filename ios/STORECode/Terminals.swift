@@ -304,6 +304,7 @@ struct AgentsView: View {
   @StateObject private var goalImages = ImageDraft()
   @State private var launching = false
   @State private var starting = false
+  @FocusState private var goalFocused: Bool
   @AppStorage("teamUsageAcknowledged") private var teamUsageAcknowledged = false
   var body: some View {
     List {
@@ -323,7 +324,7 @@ struct AgentsView: View {
       }
       if let running = snapshot.dock.goal {
         if snapshot.dock.outlook == nil {
-          Section("Working toward") { Text(running) }
+          Section("Working toward") { Text(running).textSelection(.enabled) }
         }
         if let team = snapshot.dock.team {
           if team.chat == nil {
@@ -349,10 +350,15 @@ struct AgentsView: View {
               if snapshot.dock.imageInput == true {
                 ImagePickerButton(draft: goalImages).buttonStyle(.borderless)
               }
-              TextField("Team goal", text: $goal, axis: .vertical).lineLimit(2...6).padding(
+              TextField("Team goal", text: $goal, axis: .vertical).focused($goalFocused).lineLimit(
+                2...6
+              ).padding(
                 .vertical, 10)
             }
-          }.disabled(launching)
+          }
+          .imageDrop(goalImages, enabled: snapshot.dock.imageInput == true && !launching)
+          .slashToFocus($goalFocused, enabled: !launching)
+          .disabled(launching)
           Button("Start team on computer") { starting = true }
             .disabled(
               goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || codex + claude == 0
@@ -378,7 +384,9 @@ struct AgentsView: View {
               }
               Text(report?.state.replacingOccurrences(of: "_", with: " ") ?? "Awaiting report")
                 .font(.caption.bold()).foregroundStyle(.secondary)
-              if let report { Text(report.question ?? report.activity).font(.subheadline) }
+              if let report {
+                Text(report.question ?? report.activity).font(.subheadline).textSelection(.enabled)
+              }
             }
           }
         }
@@ -423,11 +431,66 @@ struct AgentDetail: View {
   @State private var bodyText = ""
   @StateObject private var images = ImageDraft()
   @State private var sending = false
+  @State private var showingInfo = false
+
   var body: some View {
-    let dock = session.state?.dock
+    Group {
+      if let dock = session.state?.dock, session.state?.active == project {
+        let thread = AgentThread(name: name, dock: dock)
+        VStack(spacing: 0) {
+          if let assignment = thread.assignment {
+            VStack(alignment: .leading, spacing: 5) {
+              Text("Assignment · From \(assignment.from == "reviewer" ? "you" : assignment.from)")
+                .font(.caption.bold()).foregroundStyle(Color.accentColor)
+              ScrollView {
+                Text(verbatim: assignment.body).font(.subheadline)
+                  .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+              }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: 120)
+            }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+          }
+          if let status = dock.statuses[name] {
+            Button {
+              showingInfo = true
+            } label: {
+              HStack {
+                Text(status.question ?? status.activity).font(.subheadline)
+                  .multilineTextAlignment(.leading).lineLimit(2)
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption)
+              }.padding(.horizontal, 16).padding(.vertical, 8)
+            }.foregroundStyle(status.question == nil ? Color.secondary : Color.orange)
+          }
+          ChatThread(project: project, messages: thread.messages)
+          if dock.agents.contains(where: { $0.name == name }) {
+            reply(dock)
+          } else {
+            Text("Session ended").foregroundStyle(.secondary).padding()
+          }
+        }
+        .sheet(isPresented: $showingInfo) {
+          NavigationStack {
+            details(dock, activity: thread.activity)
+              .navigationTitle("Agent details").navigationBarTitleDisplayMode(.inline)
+              .toolbar { Button("Done") { showingInfo = false } }
+          }
+        }
+      }
+    }
+    .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .toolbar {
+      NavigationLink {
+        Console(project: project, name: name)
+      } label: {
+        Label("Open terminal", systemImage: "terminal")
+      }
+      Button("Agent details", systemImage: "info.circle") { showingInfo = true }
+    }
+  }
+
+  private func details(_ dock: Dock, activity: [Message]) -> some View {
     List {
-      NavigationLink("Open terminal") { Console(project: project, name: name) }
-      if let status = dock?.statuses[name] {
+      if let status = dock.statuses[name] {
         Section(status.state.replacingOccurrences(of: "_", with: " ")) {
           Text(status.activity)
           if let question = status.question { Text(question).foregroundStyle(.orange) }
@@ -454,44 +517,44 @@ struct AgentDetail: View {
           }
         }
       }
-      Section("Recent messages") {
-        ForEach(
-          (dock?.messages ?? []).filter { $0.to == name || $0.from == name || $0.to == "all" }
-            .reversed()
-        ) { message in
-          VStack(alignment: .leading) {
-            Text("\(message.from) → \(message.to)").font(.caption.bold())
-            if let time = message.sentAt {
-              Text(time.formatted(date: .abbreviated, time: .standard))
-                .font(.caption).foregroundStyle(.secondary)
+      if !activity.isEmpty {
+        Section("Team activity") {
+          ForEach(activity) { message in
+            VStack(alignment: .leading, spacing: 5) {
+              Text("\(message.from) → \(message.to)").font(.caption.bold())
+              if let time = message.sentAt {
+                Text(time.formatted(date: .abbreviated, time: .standard))
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+              Text(verbatim: message.body)
+              SharedImages(project: project, message: message)
             }
-            Text(message.body).textSelection(.enabled)
-            SharedImages(project: project, message: message)
           }
         }
       }
-    }
-    .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
-    .toolbar(.hidden, for: .tabBar)
-    .scrollDismissesKeyboard(.interactively)
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      MessageInput(
-        text: $bodyText, images: images, placeholder: "Reply to \(name)",
-        supportsImages: dock?.imageInput == true, sendLabel: "Send to inbox", sending: sending
-      ) {
-        let text = bodyText
-        let command = Command(
-          op: "message", project: project, name: name, body: text, images: images.payload)
-        sending = true
-        Task {
-          if await session.send(command) {
-            if text == bodyText { bodyText = "" }
-            images.clear()
-          }
-          sending = false
+      if activity.isEmpty && dock.statuses[name] == nil {
+        Text("Waiting for the first report.").foregroundStyle(.secondary)
+      }
+    }.textSelection(.enabled)
+  }
+
+  private func reply(_ dock: Dock) -> some View {
+    MessageInput(
+      text: $bodyText, images: images, placeholder: "Reply to \(name)",
+      supportsImages: dock.imageInput == true, sendLabel: "Send to inbox", sending: sending
+    ) {
+      let text = bodyText
+      let command = Command(
+        op: "message", project: project, name: name, body: text, images: images.payload)
+      sending = true
+      Task {
+        if await session.send(command) {
+          if text == bodyText { bodyText = "" }
+          images.clear()
         }
-      }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
-    }
+        sending = false
+      }
+    }.padding(.horizontal, 12).padding(.vertical, 8).background(.bar)
   }
 }
 
@@ -509,9 +572,9 @@ private struct FinalUpdateSection: View {
         let failure = result.failing[i]
         VStack(alignment: .leading, spacing: 4) {
           Text("Failing · \(failure.name)").font(.caption.bold()).foregroundStyle(.red)
-          Text(failure.check).font(.caption.monospaced())
+          Text(failure.check).font(.caption.monospaced()).textSelection(.enabled)
           if let detail = failure.detail {
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+            Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
           }
         }
       }
@@ -556,7 +619,7 @@ private struct AgentSummary: View {
           ForEach(outlook.now, id: \.name) { activity in
             HStack(alignment: .firstTextBaseline) {
               Text(activity.name).font(.caption.monospaced()).foregroundStyle(.secondary)
-              Text(activity.task).font(.subheadline).lineLimit(3)
+              Text(activity.task).font(.subheadline).textSelection(.enabled)
             }
           }
           if outlook.more > 0 { Text("and \(outlook.more) more").font(.caption) }

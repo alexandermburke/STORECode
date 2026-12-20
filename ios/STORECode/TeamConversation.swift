@@ -48,10 +48,17 @@ struct TeamConversation: View {
       if let snapshot = session.state, snapshot.active == project,
         let team = snapshot.dock.team, let chat = team.chat, chat.id == run
       {
-        thread(chat, dock: snapshot.dock)
-          .safeAreaInset(edge: .bottom, spacing: 0) {
-            composer(chat, team: team, supportsImages: snapshot.dock.imageInput == true)
+        let messages = chat.conversation(in: snapshot.dock.messages)
+        VStack(spacing: 0) {
+          ChatThread(
+            project: project, messages: messages, lead: chat.lead,
+            goal: chat.openingGoal(snapshot.dock.goal, in: messages)
+          )
+          .onChange(of: messages.last?.id) { _, _ in
+            if messages.last?.from != "reviewer" { notice = nil }
           }
+          composer(chat, team: team, supportsImages: snapshot.dock.imageInput == true)
+        }
       } else {
         ContentUnavailableView(
           "This team has ended", systemImage: "person.2.slash",
@@ -60,33 +67,6 @@ struct TeamConversation: View {
     }
     .navigationTitle("Team chat").navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
-  }
-
-  private func thread(_ chat: TeamChat, dock: Dock) -> some View {
-    let messages = chat.conversation(in: dock.messages)
-    return ScrollViewReader { scroll in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 16) {
-          if messages.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-              Label("Lead · \(chat.lead)", systemImage: "person.crop.circle").font(.headline)
-              Text("Ask the lead to explain the work, coordinate a change or flag a blocker.")
-                .foregroundStyle(.secondary)
-            }
-          }
-          ForEach(messages) { message in
-            ChatBubble(project: project, message: message, lead: chat.lead).id(message.id)
-          }
-        }.padding(.horizontal, 16).padding(.vertical, 14)
-      }
-      .defaultScrollAnchor(.bottom)
-      .scrollDismissesKeyboard(.interactively)
-      .onChange(of: messages.last?.id) { _, id in
-        guard let id else { return }
-        if messages.last?.from != "reviewer" { notice = nil }
-        withAnimation { scroll.scrollTo(id, anchor: .bottom) }
-      }
-    }
   }
 
   @ViewBuilder
@@ -128,10 +108,75 @@ struct TeamConversation: View {
   }
 }
 
+/// Follow replies only while the reader is at the bottom of the conversation.
+struct ChatThread: View {
+  let project: UInt64
+  let messages: [Message]
+  var lead: String?
+  var goal: String?
+  @State private var atBottom = true
+  @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+  var body: some View {
+    GeometryReader { viewport in
+      ScrollViewReader { scroll in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 16) {
+            if let goal {
+              VStack(alignment: .leading, spacing: 5) {
+                Label("Team goal", systemImage: "flag").font(.caption.bold()).foregroundStyle(
+                  .secondary)
+                Text(verbatim: goal).textSelection(.enabled)
+              }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            if messages.isEmpty {
+              if let lead {
+                Label("Lead · \(lead)", systemImage: "person.crop.circle").font(.headline)
+                Text("Ask the lead for an update or send a change of plan.").foregroundStyle(
+                  .secondary)
+              } else {
+                Text("Send a message to start the conversation.").foregroundStyle(.secondary)
+              }
+            }
+            ForEach(messages) { message in
+              ChatBubble(project: project, message: message, lead: lead)
+            }
+          }
+          .padding(.horizontal, 16).padding(.vertical, 14)
+          .onGeometryChange(for: Bool.self) { proxy in
+            proxy.frame(in: .scrollView).maxY <= viewport.size.height + 30
+          } action: {
+            atBottom = $0
+          }
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: messages.last?.id) { _, id in
+          if let id, atBottom { scroll.scrollTo(id, anchor: .bottom) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          if !atBottom, let id = messages.last?.id {
+            Button {
+              withAnimation(reducedMotion ? nil : .easeOut(duration: 0.2)) {
+                scroll.scrollTo(id, anchor: .bottom)
+              }
+            } label: {
+              Label("Latest", systemImage: "arrow.down").font(.caption.bold())
+                .padding(.horizontal, 14).frame(height: 40).background(
+                  .regularMaterial, in: Capsule())
+            }.padding(10)
+          }
+        }
+      }
+    }
+  }
+}
+
 private struct ChatBubble: View {
   let project: UInt64
   let message: Message
-  let lead: String
+  let lead: String?
   private var mine: Bool { message.from == "reviewer" }
   private var sender: String {
     if mine {
@@ -183,7 +228,11 @@ private struct SharedImageReply: Decodable { let image: String }
 
 /// Keep loaded images while the app runs so snapshots don't refetch them.
 @MainActor private enum SharedImageCache {
-  static var images = [String: UIImage]()
+  static let images: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.totalCostLimit = 48 * 1024 * 1024
+    return cache
+  }()
 }
 
 private struct SharedImageTile: View {
@@ -193,7 +242,9 @@ private struct SharedImageTile: View {
   @State private var image: UIImage?
   @State private var problem: String?
   @State private var showing = false
-  private var key: String { "\(project)-\(message)-\(index)" }
+  private var key: NSString {
+    "\(session.current?.id ?? "")-\(project)-\(message)-\(index)" as NSString
+  }
 
   var body: some View {
     Group {
@@ -220,7 +271,8 @@ private struct SharedImageTile: View {
   }
 
   private func load() async {
-    if let cached = SharedImageCache.images[key] {
+    let requestKey = key
+    if let cached = SharedImageCache.images.object(forKey: requestKey) {
       image = cached
       return
     }
@@ -231,7 +283,9 @@ private struct SharedImageTile: View {
       guard let data = Data(base64Encoded: reply.image), let decoded = UIImage(data: data) else {
         throw LinkError("This image can't be shown.")
       }
-      SharedImageCache.images[key] = decoded
+      guard !Task.isCancelled, requestKey == key else { return }
+      SharedImageCache.images.setObject(
+        decoded, forKey: requestKey, cost: Int(decoded.size.width * decoded.size.height * 4))
       image = decoded
       problem = nil
     } catch {

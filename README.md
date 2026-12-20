@@ -268,14 +268,14 @@ relay is involved.
 - Pairings from earlier desktop versions used temporary certificates. Pair
   each updated desktop once to enable Resume across restarts.
 
-On Windows and Mac, open **New** to start a shell, Codex or Claude. Use the
-paperclip or paste an image into a terminal, team goal, team message or agent
-reply. Terminals insert quoted paths without pressing Enter. Team and agent
+On Windows and Mac, open **New** to start a shell, Codex or Claude. Drag an
+image into a terminal, team goal, team message or agent reply. You can also
+paste it or use the paperclip. Terminals insert quoted paths without pressing Enter. Team and agent
 drafts show removable previews. STORE Code keeps temporary JPEGs outside
 your project until you close the terminal or project.
 
 On iPhone, terminal text wraps to the screen. The session menu offers three
-text sizes. Tap **+** beside terminal input, an agent reply or a team goal
+text sizes. Drag images onto a message, goal or terminal input, or tap **+**
 to attach up to three images from Photos, Files or the clipboard. The phone
 sends resized JPEGs over the paired connection. The desktop adds quoted
 temporary file paths to the prompt. The receiving tool needs access to
@@ -297,7 +297,13 @@ it. You can attach images to either kind of message.
 Replies appear in the conversation as the agents respond. The lead can
 check worker reports, explain what’s done and flag decisions for you.
 These are agent responses, so your normal provider usage limits apply.
-The chat shows recent messages for the current team.
+Team chat opens at the newest reply. Scroll up to read earlier messages and
+the original goal. On iPhone, tap **Latest** to follow replies again.
+
+Tap an agent in **Agents** to read your conversation in order. The assignment
+stays above the conversation. Tap the info button for the full report, checks,
+files and team activity. When an agent shares an image from the computer,
+tap its thumbnail to zoom or share it.
 
 On iPhone, **Agents** shows the desktop’s progress, current work, goal and
 latest update. The progress bar appears when agents report plan steps.
@@ -404,6 +410,7 @@ Each project is compared with the commit it had when you opened it. Use
 
 | Windows | macOS | Action |
 |---|---|---|
+| `/` | `/` | Focus the open team message or agent reply box |
 | `F7` / `Shift+F7` | `F7` / `Shift+F7` | Next or previous change |
 | `Ctrl+S` | `⌘S` | Save the open file |
 | `Ctrl+O` | `⌘O` | Add a project |

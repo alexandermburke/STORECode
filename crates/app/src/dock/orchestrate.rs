@@ -260,7 +260,7 @@ impl Workspace {
         store_code_agents::scene::shots(&self.agent_rows(), selected)
     }
 
-    fn team_lead(&self) -> Option<&str> {
+    pub(super) fn team_lead(&self) -> Option<&str> {
         let team = self.current().dock.team.running.as_ref()?;
         team.members.first().map(String::as_str)
     }

@@ -152,6 +152,29 @@ enum LinkSmoke {
     precondition(broadcast)
     let history = chat.conversation(in: restored.state!.dock.messages)
     precondition(history.map(\.id) == [5, 6, 8] && history.last?.reply_to == 7)
+    let dock = restored.state!.dock
+    precondition(chat.openingGoal(dock.goal, in: history) == "Test release")
+    precondition(chat.openingGoal("Check totals", in: history) == nil)
+    let workerChat = AgentThread(name: "worker", dock: dock)
+    precondition(workerChat.messages.map(\.id) == [7, 8])
+    precondition(workerChat.assignment?.body == "Private assignment")
+    precondition(workerChat.activity.isEmpty)
+    let leadChat = AgentThread(name: "lead", dock: dock)
+    precondition(leadChat.messages.map(\.id) == [5, 6])
+    precondition(leadChat.assignment?.body == "Role prompt")
+    precondition(leadChat.activity.map(\.id) == [3])
+    let earlier = try JSONDecoder().decode(
+      Dock.self,
+      from: Data(
+        #"""
+        {"tabs":[{"name":"worker","title":"","screen":"","program":"codex","exited":false,
+          "assignment":{"id":1,"from":"lead","to":"worker","body":"Check pricing"}}],
+          "statuses":{},"starting":false,"messages":[
+          {"id":90,"from":"worker","to":"reviewer","body":"Done","images":2}]}
+        """#.utf8))
+    let longChat = AgentThread(name: "worker", dock: earlier)
+    precondition(longChat.assignment?.body == "Check pricing")
+    precondition(longChat.messages.first?.images == 2)
     let asked = await restored.send(Command(op: "team", project: 1, control: team.id, intent: .ask))
     guard asked, let saving = restored.state?.dock.team, saving.phase == .ready,
       saving.id != team.id

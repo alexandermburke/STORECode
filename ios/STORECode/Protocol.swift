@@ -233,6 +233,13 @@ struct TeamChat: Decodable, Identifiable {
     }
   }
 
+  func openingGoal(_ goal: String?, in turns: [Message]) -> String? {
+    guard let text = goal?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+      !turns.contains(where: { $0.from == "reviewer" && $0.body.contains(text) })
+    else { return nil }
+    return text
+  }
+
   func canSend(to audience: TeamAudience) -> Bool {
     audience == .lead ? live.contains(lead) : !live.isEmpty
   }
@@ -288,6 +295,7 @@ struct Dock: Decodable {
 struct Terminal: Decodable, Identifiable {
   let name, program, title, screen: String
   let exited: Bool
+  let assignment: Message?
   var id: String { name }
 }
 struct Message: Decodable, Identifiable {
@@ -301,6 +309,37 @@ struct Message: Decodable, Identifiable {
     sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
   }
 }
+/// Keep setup instructions out of the direct conversation, and peer traffic in Activity.
+struct AgentThread {
+  let messages: [Message]
+  let assignment: Message?
+  let activity: [Message]
+
+  init(name: String, dock: Dock) {
+    let team = dock.team?.chat
+    let after = team?.members.contains(name) == true ? team?.after ?? 0 : 0
+    let turns = dock.messages.filter { message in
+      message.id > after
+        && ((message.from == "reviewer" && message.to == name)
+          || (message.from == name && message.to == "reviewer"))
+    }
+    messages = turns
+    let initial =
+      dock.tabs.first { $0.name == name }?.assignment
+      ?? dock.messages.first {
+        $0.to == name
+          && ($0.from == "reviewer"
+            || ($0.from == team?.lead && $0.from != name))
+      }
+    let pinned = initial.flatMap { note in turns.contains { $0.id == note.id } ? nil : note }
+    assignment = pinned
+    activity = dock.messages.filter {
+      ($0.to == name || $0.from == name || $0.to == "all")
+        && $0.id != pinned?.id && $0.to != "reviewer" && $0.from != "reviewer"
+    }
+  }
+}
+
 struct Status: Decodable {
   let state, activity: String
   let question, summary: String?

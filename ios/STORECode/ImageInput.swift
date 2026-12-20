@@ -177,6 +177,62 @@ struct ImagePreviews: View {
   }
 }
 
+private struct DroppedImage: Transferable {
+  let jpeg: Data
+
+  static var transferRepresentation: some TransferRepresentation {
+    DataRepresentation(importedContentType: .image) { data in
+      DroppedImage(jpeg: try ImageExport.jpeg(data))
+    }
+  }
+}
+
+private struct ImageDrop: ViewModifier {
+  @ObservedObject var draft: ImageDraft
+  let enabled: Bool
+  @State private var targeted = false
+
+  func body(content: Content) -> some View {
+    content
+      .overlay {
+        if targeted && enabled {
+          RoundedRectangle(cornerRadius: 16).stroke(Color.accentColor, lineWidth: 2)
+            .allowsHitTesting(false)
+        }
+      }
+      .dropDestination(for: DroppedImage.self) { images, _ in
+        guard enabled, !draft.loading, !images.isEmpty else { return false }
+        guard images.count <= draft.available else {
+          draft.error = "Attach up to three images per message."
+          return false
+        }
+        Task {
+          for image in images { await draft.add { image.jpeg } }
+        }
+        return true
+      } isTargeted: {
+        targeted = $0
+      }
+  }
+}
+
+extension View {
+  func imageDrop(_ draft: ImageDraft, enabled: Bool) -> some View {
+    modifier(ImageDrop(draft: draft, enabled: enabled))
+  }
+
+  // Release the shortcut as soon as the field has focus so slash commands type normally.
+  func slashToFocus(_ focus: FocusState<Bool>.Binding, enabled: Bool = true) -> some View {
+    background {
+      if enabled && !focus.wrappedValue {
+        Button("Focus message") { focus.wrappedValue = true }
+          .keyboardShortcut("/", modifiers: [])
+          .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
+      }
+    }
+  }
+}
+
 struct MessageInput: View {
   @Binding var text: String
   @ObservedObject var images: ImageDraft
@@ -187,6 +243,7 @@ struct MessageInput: View {
   var terminal = false
   var icon = "arrow.up"
   let send: () -> Void
+  @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 8) {
@@ -194,6 +251,7 @@ struct MessageInput: View {
       HStack(alignment: .bottom, spacing: 4) {
         if supportsImages { ImagePickerButton(draft: images) }
         TextField(placeholder, text: $text, axis: .vertical)
+          .focused($focused)
           .lineLimit(1...5).autocorrectionDisabled().textInputAutocapitalization(.never)
           .padding(.vertical, 11).padding(.leading, supportsImages ? 0 : 10)
         Button(action: send) {
@@ -214,6 +272,8 @@ struct MessageInput: View {
         .accessibilityLabel(sendLabel)
       }
     }
+    .imageDrop(images, enabled: supportsImages && !sending)
+    .slashToFocus($focused, enabled: !terminal && !sending)
     .disabled(sending)
     .padding(4).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 23))
     .overlay(RoundedRectangle(cornerRadius: 23).stroke(.quaternary))

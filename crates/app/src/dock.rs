@@ -1018,10 +1018,13 @@ impl Workspace {
     pub(super) fn phone_snapshot(&self, cx: &App) -> serde_json::Value {
         use serde_json::json;
         let dock = &self.current().dock;
+        let lead = self.team_lead();
         let tabs: Vec<_> = dock.tabs.iter().map(|tab| {
             let panel = tab.panel.read(cx);
+            // The original assignment may precede the phone's recent-message window.
+            let assignment = store_code_agents::orchestrate::assignment(&tab.name, lead, &dock.snapshot.messages);
             json!({"name":tab.name,"program":tab.program.name(),"title":panel.title(),"exited":panel.exited(),
-                "screen":panel.phone_screen()})
+                "screen":panel.phone_screen(),"assignment":assignment})
         }).collect();
         let messages = &dock.snapshot.messages;
         // Tell the phone how many images each agent message names.
