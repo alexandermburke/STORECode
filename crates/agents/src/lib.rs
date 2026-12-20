@@ -5,6 +5,7 @@ pub mod agent_cli;
 pub mod claude_stream;
 pub mod launch;
 pub mod limits;
+pub mod links;
 pub mod mcp;
 pub mod models;
 pub mod notify;

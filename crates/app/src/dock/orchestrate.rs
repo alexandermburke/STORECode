@@ -261,12 +261,9 @@ pub(super) fn dot(group: Group) -> Div {
         .bg(rgb(group_color(group)))
 }
 
-/// Text the reviewer can highlight and copy.
-pub(super) fn selectable(
-    id: String,
-    text: impl Into<SharedString>,
-) -> gpui_kit::base::SelectableText {
-    gpui_kit::base::SelectableText::new(ElementId::Name(id.into()), text)
+/// Text the reviewer can highlight and copy. Links in it open on click.
+pub(super) fn selectable(id: String, text: impl Into<SharedString>) -> Div {
+    crate::link_text::linked(ElementId::Name(id.into()), text.into())
 }
 
 fn muted(text: impl Into<SharedString>) -> Div {

@@ -151,7 +151,7 @@ private struct ChatBubble: View {
           Text(time, style: .time).font(.caption2).foregroundStyle(.secondary)
         }
       }
-      Text(verbatim: message.shown).textSelection(.enabled)
+      Text(Linkified.text(message.shown)).textSelection(.enabled)
         .padding(.horizontal, 13).padding(.vertical, 10)
         .background(
           mine ? Color.accentColor.opacity(0.24) : Color(white: 0.14),
@@ -183,6 +183,29 @@ struct SharedImages: View {
         }
       }
     }
+  }
+}
+
+/// Web links in message text become tappable. File paths stay plain text,
+/// since those files live on the computer.
+enum Linkified {
+  static func text(_ string: String) -> AttributedString {
+    var out = AttributedString(string)
+    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    else { return out }
+    let all = NSRange(string.startIndex..., in: string)
+    for match in detector.matches(in: string, range: all) {
+      guard let url = match.url, let range = Range(match.range, in: string) else { continue }
+      let written = string[range].lowercased()
+      guard written.hasPrefix("http://") || written.hasPrefix("https://") || written.hasPrefix("www.")
+      else { continue }
+      guard let lower = AttributedString.Index(range.lowerBound, within: out),
+        let upper = AttributedString.Index(range.upperBound, within: out)
+      else { continue }
+      out[lower..<upper].link = url
+      out[lower..<upper].underlineStyle = .single
+    }
+    return out
   }
 }
 
