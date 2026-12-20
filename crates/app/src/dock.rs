@@ -1022,7 +1022,7 @@ impl Workspace {
         let tabs: Vec<_> = dock.tabs.iter().map(|tab| {
             let panel = tab.panel.read(cx);
             // The original assignment may precede the phone's recent-message window.
-            let assignment = store_code_agents::orchestrate::assignment(&tab.name, lead, &dock.snapshot.messages);
+            let assignment = store_code_agents::orchestrate::assignment(&tab.name, lead, &dock.snapshot.messages).map(Dock::phone_message_payload);
             json!({"name":tab.name,"program":tab.program.name(),"title":panel.title(),"exited":panel.exited(),
                 "screen":panel.phone_screen(),"assignment":assignment})
         }).collect();
@@ -1030,14 +1030,7 @@ impl Workspace {
         // Tell the phone how many images each agent message names.
         let messages: Vec<_> = messages[messages.len().saturating_sub(80)..]
             .iter()
-            .map(|m| {
-                let mut value = serde_json::to_value(m).unwrap_or_default();
-                let images = Dock::message_images(m).len();
-                if images > 0 {
-                    value["images"] = images.into();
-                }
-                value
-            })
+            .map(Dock::phone_message_payload)
             .collect();
         json!({"imageInput":true,"tabs":tabs,"goal":dock.team_goal(),"statuses":dock.snapshot.statuses,
             "outlook":self.phone_outlook(),"team":self.phone_team_state(),
@@ -1047,12 +1040,57 @@ impl Workspace {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Dock {
+    /// Include the same media and labels in pinned assignments and recent turns.
+    fn phone_message_payload(m: &Message) -> serde_json::Value {
+        use serde_json::json;
+        let mut value = serde_json::to_value(m).unwrap_or_default();
+        let images = Dock::message_images(m).len();
+        if images > 0 {
+            value["images"] = images.into();
+        }
+        let videos = Dock::message_videos(m);
+        if !videos.is_empty() {
+            let names: Vec<_> = videos
+                .iter()
+                .map(|path| {
+                    use store_code_agents::shared_images as shared;
+                    json!({
+                        "name": shared::label(&m.body, path)
+                            .unwrap_or_else(|| shared::file_name(path)),
+                        "ext": path.rsplit_once('.').map_or("", |(_, ext)| ext)
+                            .to_ascii_lowercase(),
+                    })
+                })
+                .collect();
+            value["videos"] = names.into();
+        }
+        let shown = store_code_agents::shared_images::readable(&m.body);
+        if shown != m.body {
+            value["display"] = shown.into();
+        }
+        value
+    }
+
     /// Image paths an agent named. Your own messages share nothing.
     fn message_images(message: &Message) -> Vec<String> {
         if message.from == store_code_agents::orchestrate::REVIEWER {
             return Vec::new();
         }
         store_code_agents::shared_images::image_paths(&message.body)
+    }
+
+    /// Video paths an agent named. Your own messages share nothing.
+    fn message_videos(message: &Message) -> Vec<String> {
+        if message.from == store_code_agents::orchestrate::REVIEWER {
+            return Vec::new();
+        }
+        store_code_agents::shared_images::video_paths(&message.body)
+    }
+
+    /// The video behind the phone's request, found again from the message.
+    pub(super) fn shared_video(&self, id: u64, index: usize) -> Option<String> {
+        let message = self.snapshot.messages.iter().find(|m| m.id == id)?;
+        Self::message_videos(message).into_iter().nth(index)
     }
 
     /// The path behind the phone's request, found again from the message itself.

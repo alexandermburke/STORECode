@@ -443,8 +443,9 @@ struct AgentDetail: View {
               Text("Assignment · From \(assignment.from == "reviewer" ? "you" : assignment.from)")
                 .font(.caption.bold()).foregroundStyle(Color.accentColor)
               ScrollView {
-                Text(verbatim: assignment.body).font(.subheadline)
+                Text(Linkified.text(assignment.shown)).font(.subheadline)
                   .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                SharedImages(project: project, message: assignment)
               }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: 120)
             }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
           }
@@ -526,7 +527,7 @@ struct AgentDetail: View {
                 Text(time.formatted(date: .abbreviated, time: .standard))
                   .font(.caption).foregroundStyle(.secondary)
               }
-              Text(verbatim: message.body)
+              Text(Linkified.text(message.shown)).textSelection(.enabled)
               SharedImages(project: project, message: message)
             }
           }

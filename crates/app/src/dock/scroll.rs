@@ -53,9 +53,9 @@ impl VerticalPane {
                 .pr_4()
                 .text_size(px(15.))
                 .line_height(px(LINE_HEIGHT))
-                .child(gpui_kit::base::SelectableText::new(
+                .child(crate::link_text::linked(
                     ElementId::Name(format!("text-{place}-{id}").into()),
-                    text,
+                    text.into(),
                 )),
             message: true,
             lines,

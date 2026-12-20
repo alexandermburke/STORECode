@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 struct TeamChatPreview: View {
@@ -10,7 +11,7 @@ struct TeamChatPreview: View {
       Label("Team chat", systemImage: "bubble.left.and.bubble.right")
         .font(.headline).foregroundStyle(Color.accentColor)
       Text("Lead · \(chat.lead)").font(.subheadline.bold())
-      Text(update?.body ?? "Ask for a progress update or send the team a message.")
+      Text(update?.shown ?? "Ask for a progress update or send the team a message.")
         .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
     }.padding(.vertical, 5)
   }
@@ -126,7 +127,7 @@ struct ChatThread: View {
               VStack(alignment: .leading, spacing: 5) {
                 Label("Team goal", systemImage: "flag").font(.caption.bold()).foregroundStyle(
                   .secondary)
-                Text(verbatim: goal).textSelection(.enabled)
+                Text(Linkified.text(goal)).textSelection(.enabled)
               }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
@@ -195,7 +196,7 @@ private struct ChatBubble: View {
           Text(time, style: .time).font(.caption2).foregroundStyle(.secondary)
         }
       }
-      Text(verbatim: message.body).textSelection(.enabled)
+      Text(Linkified.text(message.shown)).textSelection(.enabled)
         .padding(.horizontal, 13).padding(.vertical, 10)
         .background(
           mine ? Color.accentColor.opacity(0.24) : Color(white: 0.14),
@@ -212,15 +213,181 @@ struct SharedImages: View {
   let message: Message
 
   var body: some View {
-    if let count = message.images, count > 0 {
+    let count = min(message.images ?? 0, 4)
+    let videos = Array((message.videos ?? []).prefix(4).enumerated())
+    if count > 0 || !videos.isEmpty {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
-          ForEach(0..<min(count, 4), id: \.self) { index in
+          ForEach(0..<count, id: \.self) { index in
             SharedImageTile(project: project, message: message.id, index: index)
+          }
+          ForEach(videos, id: \.offset) { item in
+            SharedVideoTile(
+              project: project, message: message.id, index: item.offset, video: item.element)
           }
         }
       }
     }
+  }
+}
+
+/// Web links in message text become tappable. File paths stay plain text,
+/// since those files live on the computer.
+enum Linkified {
+  static func text(_ string: String) -> AttributedString {
+    var out = AttributedString(string)
+    guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    else { return out }
+    let all = NSRange(string.startIndex..., in: string)
+    for match in detector.matches(in: string, range: all) {
+      guard let url = match.url, let range = Range(match.range, in: string) else { continue }
+      let written = string[range].lowercased()
+      guard
+        written.hasPrefix("http://") || written.hasPrefix("https://") || written.hasPrefix("www.")
+      else { continue }
+      guard let lower = AttributedString.Index(range.lowerBound, within: out),
+        let upper = AttributedString.Index(range.upperBound, within: out)
+      else { continue }
+      out[lower..<upper].link = url
+      out[lower..<upper].underlineStyle = .single
+    }
+    return out
+  }
+}
+
+private struct SharedVideoPart: Decodable {
+  let data: String
+  let offset, total: UInt64
+}
+
+/// Downloaded videos, kept in Caches while the app runs.
+@MainActor private enum SharedVideoCache {
+  static var files = [String: URL]()
+}
+
+/// A video an agent named. Tap to download it in parts, then play it.
+private struct SharedVideoTile: View {
+  let project, message: UInt64
+  let index: Int
+  let video: SharedVideoInfo
+  @EnvironmentObject private var session: Session
+  @State private var file: URL?
+  @State private var progress: Double?
+  @State private var problem: String?
+  @State private var playing = false
+  private var key: String { "\(session.current?.id ?? "")-\(project)-\(message)-\(index)" }
+
+  var body: some View {
+    Button {
+      if file != nil {
+        playing = true
+      } else if progress == nil {
+        Task { await download() }
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 6) {
+        ZStack {
+          Color(white: 0.1)
+          if let progress {
+            ProgressView(value: progress).progressViewStyle(.circular)
+          } else {
+            Image(systemName: "play.circle.fill").font(.system(size: 38))
+              .foregroundStyle(.white, Color.accentColor)
+          }
+        }
+        .frame(height: 84)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(video.name).font(.caption.weight(.medium)).lineLimit(1)
+          Text(problem ?? caption).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        }
+        .padding(.horizontal, 8).padding(.bottom, 6)
+      }
+    }
+    .buttonStyle(.plain)
+    .frame(width: 200)
+    .background(Color(white: 0.14))
+    .clipShape(RoundedRectangle(cornerRadius: 10))
+    .accessibilityLabel("Video \(video.name)")
+    .onAppear { file = SharedVideoCache.files[key] }
+    .fullScreenCover(isPresented: $playing) {
+      if let file { SharedVideoPlayer(url: file, name: video.name) }
+    }
+  }
+
+  private var caption: String {
+    if file != nil { return "Tap to play" }
+    if let progress { return "Downloading \(Int(progress * 100))%" }
+    return "Tap to download"
+  }
+
+  private func download() async {
+    problem = nil
+    progress = 0
+    let requestKey = key
+    let ext = video.ext.flatMap { ["mp4", "mov", "m4v", "webm"].contains($0) ? $0 : nil } ?? "mp4"
+    let target = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("shared-video-\(key).\(ext)")
+    do {
+      try? FileManager.default.removeItem(at: target)
+      FileManager.default.createFile(atPath: target.path, contents: nil)
+      let handle = try FileHandle(forWritingTo: target)
+      defer { try? handle.close() }
+      var offset: UInt64 = 0
+      var expectedSize: UInt64?
+      while true {
+        let part = try await session.read(
+          Command(op: "messageVideo", project: project, id: message, index: index, offset: offset),
+          as: SharedVideoPart.self)
+        guard requestKey == key, part.offset == offset, part.total <= 500 * 1024 * 1024,
+          expectedSize == nil || expectedSize == part.total,
+          let data = Data(base64Encoded: part.data), !data.isEmpty,
+          offset + UInt64(data.count) <= part.total
+        else {
+          throw LinkError("This video can't be downloaded.")
+        }
+        expectedSize = part.total
+        try handle.write(contentsOf: data)
+        offset += UInt64(data.count)
+        progress = Double(offset) / Double(part.total)
+        if offset == part.total { break }
+      }
+      SharedVideoCache.files[key] = target
+      file = target
+      progress = nil
+      playing = true
+    } catch {
+      try? FileManager.default.removeItem(at: target)
+      progress = nil
+      problem = error.localizedDescription
+    }
+  }
+}
+
+/// Full screen player with a share button to save the video.
+private struct SharedVideoPlayer: View {
+  let url: URL
+  let name: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var player: AVPlayer?
+
+  var body: some View {
+    NavigationStack {
+      VideoPlayer(player: player)
+        .background(.black)
+        .ignoresSafeArea(edges: .bottom)
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+          ToolbarItem(placement: .primaryAction) { ShareLink(item: url) }
+        }
+    }
+    .onAppear {
+      let next = AVPlayer(url: url)
+      player = next
+      next.play()
+    }
+    .onDisappear { player?.pause() }
   }
 }
 

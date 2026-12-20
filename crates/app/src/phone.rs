@@ -134,6 +134,12 @@ enum Action {
         id: u64,
         index: usize,
     },
+    /// Part of a video an agent named, read from `offset`.
+    MessageVideo {
+        id: u64,
+        index: usize,
+        offset: u64,
+    },
 }
 
 fn ready(value: Value) -> Work {
@@ -476,6 +482,15 @@ impl Workspace {
                     .shared_image(id, index)
                     .context("This image is no longer in the messages")?;
                 return Ok(Box::new(move || shared::load(std::path::Path::new(&path))));
+            }
+            Action::MessageVideo { id, index, offset } => {
+                let path = current
+                    .dock
+                    .shared_video(id, index)
+                    .context("This video is no longer in the messages")?;
+                return Ok(Box::new(move || {
+                    shared::video_part(std::path::Path::new(&path), offset)
+                }));
             }
             Action::Diff { path, since } => {
                 ensure!(changes.has_change(&path), "This diff is gone");

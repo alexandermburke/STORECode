@@ -91,6 +91,7 @@ struct Command: Encodable {
   var value: String?
   var id: UInt64?
   var index: Int?
+  var offset: UInt64?
 }
 
 /// Supplied by the paired desktop so each host can offer different CLI versions.
@@ -305,6 +306,11 @@ struct Message: Decodable, Identifiable {
   let sent_at_ms: Int64?
   /// Images the agent named. Load each one with `messageImage`.
   let images: Int?
+  /// Videos the agent named. Load each one in parts with `messageVideo`.
+  let videos: [SharedVideoInfo]?
+  /// The body with media links shown by their labels.
+  let display: String?
+  var shown: String { display ?? body }
   var sentAt: Date? {
     sent_at_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
   }
@@ -338,6 +344,11 @@ struct AgentThread {
         && $0.id != pinned?.id && $0.to != "reviewer" && $0.from != "reviewer"
     }
   }
+}
+
+struct SharedVideoInfo: Decodable {
+  let name: String
+  let ext: String?
 }
 
 struct Status: Decodable {

@@ -28,6 +28,19 @@ impl Draft {
     }
 }
 
+/// Videos from a drop, as quoted paths the agent can open. Agents read
+/// videos from disk, so the file stays where it is.
+fn dropped_videos(paths: &[std::path::PathBuf]) -> Option<String> {
+    use store_code_agents::shared_images::{kind, Kind};
+    let quoted: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| kind(p) == Some(Kind::Video))
+        .map(|p| format!("\"{p}\""))
+        .collect();
+    (!quoted.is_empty()).then(|| quoted.join(" "))
+}
+
 /// Keep only raster images from a drop. Other files stay where they are.
 fn dropped_images(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     paths
@@ -77,7 +90,8 @@ impl Workspace {
         .on_click(cx.listener(move |this, _, _, cx| this.attach_images(target, None, cx)))
     }
 
-    /// Accept image files dragged from Explorer and highlight the panel while dragging.
+    /// Accept images and videos dragged from Explorer and highlight the panel
+    /// while dragging. Images attach. Videos add their path to the message.
     pub(super) fn drop_images<E: InteractiveElement + 'static>(
         &self,
         target: Target,
@@ -87,12 +101,49 @@ impl Workspace {
         zone.drag_over::<ExternalPaths>(|style, _, _, _| {
             style.bg(rgba((theme::ACCENT << 8) | 0x1f))
         })
-        .on_drop(cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
-            let images = dropped_images(dropped.paths());
-            if !images.is_empty() {
-                this.attach_images(target, Some(Source::Files(images)), cx);
+        .on_drop(
+            cx.listener(move |this, dropped: &ExternalPaths, window, cx| {
+                let images = dropped_images(dropped.paths());
+                if !images.is_empty() {
+                    this.attach_images(target, Some(Source::Files(images)), cx);
+                }
+                if let Some(videos) = dropped_videos(dropped.paths()) {
+                    this.insert_video_paths(target, videos, window, cx);
+                }
+            }),
+        )
+    }
+
+    fn insert_video_paths(
+        &mut self,
+        target: Target,
+        videos: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = &self.current().dock;
+        let input = match target {
+            Target::Team => dock.team.goal.clone(),
+            Target::Reply => dock.reply.clone(),
+            Target::Terminal => {
+                if let Some(tab) = dock.tabs.get(dock.active) {
+                    let panel = tab.panel.clone();
+                    panel.update(cx, |panel, cx| panel.paste(format!("{videos} "), cx));
+                }
+                return;
             }
-        }))
+        };
+        if let Some(input) = input {
+            input.update(cx, |state, cx| {
+                let gap = if state.value().ends_with([' ', '\n']) || state.value().is_empty() {
+                    ""
+                } else {
+                    " "
+                };
+                state.insert(format!("{gap}{videos} "), window, cx);
+                state.focus(window, cx);
+            });
+        }
     }
 
     pub(super) fn previews(&self, target: Target, cx: &mut Context<Self>) -> Div {
@@ -245,8 +296,23 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{dropped_images, Draft, Source};
+    use super::{dropped_images, dropped_videos, Draft, Source};
     use std::path::PathBuf;
+
+    #[test]
+    fn drops_quote_videos_for_the_agent() {
+        use std::path::PathBuf;
+        let paths = [
+            PathBuf::from("C:\\clips\\run 1.mp4"),
+            PathBuf::from("C:\\clips\\shot.png"),
+            PathBuf::from("C:\\clips\\b.MOV"),
+        ];
+        assert_eq!(
+            dropped_videos(&paths).as_deref(),
+            Some("\"C:\\clips\\run 1.mp4\" \"C:\\clips\\b.MOV\"")
+        );
+        assert_eq!(dropped_videos(&paths[1..2]), None);
+    }
 
     #[test]
     fn drops_keep_only_raster_images() {

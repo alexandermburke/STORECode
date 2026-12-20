@@ -1,15 +1,45 @@
-//! Send the phone a smaller copy of an image an agent named in a message.
-//! Runs on the transport thread. The phone never chooses the path.
+//! Send the phone a smaller copy of an image an agent named in a message,
+//! or a video in parts. Runs on the transport thread. The phone never
+//! chooses the path.
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{codecs::jpeg::JpegEncoder, ImageReader, Limits};
 use serde_json::{json, Value};
-use std::{io::Read, path::Path};
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
 
 const MAX_FILE: u64 = 40 * 1024 * 1024;
 /// Long side of the copy sent to the phone.
 const PHONE_SIDE: u32 = 1600;
 const MAX_REPLY: usize = 4 * 1024 * 1024;
+/// Largest video the phone can download.
+const MAX_VIDEO: u64 = 500 * 1024 * 1024;
+/// Bytes per part. Base64 keeps each reply well under the response limit.
+pub(super) const VIDEO_PART: usize = 6 * 1024 * 1024;
+
+/// One part of a video, from `offset`. `total` tells the phone when it has all of it.
+pub(super) fn video_part(path: &Path, offset: u64) -> Result<Value> {
+    use store_code_agents::shared_images::{kind, Kind};
+    ensure!(
+        kind(&path.to_string_lossy()) == Some(Kind::Video),
+        "Only videos can be played"
+    );
+    let mut file = std::fs::File::open(path).context("The video is gone from the computer")?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "The video is gone from the computer");
+    let total = meta.len();
+    ensure!(
+        total <= MAX_VIDEO,
+        "Open videos over 500 MB on the computer"
+    );
+    ensure!(offset <= total, "This part is past the end of the video");
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::with_capacity(VIDEO_PART.min((total - offset) as usize));
+    file.take(VIDEO_PART as u64).read_to_end(&mut bytes)?;
+    Ok(json!({"data":STANDARD.encode(&bytes),"offset":offset,"total":total}))
+}
 
 pub(super) fn load(path: &Path) -> Result<Value> {
     ensure!(
@@ -87,6 +117,37 @@ mod tests {
             json!({"op":"messageImage","project":1,"id":42,"index":1,"path":"C:\\a.png"}),
         );
         assert!(path.is_err(), "A path must not be accepted");
+        Ok(())
+    }
+
+    #[test]
+    fn videos_arrive_in_parts_until_the_end() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let clip = dir.path().join("run.mp4");
+        let bytes: Vec<u8> = (0..VIDEO_PART + 10).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&clip, &bytes)?;
+        let first = video_part(&clip, 0)?;
+        let data = STANDARD.decode(first["data"].as_str().context("data")?)?;
+        assert_eq!(data.len(), VIDEO_PART);
+        assert_eq!(first["total"].as_u64(), Some(bytes.len() as u64));
+        let last = video_part(&clip, VIDEO_PART as u64)?;
+        let tail = STANDARD.decode(last["data"].as_str().context("data")?)?;
+        assert_eq!(tail, bytes[VIDEO_PART..]);
+        assert!(video_part(&clip, bytes.len() as u64 + 1).is_err());
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "hello")?;
+        assert!(video_part(&text, 0).is_err());
+        let request: super::super::Request = serde_json::from_value(
+            json!({"op":"messageVideo","project":1,"id":7,"index":0,"offset":12}),
+        )?;
+        assert!(matches!(
+            request.action,
+            super::super::Action::MessageVideo {
+                id: 7,
+                index: 0,
+                offset: 12
+            }
+        ));
         Ok(())
     }
 

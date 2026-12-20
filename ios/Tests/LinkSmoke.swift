@@ -168,13 +168,19 @@ enum LinkSmoke {
       from: Data(
         #"""
         {"tabs":[{"name":"worker","title":"","screen":"","program":"codex","exited":false,
-          "assignment":{"id":1,"from":"lead","to":"worker","body":"Check pricing"}}],
+          "assignment":{"id":1,"from":"lead","to":"worker","body":"Check [pricing](/tmp/pricing.mov)",
+          "display":"Check pricing","videos":[{"name":"pricing","ext":"mov"}]}}],
           "statuses":{},"starting":false,"messages":[
           {"id":90,"from":"worker","to":"reviewer","body":"Done","images":2}]}
         """#.utf8))
     let longChat = AgentThread(name: "worker", dock: earlier)
-    precondition(longChat.assignment?.body == "Check pricing")
-    precondition(longChat.messages.first?.images == 2)
+    precondition(longChat.assignment?.shown == "Check pricing")
+    precondition(longChat.assignment?.videos?.first?.ext == "mov")
+    precondition(longChat.messages.first?.images == 2 && longChat.messages.first?.shown == "Done")
+    let videoRequest = Command(op: "messageVideo", project: 1, id: 1, index: 0, offset: 6_291_456)
+    let part =
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(videoRequest)) as? [String: Any]
+    precondition(part?["offset"] as? Int == 6_291_456 && part?["path"] == nil)
     let asked = await restored.send(Command(op: "team", project: 1, control: team.id, intent: .ask))
     guard asked, let saving = restored.state?.dock.team, saving.phase == .ready,
       saving.id != team.id
