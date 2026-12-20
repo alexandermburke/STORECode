@@ -396,6 +396,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Put the cursor in the message box on screen: the Team panel first,
+    /// then the reply box of the agent open in Orchestrate.
+    pub fn focus_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = &self.projects[self.active].dock;
+        let team = d.team.goal.clone().filter(|_| d.open && d.team.visible);
+        let reply = d.reply.clone().filter(|_| {
+            d.orchestrate
+                && d.agent
+                    .as_ref()
+                    .is_some_and(|name| d.tabs.iter().any(|tab| &tab.name == name && !tab.exited))
+        });
+        if let Some(input) = message_box(team, reply) {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
     fn open_agent_terminal(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.projects[self.active].dock;
         let Some(i) = d.tabs.iter().position(|t| t.name == name) else {
@@ -1437,9 +1453,21 @@ fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::ACCENT)))
 }
 
+/// The Team panel wins when it is open, since it sits under the cursor.
+fn message_box<T>(team: Option<T>, reply: Option<T>) -> Option<T> {
+    team.or(reply)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reply_completion;
+    use super::{message_box, reply_completion};
+
+    #[test]
+    fn slash_prefers_the_open_team_box() {
+        assert_eq!(message_box(Some("team"), Some("reply")), Some("team"));
+        assert_eq!(message_box(None, Some("reply")), Some("reply"));
+        assert_eq!(message_box::<&str>(None, None), None);
+    }
 
     #[test]
     fn tab_only_fills_an_empty_idle_reply() {

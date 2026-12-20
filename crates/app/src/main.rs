@@ -53,6 +53,7 @@ actions!(
         MarkReviewed,
         ToggleFocusMode,
         CloseSource,
+        FocusMessage,
         ActivateProject1,
         ActivateProject2,
         ActivateProject3,
@@ -721,6 +722,8 @@ fn main() -> anyhow::Result<()> {
             // Pass Tab and Shift+Tab to the terminal before GPUI moves focus.
             KeyBinding::new("tab", TerminalTab, Some("Terminal")),
             KeyBinding::new("shift-tab", TerminalBackTab, Some("Terminal")),
+            // Start typing in the open message box, like a chat app.
+            KeyBinding::new("/", FocusMessage, Some("!Terminal && !Input")),
         ]);
 
         #[cfg(target_os = "macos")]
