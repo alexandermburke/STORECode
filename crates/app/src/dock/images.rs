@@ -155,6 +155,7 @@ impl Workspace {
         };
         let mut row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .when(draft.loading.is_some(), |d| d.child("Preparing images…"));
@@ -269,12 +270,13 @@ impl Workspace {
                     let draft = dock
                         .draft(target)
                         .context("Wait for the current message to finish")?;
+                    use crate::input_images::{MAX_ATTACHED, MAX_STORED};
                     anyhow::ensure!(
-                        draft.pending.len() + images.len() <= 3,
-                        "Attach up to three images"
+                        draft.pending.len() + images.len() <= MAX_ATTACHED,
+                        "Attach up to {MAX_ATTACHED} images"
                     );
                     anyhow::ensure!(
-                        draft.sent.len() + images.len() <= 64,
+                        draft.sent.len() + images.len() <= MAX_STORED,
                         "Reopen the project to clear stored images"
                     );
                     draft.pending.extend(images);

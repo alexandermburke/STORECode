@@ -3,7 +3,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Resize, rotate and strip metadata. Allow three JPEGs up to 1.5 MiB each in the 8 MiB frame.
+// Resize, rotate and strip metadata. Allow 20 JPEGs up to 1 MiB each in the 32 MiB frame.
 enum ImageExport {
   static func jpeg(_ data: Data) throws -> Data {
     guard data.count <= 40 * 1024 * 1024,
@@ -28,7 +28,7 @@ enum ImageExport {
           kCGImageDestinationLossyCompressionQuality: 0.9,
           kCGImageDestinationBackgroundColor: UIColor.white.cgColor,
         ] as CFDictionary)
-      if CGImageDestinationFinalize(encoder), output.length <= 1536 * 1024 {
+      if CGImageDestinationFinalize(encoder), output.length <= 1024 * 1024 {
         return output as Data
       }
     }
@@ -55,7 +55,8 @@ final class ImageDraft: ObservableObject {
   @Published private(set) var items = [Attachment]()
   @Published private(set) var loading = false
   @Published var error: String?
-  var available: Int { 3 - items.count }
+  static let limit = 20
+  var available: Int { Self.limit - items.count }
   var payload: [Data]? { items.isEmpty ? nil : items.map(\.data) }
 
   func remove(_ id: UUID) { items.removeAll { $0.id == id } }
@@ -156,6 +157,7 @@ struct ImagePreviews: View {
   @ObservedObject var draft: ImageDraft
   var body: some View {
     if !draft.items.isEmpty || draft.loading {
+      ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 12) {
         ForEach(draft.items) { item in
           Image(uiImage: item.thumbnail).resizable().scaledToFill().frame(width: 62, height: 62)
@@ -171,8 +173,8 @@ struct ImagePreviews: View {
             }
         }
         if draft.loading { ProgressView() }
-        Spacer()
-      }.padding(.top, 8).padding(.horizontal, 8)
+      }.padding(.top, 14).padding(.horizontal, 14)
+      }
     }
   }
 }

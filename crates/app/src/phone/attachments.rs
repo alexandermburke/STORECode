@@ -28,8 +28,12 @@ pub(super) fn prepare(request: &mut Request, retained: usize) -> Result<Vec<Temp
     if request.images.is_empty() {
         return Ok(Vec::new());
     }
-    ensure!(request.images.len() <= 3, "Send up to three images at once");
-    ensure!(retained + request.images.len() <= 64, "Image storage is full. Restart desktop sharing after the agents finish reading the images.");
+    use crate::input_images::{MAX_ATTACHED, MAX_STORED};
+    ensure!(
+        request.images.len() <= MAX_ATTACHED,
+        "Send up to {MAX_ATTACHED} images at once"
+    );
+    ensure!(retained + request.images.len() <= MAX_STORED, "Image storage is full. Restart desktop sharing after the agents finish reading the images.");
     let input = match &mut request.action {
         Action::Terminal { text, key, .. } if matches!(key.as_deref(), None | Some("enter")) => {
             text.get_or_insert_with(String::new)
@@ -99,13 +103,15 @@ mod tests {
         };
         for images in [
             vec![jpeg(2401)],
-            vec![jpeg(2); 4],
+            vec![jpeg(2); crate::input_images::MAX_ATTACHED + 1],
             vec!["bad".into()],
             vec![STANDARD.encode("text")],
         ] {
             assert!(prepare(&mut message(images)?, 0).is_err());
         }
-        assert!(prepare(&mut message(vec![jpeg(2)])?, 64).is_err());
+        assert!(prepare(&mut message(vec![jpeg(2); 20])?, 0).is_ok());
+        let stored = crate::input_images::MAX_STORED;
+        assert!(prepare(&mut message(vec![jpeg(2)])?, stored).is_err());
         let mut other =
             serde_json::from_value(json!({"op":"select","project":1,"images":[jpeg(2)]}))?;
         assert!(prepare(&mut other, 0).is_err());

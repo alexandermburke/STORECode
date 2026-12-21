@@ -22,7 +22,8 @@ use std::{
 use store_code_git::pairing::PairingStore;
 
 const PAIR_WINDOW: Duration = Duration::from_secs(180);
-const REQUEST_LIMIT: usize = 8 * 1024 * 1024;
+/// Room for 20 phone images of 1 MiB each, encoded as base64.
+const REQUEST_LIMIT: usize = 32 * 1024 * 1024;
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]

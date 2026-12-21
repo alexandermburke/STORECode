@@ -10,6 +10,11 @@ use std::{
 };
 use tempfile::TempPath;
 
+/// Most images one message can carry, from the computer or the phone.
+pub const MAX_ATTACHED: usize = 20;
+/// Most sent images kept on disk while agents read them.
+pub const MAX_STORED: usize = 256;
+
 pub fn temporary_jpeg(bytes: &[u8]) -> Result<TempPath> {
     let mut file = tempfile::Builder::new()
         .prefix("store-code-")
@@ -97,7 +102,10 @@ impl Source {
         match self {
             Self::Clipboard(bytes) => Ok(vec![prepare(bytes)?]),
             Self::Files(paths) => {
-                ensure!((1..=3).contains(&paths.len()), "Select up to three images");
+                ensure!(
+                    (1..=MAX_ATTACHED).contains(&paths.len()),
+                    "Select up to {MAX_ATTACHED} images"
+                );
                 paths
                     .into_iter()
                     .map(|path| {
