@@ -262,7 +262,7 @@ pub(super) fn dot(group: Group) -> Div {
 }
 
 /// Text the reviewer can highlight and copy. Links in it open on click.
-pub(super) fn selectable(id: String, text: impl Into<SharedString>) -> Div {
+pub(super) fn selectable(id: String, text: impl Into<SharedString>) -> AnyElement {
     crate::link_text::linked(ElementId::Name(id.into()), text.into())
 }
 

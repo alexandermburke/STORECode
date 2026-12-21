@@ -1,11 +1,12 @@
 //! Selectable text whose web links, files and folders open on click.
-//! Dragging still selects. Only a press and release on the same link opens it.
+//! Dragging still selects. A right click offers Open, Copy and Show in folder.
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::*;
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 use store_code_agents::links::{self, Link, Target};
 
 /// Selectable `text` with its links underlined and clickable.
-pub fn linked(id: ElementId, text: SharedString) -> Div {
+pub fn linked(id: ElementId, text: SharedString) -> AnyElement {
     let found = links::links(&text);
     let style = HighlightStyle {
         color: Some(rgb(crate::theme::ACCENT).into()),
@@ -16,11 +17,15 @@ pub fn linked(id: ElementId, text: SharedString) -> Div {
         }),
         ..Default::default()
     };
-    let selectable = gpui_kit::base::SelectableText::new(id, text.clone())
+    let selectable = gpui_kit::base::SelectableText::new(id.clone(), text.clone())
         .highlights(found.iter().map(|l| (l.range.clone(), style)));
-    let mut wrapper = div().relative().min_w_0().child(selectable);
-    if !found.is_empty() {
-        wrapper = wrapper.child(
+    let wrapper = div().relative().min_w_0().child(selectable);
+    if found.is_empty() {
+        return wrapper.into_any_element();
+    }
+    wrapper
+        .id(ElementId::Name(format!("links-{id}").into()))
+        .child(
             canvas(
                 move |bounds, window, _| link_boxes(&text, &found, bounds, window),
                 |_, boxes, window, _| listen(boxes, window),
@@ -29,9 +34,83 @@ pub fn linked(id: ElementId, text: SharedString) -> Div {
             .top_0()
             .left_0()
             .size_full(),
-        );
+        )
+        .context_menu(|menu, _, _| match RIGHT_CLICKED.take() {
+            Some(target) => link_menu(menu, target),
+            // Not on a link: an empty menu is never shown.
+            None => menu,
+        })
+        .into_any_element()
+}
+
+thread_local! {
+    /// The link under the last right press, for the menu that press opens.
+    static RIGHT_CLICKED: RefCell<Option<Target>> = const { RefCell::new(None) };
+}
+
+fn link_menu(
+    menu: gpui_kit::component::menu::PopupMenu,
+    target: Target,
+) -> gpui_kit::component::menu::PopupMenu {
+    let labels = menu_labels(&target);
+    let opened = target.clone();
+    let mut menu =
+        menu.item(PopupMenuItem::new(labels.open).on_click(move |_, _, cx| open(&opened, cx)));
+    let text = match &target {
+        Target::Url(url) => url.clone(),
+        Target::Path(path) => path.clone(),
+    };
+    menu =
+        menu.item(PopupMenuItem::new(labels.copy).on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+        }));
+    if let Target::Path(path) = target {
+        menu = menu
+            .item(PopupMenuItem::new("Show in folder").on_click(move |_, _, cx| reveal(&path, cx)));
     }
-    wrapper
+    menu
+}
+
+struct MenuLabels {
+    open: &'static str,
+    copy: &'static str,
+}
+
+fn menu_labels(target: &Target) -> MenuLabels {
+    match target {
+        Target::Url(_) => MenuLabels {
+            open: "Open link",
+            copy: "Copy link",
+        },
+        Target::Path(path) if std::path::Path::new(path).is_dir() => MenuLabels {
+            open: "Open folder",
+            copy: "Copy path",
+        },
+        Target::Path(_) => MenuLabels {
+            open: "Open file",
+            copy: "Copy path",
+        },
+    }
+}
+
+/// Show a file selected in its folder. Elsewhere than Windows, open the folder.
+fn reveal(path: &str, cx: &mut App) {
+    let path = std::path::Path::new(path);
+    #[cfg(windows)]
+    if path.exists() {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        if std::process::Command::new("explorer")
+            .arg(arg)
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        cx.open_with_system(parent);
+    }
 }
 
 /// Open a link the way the system would.
@@ -145,37 +224,54 @@ fn rows(
 }
 
 fn listen(boxes: Vec<LinkBox>, window: &mut Window) {
-    let pressed: Rc<Cell<Option<usize>>> = Rc::default();
-    let hitboxes: Vec<Hitbox> = boxes.iter().map(|b| b.hitbox.clone()).collect();
     for link in &boxes {
         window.set_cursor_style(CursorStyle::PointingHand, &link.hitbox);
     }
+    let boxes = Rc::new(boxes);
     {
-        let pressed = pressed.clone();
+        // Capture runs before the menu's own press handler builds the menu.
+        let boxes = boxes.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
-            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                pressed.set(hitboxes.iter().position(|h| h.is_hovered(window)));
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Right {
+                if let Some(link) = boxes.iter().find(|b| b.hitbox.is_hovered(window)) {
+                    RIGHT_CLICKED.set(Some((*link.target).clone()));
+                }
             }
         });
     }
+    // The press starts a text selection and redraws the window, so this
+    // frame's listeners never see it. Decide on the release alone: a drag
+    // leaves text selected, a click does not.
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
             return;
         }
-        let Some(i) = pressed.take() else {
+        let Some(link) = boxes.iter().find(|b| b.hitbox.is_hovered(window)) else {
             return;
         };
-        // A drag that ends elsewhere is a selection, not a click.
-        if let Some(link) = boxes.get(i).filter(|b| b.hitbox.is_hovered(window)) {
-            open(&link.target, cx);
+        if gpui_kit::base::TextSelection::has_selection(window, cx) {
+            return;
         }
+        cx.stop_propagation();
+        open(&link.target, cx);
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{overlap, rows};
+    use super::{menu_labels, overlap, rows};
     use gpui_kit::{point, px};
+    use store_code_agents::links::Target;
+
+    #[test]
+    fn menu_names_what_the_link_opens() {
+        let url = menu_labels(&Target::Url("https://example.com".into()));
+        assert_eq!((url.open, url.copy), ("Open link", "Copy link"));
+        let dir = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(menu_labels(&Target::Path(dir)).open, "Open folder");
+        let file = menu_labels(&Target::Path("C:/no/such/file.rs".into()));
+        assert_eq!((file.open, file.copy), ("Open file", "Copy path"));
+    }
 
     #[test]
     fn links_split_across_paragraphs() {
