@@ -8,6 +8,10 @@ use store_code_git::session::TeamRoster;
 
 /// Wait this long before allowing a forced close.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
+/// Room the team chat keeps under the pinned header, about four lines.
+const CHAT_MIN_HEIGHT: f32 = 4. * super::scroll::LINE_HEIGHT;
+/// Dock height that fits the pinned header, four chat lines and the composer.
+const PINNED_HEADER_MIN_DOCK: f32 = 360.;
 
 /// End team is waiting on saves.
 pub(super) struct Ending {
@@ -855,13 +859,30 @@ impl Workspace {
                         .child(format!("Waiting for {}...", waiting.join(", "))),
                 );
             }
+            // A short dock can't hold a pinned header, the chat and the composer,
+            // so the header scrolls with the chat there.
+            let short = !d.full && self.dock_height < PINNED_HEADER_MIN_DOCK;
+            let header = if short {
+                body = div().child(header).child(body);
+                None
+            } else {
+                Some(header)
+            };
             let messages = VerticalPane::new(panel_id, body).follow_end();
             let composer =
                 self.drop_images(Target::Team, div().id(("team-composer", self.active)), cx);
+            // In a tall dock the composer gives up height before the chat does,
+            // and scrolls inside itself.
             let mut body = composer
                 .overflow_y_scroll()
                 .max_h(relative(0.65))
-                .flex_none()
+                .map(|b| {
+                    if short {
+                        b.flex_none()
+                    } else {
+                        b.flex_initial().min_h_0()
+                    }
+                })
                 .px_4()
                 .pb_2()
                 .text_sm()
@@ -997,8 +1018,17 @@ impl Workspace {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(header)
-                .child(messages)
+                .children(header)
+                // The pinned header and composer must never squeeze the chat shut.
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .when(!short, |d| d.min_h(px(CHAT_MIN_HEIGHT)))
+                        .child(messages),
+                )
                 .child(body)
                 .into_any_element();
         } else {

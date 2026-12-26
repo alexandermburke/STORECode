@@ -499,15 +499,14 @@ impl Workspace {
                         .placeholder("Write a reply")
                 }));
             }
-            // Give a team member the room the Team panel took. Its draft and
-            // recipient stay, and the Team button reopens it.
+            // Keep the Team panel open beside a member's details. Leave full
+            // screen so the details stay visible.
             let member = d
                 .team
                 .running
                 .as_ref()
                 .is_some_and(|run| run.members.contains(name));
             if member && d.open && d.team.visible {
-                d.open = false;
                 d.full = false;
             }
             if let Some(input) = &d.reply {
@@ -1435,9 +1434,24 @@ impl Workspace {
                         },
                     ))
                     .child(self.image_button(Target::Reply, cx))
-                    .child(div().flex_1().min_w_0().child(
-                        gpui_kit::component::input::Textarea::new(input).disabled(d.reply_sending),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            // Enter sends, like the team composer. Shift+Enter adds a line.
+                            .capture_action(cx.listener(
+                                |this, key: &gpui_kit::component::input::Enter, w, cx| {
+                                    if !key.shift {
+                                        cx.stop_propagation();
+                                        this.send_reply(w, cx);
+                                    }
+                                },
+                            ))
+                            .child(
+                                gpui_kit::component::input::Textarea::new(input)
+                                    .disabled(d.reply_sending),
+                            ),
+                    )
                     .child(
                         super::send_button("reply-send", "Send reply".to_owned(), sendable)
                             .when(sendable, |b| {

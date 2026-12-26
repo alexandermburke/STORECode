@@ -5,8 +5,9 @@ use gpui_kit::*;
 
 const MESSAGE_LINES: usize = 12;
 pub(super) const LINE_HEIGHT: f32 = 24.;
-/// How close to the end still counts as reading the newest message.
-const END_SLACK: f32 = 24.;
+/// How close to the end still counts as reading the newest message. Subpixel
+/// only, so a small scroll up by the reader is never undone on the next frame.
+const END_SLACK: f32 = 1.;
 
 /// True when the view shows the end, or has nothing to scroll.
 fn at_end(offset: f32, max: f32) -> bool {
@@ -175,9 +176,11 @@ mod tests {
     fn following_stops_once_the_reader_scrolls_up() {
         // Nothing to scroll yet, or a new pane.
         assert!(at_end(0., 0.));
-        // At the end, or within a line of it.
+        // At the end, allowing for subpixel rounding.
         assert!(at_end(-400., 400.));
         assert!(at_end(-400. + END_SLACK, 400.));
+        // A small trackpad scroll up leaves the end, so it is not undone.
+        assert!(!at_end(-397., 400.));
         // Scrolled up to read older messages.
         assert!(!at_end(-200., 400.));
         assert!(!at_end(0., 400.));

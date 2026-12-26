@@ -529,8 +529,11 @@ impl Workspace {
             dock.confirm = false;
         }
         dock.active = i;
-        dock.feed = false;
-        dock.team.visible = false;
+        // An exited tab closes without asking, so the Team panel can stay.
+        if !dock.tabs[i].exited {
+            dock.feed = false;
+            dock.team.visible = false;
+        }
         self.close_tab(window, cx);
     }
 
@@ -553,7 +556,8 @@ impl Workspace {
         if dock.tabs.is_empty() {
             dock.full = false;
             dock.feed = false;
-            dock.open = false;
+            // Team setup still works with no sessions open.
+            dock.open = dock.team.visible;
             window.focus(&self.focus, cx);
         } else {
             dock.focus(window, cx);
@@ -747,11 +751,6 @@ impl Workspace {
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
-        if !d.open || !d.team.visible {
-            bar = bar
-                .child(self.models_button(compact, cx))
-                .child(self.access_button(compact, cx));
-        }
         if d.open && !d.tabs.is_empty() {
             let attention: std::collections::HashSet<String> = self
                 .agent_rows()
