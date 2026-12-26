@@ -9,6 +9,9 @@ pub struct ReviewFile {
     pub path: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    /// Git's executable bit for the base and working versions. Absent files use false.
+    pub base_executable: bool,
+    pub executable: bool,
     pub issue: Option<String>,
 }
 
@@ -46,6 +49,10 @@ impl ReviewStatus {
 struct Mark {
     base: Option<Arc<str>>,
     version: Option<Arc<str>>,
+    #[serde(default)]
+    base_executable: bool,
+    #[serde(default)]
+    executable: bool,
     #[serde(skip)]
     reverted: bool,
 }
@@ -85,7 +92,10 @@ impl ReviewSession {
             let status = match self.marks.get(&file.path) {
                 _ if file.issue.is_some() => ReviewStatus::Unavailable,
                 None => ReviewStatus::Pending,
-                Some(mark) if mark.version.as_deref() == file.after.as_deref() => {
+                Some(mark)
+                    if mark.version.as_deref() == file.after.as_deref()
+                        && mark.executable == file.executable =>
+                {
                     ReviewStatus::Reviewed
                 }
                 Some(_) => ReviewStatus::Changed,
@@ -103,6 +113,8 @@ impl ReviewSession {
                     path: path.clone(),
                     before: mark.base.as_deref().map(str::to_owned),
                     after: mark.base.as_deref().map(str::to_owned),
+                    base_executable: mark.base_executable,
+                    executable: mark.base_executable,
                     issue: None,
                 });
             }
@@ -154,6 +166,8 @@ impl ReviewSession {
                     Mark {
                         base: file.before.as_deref().map(Arc::from),
                         version: file.after.as_deref().map(Arc::from),
+                        base_executable: file.base_executable,
+                        executable: file.executable,
                         reverted: false,
                     },
                 );
@@ -182,6 +196,8 @@ impl ReviewSession {
                         Mark {
                             base: file.before.as_deref().map(Arc::from),
                             version: file.after.as_deref().map(Arc::from),
+                            base_executable: file.base_executable,
+                            executable: file.executable,
                             reverted: false,
                         },
                     );
@@ -219,8 +235,27 @@ mod tests {
             path: path.into(),
             before: before.map(str::to_owned),
             after: after.map(str::to_owned),
+            base_executable: false,
+            executable: false,
             issue: None,
         }
+    }
+
+    #[test]
+    fn executable_marks_survive_restore_and_requeue_on_mode_only_changes() {
+        let mut script = file("run", Some("same"), Some("same"));
+        script.executable = true;
+        let mut session = ReviewSession::default();
+        session.replace(vec![script.clone()]);
+        assert_eq!(session.mark_all(), 1);
+        let mut restored = ReviewSession::from_marks(session.marks());
+        restored.replace(vec![script.clone()]);
+        assert_eq!(restored.status("run"), ReviewStatus::Reviewed);
+        restored.replace(Vec::new());
+        assert_eq!(restored.status("run"), ReviewStatus::Changed);
+        assert!(!restored.files()[0].executable);
+        restored.replace(vec![script]);
+        assert_eq!(restored.status("run"), ReviewStatus::Reviewed);
     }
 
     #[test]

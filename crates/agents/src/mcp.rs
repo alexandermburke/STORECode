@@ -155,6 +155,9 @@ fn dispatch(
                     if !snapshot.statuses.is_empty() {
                         data["team_reports"] = json!(snapshot.statuses);
                     }
+                    if let Some(last) = snapshot.missed_through {
+                        data["missed_through"] = json!(last);
+                    }
                     (false, data.to_string())
                 }
                 // Keep credentials, raw requests and environment details out of errors.
@@ -177,7 +180,10 @@ fn wait_for_message(
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         let snapshot = relay(Command::Inbox { after })?;
-        if !snapshot.messages.is_empty() || Instant::now() >= deadline {
+        if snapshot.missed_through.is_some()
+            || !snapshot.messages.is_empty()
+            || Instant::now() >= deadline
+        {
             return Ok(snapshot);
         }
         std::thread::sleep(
@@ -283,6 +289,29 @@ fn tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_tools_report_a_gap_even_when_no_messages_remain() {
+        for name in ["read_inbox", "wait_for_message"] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":{"after":2}}});
+            let mut initialized = true;
+            let calls = std::cell::Cell::new(0);
+            let result = dispatch(request, &mut initialized, Some("worker"), &|command| {
+                assert_eq!(command, Command::Inbox { after: 2 });
+                assert_eq!(calls.replace(1), 0, "must return on the first gap");
+                Ok(Snapshot {
+                    missed_through: Some(3),
+                    ..Snapshot::default()
+                })
+            })
+            .unwrap();
+            let text = result["result"]["content"][0]["text"].as_str().unwrap();
+            let data: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(data["missed_through"], 3);
+            assert_eq!(data["messages"], json!([]));
+        }
+    }
 
     #[test]
     fn protocol_and_tool_calls_use_only_authenticated_relay_commands() -> Result<()> {

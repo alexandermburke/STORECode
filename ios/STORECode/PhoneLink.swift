@@ -11,9 +11,12 @@ final class PhoneLink {
   private var readiness: CheckedContinuation<Void, Error>?
   private var stopped = false
   private let queue = DispatchQueue(label: "STORECode.phone")
+  private let pinCheck: PinCheck
 
   init(_ pair: Pairing) {
     let pin = pair.pin
+    let pinCheck = PinCheck()
+    self.pinCheck = pinCheck
     let tls = NWProtocolTLS.Options()
     sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
     sec_protocol_options_set_verify_block(
@@ -27,6 +30,7 @@ final class PhoneLink {
         let hash = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
         let actual = Data(hash).base64EncodedString().replacingOccurrences(of: "+", with: "-")
           .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        if actual != pin { pinCheck.mismatch() }
         finish(actual == pin)
       }, queue)
     let options = NWParameters(tls: tls)
@@ -72,6 +76,11 @@ final class PhoneLink {
     let data = try await exchange(JSONEncoder().encode(hello))
     let welcome = try JSONDecoder().decode(Welcome.self, from: data)
     guard welcome.ok else {
+      if resuming {
+        throw LinkError(
+          "This computer no longer accepts this iPhone. Pair again from Settings → Pair iPhone on the computer.",
+          needsPairing: true)
+      }
       throw LinkError("The code expired or was already used. Pair again on your computer.")
     }
     if resuming { return nil }
@@ -90,6 +99,12 @@ final class PhoneLink {
       result.resume()
     } else {
       close()
+      if pinCheck.failed {
+        result.resume(
+          throwing: LinkError(
+            "This computer's identity changed. Pair again to trust it.", needsPairing: true))
+        return
+      }
       result.resume(
         throwing: LinkError(
           "Unable to verify the computer. Check Wi-Fi, local network access and your pairing code.")
@@ -173,4 +188,12 @@ final class PhoneLink {
     }
     return result
   }
+}
+
+/// Remember a certificate mismatch seen on the TLS queue.
+private final class PinCheck: @unchecked Sendable {
+  private let lock = NSLock()
+  private var seen = false
+  func mismatch() { lock.withLock { seen = true } }
+  var failed: Bool { lock.withLock { seen } }
 }

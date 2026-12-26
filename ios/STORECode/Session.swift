@@ -85,6 +85,8 @@ final class Session: ObservableObject {
   @Published private(set) var marking = false
   @Published private(set) var connecting = false
   @Published private(set) var reconnecting = false
+  /// Set when the selected computer rejected this phone. Reconnecting stops until it's paired again.
+  @Published private(set) var lost: String?
   @Published var problem: String?
   @Published var draft: String?
   private let store: PairingStore
@@ -139,6 +141,7 @@ final class Session: ObservableObject {
         _ = try? await connection.request(Command(op: "unpair"), as: Empty.self)
         throw error
       }
+      lost = nil
       supervise()
     } catch {
       guard link === connection else { return }
@@ -175,6 +178,7 @@ final class Session: ObservableObject {
     }
     stopTransport()
     state = nil
+    lost = nil
     if active && id != nil { supervise() }
   }
 
@@ -192,7 +196,10 @@ final class Session: ObservableObject {
     let wasSelected = id == computers.selected
     var updated = computers
     updated.saved.removeAll { $0.id == id }
-    if wasSelected { updated.selected = nil }
+    if wasSelected {
+      updated.selected = nil
+      lost = nil
+    }
     do { try persist(updated) } catch {
       problem = error.localizedDescription
       return
@@ -210,7 +217,7 @@ final class Session: ObservableObject {
   }
 
   private func supervise() {
-    guard let credential else { return }
+    guard let credential, lost == nil else { return }
     let run = generation
     reconnecting = link == nil
     poll = Task {
@@ -231,6 +238,11 @@ final class Session: ObservableObject {
           guard generation == run, !Task.isCancelled else { return }
           link?.close()
           link = nil
+          if let failure = error as? LinkError, failure.needsPairing {
+            reconnecting = false
+            lost = failure.errorDescription
+            return
+          }
           reconnecting = true
           try? await Task.sleep(for: .seconds(delay))
           delay = min(12, delay * 2)

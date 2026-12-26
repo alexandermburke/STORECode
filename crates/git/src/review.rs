@@ -16,6 +16,8 @@ pub use store_code_core::review::ReviewFile;
 #[derive(Default)]
 struct Change {
     old_blob: Option<String>,
+    base_executable: bool,
+    executable: Option<bool>,
     deleted: bool,
     unsupported: bool,
 }
@@ -88,6 +90,8 @@ impl Repo {
                 path.to_owned(),
                 Change {
                     old_blob: (old_mode != "000000").then(|| blob.to_owned()),
+                    base_executable: old_mode == "100755",
+                    executable: (new_mode != "000000").then_some(new_mode == "100755"),
                     deleted: new_mode == "000000",
                     unsupported,
                 },
@@ -127,6 +131,8 @@ impl Repo {
                     path,
                     before: None,
                     after: None,
+                    base_executable: change.base_executable,
+                    executable: change.executable.unwrap_or_default(),
                     issue: None,
                 };
                 let read = (|| -> Result<()> {
@@ -135,7 +141,10 @@ impl Repo {
                         file.before = Some(read_blob(id, &mut input, &mut output, &mut budget)?);
                     }
                     if !change.deleted {
-                        file.after = Some(read_working_file(&root, &file.path, &mut budget)?);
+                        let (text, executable) = working_version(&root, &file.path, &mut budget)?;
+                        file.after = Some(text);
+                        // Untracked paths have no Git mode, including recreated staged deletions.
+                        file.executable = change.executable.unwrap_or(executable);
                     }
                     Ok(())
                 })();
@@ -173,6 +182,10 @@ fn decode(bytes: Vec<u8>, budget: &mut usize) -> Result<String> {
 }
 
 pub(crate) fn read_working_file(root: &Path, name: &str, budget: &mut usize) -> Result<String> {
+    Ok(working_version(root, name, budget)?.0)
+}
+
+fn working_version(root: &Path, name: &str, budget: &mut usize) -> Result<(String, bool)> {
     let path = root.join(name);
     let metadata = fs::symlink_metadata(&path).context("Cannot inspect working file")?;
     ensure!(metadata.is_file(), "Cannot preview links or special files");
@@ -185,7 +198,14 @@ pub(crate) fn read_working_file(root: &Path, name: &str, budget: &mut usize) -> 
     fs::File::open(path)?
         .take(MAX_FILE as u64 + 1)
         .read_to_end(&mut bytes)?;
-    decode(bytes, budget)
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o100 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    Ok((decode(bytes, budget)?, executable))
 }
 
 fn read_blob(

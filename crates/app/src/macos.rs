@@ -14,7 +14,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", Quit, None),
+        // Cmd+W closes the open file preview. Quit stays on Cmd+Q.
+        KeyBinding::new("cmd-w", CloseSource, Some("!Terminal && !Input")),
         KeyBinding::new("cmd-o", AddProject, None),
         KeyBinding::new("cmd-s", SaveFile, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),

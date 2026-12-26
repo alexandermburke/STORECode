@@ -2,7 +2,12 @@ import Foundation
 
 struct LinkError: LocalizedError {
   let errorDescription: String?
-  init(_ description: String) { errorDescription = description }
+  /// Retrying can't help. The phone needs a fresh pairing.
+  let needsPairing: Bool
+  init(_ description: String, needsPairing: Bool = false) {
+    errorDescription = description
+    self.needsPairing = needsPairing
+  }
 }
 
 struct Pairing: Codable {
@@ -218,9 +223,6 @@ struct TeamChat: Decodable, Identifiable {
   let id, after: UInt64
   let lead: String
   let members, live: [String]
-
-  static let briefing =
-    "Give me a quick update. What is each agent doing, what has finished, what is blocked, and what do you need from me?"
 
   func conversation(in messages: [Message]) -> [Message] {
     var batches = Set<UInt64>()

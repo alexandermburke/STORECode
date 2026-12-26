@@ -169,6 +169,8 @@ mod tests {
             path: "src/a.rs".into(),
             before: Some(before.into()),
             after: Some(after.into()),
+            base_executable: false,
+            executable: false,
             issue: None,
         };
         let diff = FileDiff::build(Some(before), &file, &[]);
@@ -221,6 +223,8 @@ mod tests {
             path: "src/a.rs".into(),
             before: None,
             after: Some("a\nb\n".into()),
+            base_executable: false,
+            executable: false,
             issue: None,
         };
         let diff = FileDiff::build(None, &file, &[]);

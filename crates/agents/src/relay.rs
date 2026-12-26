@@ -183,6 +183,9 @@ impl Status {
 pub struct Snapshot {
     pub peers: Vec<String>,
     pub messages: Vec<Message>,
+    /// Last unread message lost from this inbox after the requested cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_through: Option<u64>,
     /// All reports for the reviewer, current worker reports for the team lead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub statuses: BTreeMap<String, Status>,
@@ -250,6 +253,7 @@ struct Peer {
     joined_after: u64,
     /// Last message ID read in this inbox.
     read: u64,
+    missed_through: Option<u64>,
 }
 
 struct TeamScope {
@@ -291,6 +295,8 @@ impl State {
         let visible = |m: &Message| m.id > peer.joined_after && (m.to == *id || m.to == "all");
         let mut statuses = BTreeMap::new();
         let mut read_upto = None;
+        let mut missed_through = None;
+        let mut evicted = None;
         let mut goal = None;
         let messages = match request.command {
             Command::List => {
@@ -313,6 +319,7 @@ impl State {
                 Vec::new()
             }
             Command::Inbox { after } => {
+                missed_through = peer.missed_through.filter(|&last| last > after);
                 let found: Vec<_> = self
                     .messages
                     .iter()
@@ -353,7 +360,7 @@ impl State {
                     reply_to,
                 };
                 if self.messages.len() == HISTORY {
-                    self.messages.pop_front();
+                    evicted = self.messages.pop_front();
                 }
                 self.messages.push_back(message.clone());
                 vec![message]
@@ -382,9 +389,18 @@ impl State {
                 peer.read = peer.read.max(upto.min(self.last_id));
             }
         }
+        if let Some(lost) = evicted {
+            // Read marks start at registration, so a reused ID cannot inherit earlier gaps.
+            for (recipient, peer) in &mut self.peers {
+                if lost.id > peer.read && (lost.to == "all" || lost.to == *recipient) {
+                    peer.missed_through = Some(lost.id);
+                }
+            }
+        }
         Ok(Snapshot {
             peers: self.peers(),
             messages,
+            missed_through,
             statuses,
             goal,
             ..Default::default()
@@ -402,6 +418,7 @@ impl State {
         Snapshot {
             peers: self.peers(),
             messages: self.messages.iter().cloned().collect(),
+            missed_through: None,
             statuses: self.statuses.clone(),
             status_revision: self.status_revision,
             read: self.read_marks(),
@@ -464,6 +481,7 @@ impl Relay {
             token: token.clone(),
             joined_after: state.last_id,
             read: state.last_id,
+            missed_through: None,
         };
         state.peers.insert(id.to_owned(), peer);
         Ok(vec![
@@ -865,6 +883,45 @@ mod tests {
         assert!(a(send("all", "\x1b[31m", None)).is_err());
         assert!(a(send("all", &"x".repeat(4097), None)).is_err());
         assert!(a(send("all", &"x".repeat(MAX_REQUEST), None)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn eviction_reports_only_unread_messages_for_this_registration() -> Result<()> {
+        let relay = Relay::for_workspace()?;
+        let worker = client(&relay, "worker")?;
+        let observer = client(&relay, "observer")?;
+        let reader = client(&relay, "reader")?;
+        relay.register("other")?;
+        let submit = |to: &str| {
+            relay.state.lock().unwrap().handle(Request {
+                token: relay.reviewer.clone().unwrap(),
+                command: send(to, "message", None),
+            })
+        };
+        let flood = || -> Result<()> {
+            for _ in 0..=HISTORY {
+                submit("other")?;
+            }
+            Ok(())
+        };
+        let lost = submit("worker")?.messages[0].id;
+        flood()?;
+        let inbox = worker(Command::Inbox { after: 0 })?;
+        assert_eq!(inbox.missed_through, Some(lost));
+        assert!(inbox.messages.is_empty());
+        assert_eq!(worker(Command::Inbox { after: lost })?.missed_through, None);
+        assert_eq!(observer(Command::Inbox { after: 0 })?.missed_through, None);
+        let broadcast = submit("all")?.messages[0].id;
+        assert_eq!(reader(Command::Inbox { after: 0 })?.messages.len(), 1);
+        let late = client(&relay, "late")?;
+        flood()?;
+        submit("worker")?;
+        let inbox = worker(Command::Inbox { after: lost })?;
+        assert_eq!(inbox.missed_through, Some(broadcast));
+        assert_eq!(inbox.messages.len(), 1);
+        assert_eq!(reader(Command::Inbox { after: 0 })?.missed_through, None);
+        assert_eq!(late(Command::Inbox { after: 0 })?.missed_through, None);
         Ok(())
     }
 

@@ -54,6 +54,8 @@ struct Run {
 struct Edit {
     agent: String,
     event: String,
+    #[serde(default)]
+    executable: bool,
     hash: Hash,
 }
 
@@ -68,7 +70,13 @@ fn revision(base: &str, files: &[ReviewFile]) -> Option<Hash> {
         }
         hash.update((file.path.len() as u64).to_le_bytes());
         hash.update(file.path.as_bytes());
-        hash.update([u8::from(file.after.is_some())]);
+        // Preserve existing hashes for deletions (0) and non-executable files (1).
+        let mode = match (&file.after, file.executable) {
+            (None, _) => 0,
+            (Some(_), false) => 1,
+            (Some(_), true) => 2,
+        };
+        hash.update([mode]);
         if let Some(text) = &file.after {
             hash.update((text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
@@ -164,7 +172,7 @@ pub fn load(repo: &Repo, base: &str, files: &[ReviewFile]) -> Result<Evidence> {
             (record.edits.get(&file.path), &file.after, &file.issue)
         {
             let digest: Hash = Sha256::digest(after.as_bytes()).into();
-            if edit.hash == digest {
+            if edit.hash == digest && edit.executable == file.executable {
                 evidence.authors.insert(
                     file.path.clone(),
                     format!("{} (self-reported, event {})", edit.agent, edit.event),
@@ -261,15 +269,18 @@ fn execute(repo: &Repo, base: &str, args: &[String], agent: Option<&str>) -> Res
                     "Expected a nonempty agent and tool event ID"
                 );
             }
-            let text = repo
+            let file = repo
                 .review_files(base)?
                 .into_iter()
                 .find(|file| file.path == *name && file.issue.is_none())
-                .and_then(|file| file.after)
                 .context("Expected a changed, readable file at a repository-relative Git path")?;
+            let text = file
+                .after
+                .context("Cannot record an edit for a deleted file")?;
             let edit = Edit {
                 agent: agent.into(),
                 event: event.clone(),
+                executable: file.executable,
                 hash: Sha256::digest(text.as_bytes()).into(),
             };
             update(&path, |record| {
@@ -399,6 +410,52 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn chmod_invalidates_review_checks_and_attribution_until_reverted() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        use store_code_core::review::{ReviewSession, ReviewStatus};
+        let (_dir, repo, base) = setup()?;
+        let path = repo.root().join("changed.txt");
+        repo.git(&["config", "core.filemode", "true"])?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+        for tracked in [false, true] {
+            if tracked {
+                repo.git(&["add", "changed.txt"])?;
+            }
+            let mut session = ReviewSession::default();
+            session.replace(repo.review_files(&base)?);
+            session.toggle("changed.txt");
+            execute(
+                &repo,
+                &base,
+                &args(&["record-edit", "changed.txt", "event"]),
+                Some("worker"),
+            )?;
+            execute(
+                &repo,
+                &base,
+                &args(&["check", "--", "git", "--version"]),
+                None,
+            )?;
+            for (mode, changed) in [(0o755, true), (0o644, false)] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+                let files = repo.review_files(&base)?;
+                let evidence = load(&repo, &base, &files)?;
+                assert_eq!(evidence.checks[0].stale, changed);
+                assert_eq!(evidence.authors.is_empty(), changed);
+                session.replace(files);
+                let expected = if changed {
+                    ReviewStatus::Changed
+                } else {
+                    ReviewStatus::Reviewed
+                };
+                assert_eq!(session.status("changed.txt"), expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn check_results_follow_source_and_mutating_checks_stay_stale() -> Result<()> {
         let (_dir, repo, base) = setup()?;
         let view = || load(&repo, &base, &repo.review_files(&base)?);
@@ -449,6 +506,8 @@ mod tests {
             path: "a".into(),
             before: Some("base".into()),
             after: None,
+            base_executable: false,
+            executable: false,
             issue: None,
         }];
         let deletion = revision("base", &files);

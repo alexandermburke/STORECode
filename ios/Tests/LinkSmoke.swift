@@ -142,10 +142,10 @@ enum LinkSmoke {
     let stale = await restored.send(
       Command(op: "teamMessage", project: 1, body: "Stale", control: 40, audience: .lead))
     precondition(!stale)
-    let brief = await restored.send(
+    let toLead = await restored.send(
       Command(
-        op: "teamMessage", project: 1, body: TeamChat.briefing, control: chat.id, audience: .lead))
-    precondition(brief)
+        op: "teamMessage", project: 1, body: "Status?", control: chat.id, audience: .lead))
+    precondition(toLead)
     let broadcast = await restored.send(
       Command(
         op: "teamMessage", project: 1, body: "Check totals", control: chat.id, audience: .team))

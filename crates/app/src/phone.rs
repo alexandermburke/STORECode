@@ -880,7 +880,7 @@ mod tests {
             };
             assert_eq!(recipient, audience);
             if audience == super::Audience::Lead {
-                assert!(body.contains("each agent"));
+                assert_eq!(body, "Status?");
             } else {
                 assert_eq!(body, "Check totals");
             }

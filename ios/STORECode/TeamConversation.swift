@@ -11,7 +11,7 @@ struct TeamChatPreview: View {
       Label("Team chat", systemImage: "bubble.left.and.bubble.right")
         .font(.headline).foregroundStyle(Color.accentColor)
       Text("Lead · \(chat.lead)").font(.subheadline.bold())
-      Text(update?.body ?? "Ask for a progress update or send the team a message.")
+      Text(update?.body ?? "Send the lead or the whole team a message.")
         .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
     }.padding(.vertical, 5)
   }
@@ -24,23 +24,18 @@ struct TeamConversation: View {
   @State private var text = ""
   @StateObject private var images = ImageDraft()
   @State private var sending = false
-  @State private var notice: String?
 
-  private func send(_ recipient: TeamAudience, briefing: Bool = false) {
+  private func send(_ recipient: TeamAudience) {
     guard !sending else { return }
     let command = Command(
-      op: "teamMessage", project: project, body: briefing ? TeamChat.briefing : text,
-      control: run, audience: recipient, images: briefing ? nil : images.payload)
+      op: "teamMessage", project: project, body: text,
+      control: run, audience: recipient, images: images.payload)
     sending = true
-    notice = nil
     Task {
       defer { sending = false }
       guard await session.send(command) else { return }
-      if !briefing {
-        text = ""
-        images.clear()
-      }
-      notice = recipient == .lead ? "Sent to the lead" : "Sent to the team"
+      text = ""
+      images.clear()
     }
   }
 
@@ -84,7 +79,6 @@ struct TeamConversation: View {
       .scrollDismissesKeyboard(.interactively)
       .onChange(of: messages.last?.id) { _, id in
         guard let id else { return }
-        if messages.last?.from != "reviewer" { notice = nil }
         withAnimation { scroll.scrollTo(id, anchor: .bottom) }
       }
     }
@@ -109,12 +103,6 @@ struct TeamConversation: View {
             .font(.footnote).foregroundStyle(.orange)
         } else if audience == .team {
           Text(chat.live.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-        } else {
-          Button("Ask for update", systemImage: "text.bubble") { send(.lead, briefing: true) }
-            .font(.subheadline.weight(.medium)).disabled(sending)
-        }
-        if let notice {
-          Text(notice).font(.caption).foregroundStyle(.secondary)
         }
         MessageInput(
           text: $text, images: images,

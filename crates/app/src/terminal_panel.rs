@@ -199,11 +199,16 @@ impl TerminalPanel {
         if session.paste(line).is_err() {
             return false;
         }
+        // Submit only if nobody typed or pasted during the delay.
+        let before = self.last_input;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
             let _ = this.update(cx, |panel, _| {
+                if panel.last_input != before || panel.exited() {
+                    return;
+                }
                 if let Some(session) = &panel.session {
                     let _ = session.key(TerminalKey {
                         key: "enter".into(),

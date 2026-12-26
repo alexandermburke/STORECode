@@ -196,7 +196,9 @@ struct MessageInput: View {
       HStack(alignment: .bottom, spacing: 4) {
         if supportsImages { ImagePickerButton(draft: images) }
         TextField(placeholder, text: $text, axis: .vertical)
-          .lineLimit(1...5).autocorrectionDisabled().textInputAutocapitalization(.never)
+          // Shell input stays literal. Messages get native spell check and autocorrect.
+          .lineLimit(1...5).autocorrectionDisabled(terminal)
+          .textInputAutocapitalization(terminal ? .never : .sentences)
           .padding(.vertical, 11).padding(.leading, supportsImages ? 0 : 10)
         Button(action: send) {
           if sending {

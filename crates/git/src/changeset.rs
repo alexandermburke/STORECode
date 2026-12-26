@@ -313,6 +313,8 @@ mod tests {
             path: path.into(),
             before: None,
             after: Some("text".into()),
+            base_executable: false,
+            executable: false,
             issue: None,
         };
         let mut changes = Changeset::default();
@@ -333,6 +335,8 @@ mod tests {
             path: path.into(),
             before: None,
             after: issue.is_none().then(|| "text".into()),
+            base_executable: false,
+            executable: false,
             issue: issue.map(str::to_owned),
         };
         let queue = |changes: &Changeset| -> Vec<String> {
@@ -363,6 +367,8 @@ mod tests {
             path: "lib.rs".into(),
             before: Some("start".into()),
             after: Some(text.into()),
+            base_executable: false,
+            executable: false,
             issue: None,
         };
         let mut changes = Changeset::default();

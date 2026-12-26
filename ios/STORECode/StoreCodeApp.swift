@@ -21,7 +21,7 @@ struct StoreCodeApp: App {
           Welcome()
         }
       }
-      .disabled(session.reconnecting || intro)
+      .disabled(session.reconnecting || session.lost != nil || intro)
       .accessibilityHidden(intro)
       .overlay {
         if session.reconnecting {
@@ -35,6 +35,21 @@ struct StoreCodeApp: App {
               )
               .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
               Button("Choose another computer") { session.select(nil) }
+            }.padding(24).frame(maxWidth: 320).background(
+              .regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+          }
+        }
+      }
+      .overlay {
+        if let lost = session.lost, let computer = session.current {
+          ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 16) {
+              Text("Pair \(computer.name) again").font(.headline)
+              Text(lost)
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+              Button("Pair again") { session.select(nil) }.buttonStyle(.borderedProminent)
+              Button("Forget \(computer.name)", role: .destructive) { session.forget(computer.id) }
             }.padding(24).frame(maxWidth: 320).background(
               .regularMaterial, in: RoundedRectangle(cornerRadius: 24))
           }

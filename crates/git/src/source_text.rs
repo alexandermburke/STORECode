@@ -1,6 +1,8 @@
 //! Keep line endings and the byte order mark on save.
 use crate::{inventory::SOURCE_LIMIT, Repo};
 use anyhow::{ensure, Context, Result};
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Component, Path};
 
 /// File contents and original format.
@@ -67,6 +69,16 @@ impl Repo {
         expected: Option<&str>,
         text: &str,
     ) -> Result<SaveOutcome> {
+        ensure!(text.len() <= SOURCE_LIMIT, "Editing is limited to 2 MiB");
+        self.save_with(path, expected, |file| file.write_all(text.as_bytes()))
+    }
+
+    fn save_with(
+        &self,
+        path: &str,
+        expected: Option<&str>,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> Result<SaveOutcome> {
         ensure!(
             !path.is_empty()
                 && Path::new(path)
@@ -74,7 +86,6 @@ impl Repo {
                     .all(|part| matches!(part, Component::Normal(_))),
             "Expected a worktree-relative file path"
         );
-        ensure!(text.len() <= SOURCE_LIMIT, "Editing is limited to 2 MiB");
         let root = self.root().canonicalize()?;
         let target = root.join(path);
         let parent = target.parent().context("Missing parent folder")?;
@@ -82,15 +93,37 @@ impl Repo {
             parent.canonicalize()?.starts_with(&root),
             "Outside the worktree"
         );
-        if let Ok(metadata) = std::fs::symlink_metadata(&target) {
-            ensure!(metadata.is_file(), "Cannot edit links or special files");
-        }
-        if let Some(expected) = expected {
-            if self.read_source(path).ok().as_deref() != Some(expected) {
-                return Ok(SaveOutcome::Conflict);
+        let permissions = || -> Result<_> {
+            match fs::symlink_metadata(&target) {
+                Ok(metadata) => {
+                    ensure!(metadata.is_file(), "Cannot edit links or special files");
+                    Ok(Some(metadata.permissions()))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
             }
+        };
+        let original = permissions()?;
+        let matches = || expected.is_none() || self.read_source(path).ok().as_deref() == expected;
+        if !matches() {
+            return Ok(SaveOutcome::Conflict);
         }
-        std::fs::write(&target, text).context("Could not save the file")?;
+        if original.is_some() {
+            // A writable directory alone must not grant permission to edit a read-only file.
+            File::options().write(true).open(&target)?;
+        }
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        write(temp.as_file_mut()).context("Could not write the temporary file")?;
+        if let Some(mode) = &original {
+            temp.as_file().set_permissions(mode.clone())?;
+        }
+        temp.as_file().sync_all()?;
+        // Check again after the slow I/O. Rename publishes only the complete file.
+        if permissions()? != original || !matches() {
+            return Ok(SaveOutcome::Conflict);
+        }
+        temp.persist(&target)
+            .context("Could not replace the file")?;
         Ok(SaveOutcome::Saved)
     }
 }
@@ -98,7 +131,47 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+
+    #[test]
+    fn failed_or_superseded_writes_never_publish_the_temporary_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        crate::run_git(dir.path(), &["init", "-b", "main"])?;
+        let repo = Repo::discover(dir.path())?;
+        let path = dir.path().join("script");
+        fs::write(&path, "original")?;
+        let failed = repo.save_with("script", Some("original"), |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read_to_string(&path)?, "original");
+        let result = repo.save_with("script", Some("original"), |file| {
+            file.write_all(b"mine")?;
+            fs::write(&path, "concurrent edit")
+        })?;
+        assert_eq!(result, SaveOutcome::Conflict);
+        assert_eq!(fs::read_to_string(&path)?, "concurrent edit");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2); // .git and script
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserves_executable_permissions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        crate::run_git(dir.path(), &["init", "-b", "main"])?;
+        let repo = Repo::discover(dir.path())?;
+        let path = dir.path().join("script");
+        fs::write(&path, "old")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o751))?;
+        assert_eq!(
+            repo.write_source("script", Some("old"), "new")?,
+            SaveOutcome::Saved
+        );
+        assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o751);
+        Ok(())
+    }
 
     #[test]
     fn edits_round_trip_line_endings_and_byte_order_marks() {
