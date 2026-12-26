@@ -297,9 +297,9 @@ struct Console: View {
 struct AgentsView: View {
   let snapshot: Snapshot
   @EnvironmentObject private var session: Session
-  @State private var lead = "codex"
-  @State private var codex = 1
-  @State private var claude = 0
+  @AppStorage("teamLead") private var lead = "codex"
+  @AppStorage("teamCodexWorkers") private var codex = 1
+  @AppStorage("teamClaudeWorkers") private var claude = 0
   @State private var goal = ""
   @StateObject private var goalImages = ImageDraft()
   @State private var launching = false

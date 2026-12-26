@@ -234,11 +234,7 @@ impl Workspace {
                 cx.background_executor().timer(pause).await;
                 let next = this.update(cx, |this, cx| {
                     // Animate only while visible.
-                    if this.window_active
-                        && this.settings.lotus
-                        && this.current().dock.orchestrate
-                        && !cx.reduce_motion()
-                    {
+                    if this.animate_lotus(cx) {
                         this.lotus_tick = this.lotus_tick.wrapping_add(1);
                         let shots = this.shots();
                         this.stage.advance(&shots);
@@ -272,13 +268,16 @@ impl Workspace {
         workspace
     }
 
+    fn animate_lotus(&self, cx: &App) -> bool {
+        self.window_active
+            && self.settings.lotus
+            && self.current().dock.showing_overview()
+            && !cx.reduce_motion()
+    }
+
     /// Check for animation or active projects.
     fn busy(&self, cx: &App) -> bool {
-        let moving = self.window_active
-            && self.settings.lotus
-            && self.current().dock.orchestrate
-            && !cx.reduce_motion();
-        moving
+        self.animate_lotus(cx)
             || self.projects.iter().any(|p| {
                 !p.closed && (p.scanning || p.coloring || p.relating || p.dock.has_sessions())
             })
@@ -714,6 +713,15 @@ fn main() -> anyhow::Result<()> {
             code.style.editor_gutter_background = Some(rgb(theme::EDITOR).into());
             code.style.editor_active_line = Some(rgb(theme::SURFACE).into());
             kit.highlight_theme = std::sync::Arc::new(code);
+            // Menus, dropdowns and kit buttons use the app palette.
+            let colors = &mut kit.colors;
+            colors.popover = rgb(theme::SURFACE).into();
+            colors.popover_foreground = rgb(theme::TEXT).into();
+            colors.foreground = rgb(theme::TEXT).into();
+            colors.muted_foreground = rgb(theme::TEXT_MUTED).into();
+            colors.accent = rgb(theme::SELECTION).into();
+            colors.accent_foreground = rgb(theme::TEXT).into();
+            colors.border = rgb(theme::BORDER).into();
         });
         cx.bind_keys([
             KeyBinding::new("f7", NextChange, Some("!Terminal")),

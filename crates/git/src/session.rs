@@ -7,6 +7,46 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use store_code_core::AgentSettings;
 
+/// Last choices for new sessions. Open terminal IDs belong to the live dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TeamRoster {
+    pub lead_claude: bool,
+    pub codex: usize,
+    pub claude: usize,
+    /// Start from open agents instead of new sessions.
+    pub open_agents: bool,
+}
+
+impl Default for TeamRoster {
+    fn default() -> Self {
+        Self {
+            lead_claude: false,
+            codex: 0,
+            claude: 1,
+            open_agents: false,
+        }
+    }
+}
+
+impl TeamRoster {
+    pub const MAX_WORKERS: usize = 4;
+
+    pub fn adjust(&mut self, claude: bool, add: bool) {
+        let total = self.codex + self.claude;
+        let count = if claude {
+            &mut self.claude
+        } else {
+            &mut self.codex
+        };
+        if add && total < Self::MAX_WORKERS {
+            *count += 1;
+        } else if !add {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
 /// Shared project settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +66,7 @@ pub struct Settings {
     pub agents: AgentSettings,
     /// One warning across all projects.
     pub team_usage_acknowledged: bool,
+    pub team: TeamRoster,
     /// None keeps the automatic shortlist.
     pub focus_topics: Option<BTreeSet<Topic>>,
 }
@@ -40,6 +81,7 @@ impl Default for Settings {
             context: 10,
             agents: AgentSettings::default(),
             team_usage_acknowledged: false,
+            team: TeamRoster::default(),
             focus_topics: None,
         }
     }
@@ -132,9 +174,14 @@ pub fn load(path: &Path) -> Result<Option<Session>> {
         Err(e) => return Err(e).context("Could not read the last session"),
     };
     anyhow::ensure!(bytes.len() <= MAX_BYTES, "Last session file is too large");
-    Ok(Some(
-        serde_json::from_slice(&bytes).context("Last session file is damaged")?,
-    ))
+    let mut session: Session =
+        serde_json::from_slice(&bytes).context("Last session file is damaged")?;
+    let team = &mut session.settings.team;
+    // A hand-edited session must never launch an oversized team.
+    if team.codex.saturating_add(team.claude) > TeamRoster::MAX_WORKERS {
+        *team = TeamRoster::default();
+    }
+    Ok(Some(session))
 }
 
 /// Replace atomically so a crash can't leave a partial session.
@@ -200,6 +247,12 @@ mod tests {
                     },
                 },
                 team_usage_acknowledged: true,
+                team: TeamRoster {
+                    lead_claude: true,
+                    codex: 2,
+                    claude: 1,
+                    open_agents: true,
+                },
                 focus_topics: Some(BTreeSet::from([Topic::Ui, Topic::Math])),
             },
             layout: Layout {
@@ -234,6 +287,7 @@ mod tests {
         )?;
         let legacy = load(&path)?.unwrap();
         assert!(!legacy.settings.team_usage_acknowledged);
+        assert_eq!(legacy.settings.team, TeamRoster::default());
         assert_eq!(legacy.settings.focus_topics, None);
         assert!(!legacy.settings.wrap);
         // Older sessions open in Focus, Since review, with the sidebar shown.
@@ -259,6 +313,20 @@ mod tests {
         );
         std::fs::write(&path, b"{not json")?;
         assert!(load(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_team_does_not_discard_other_settings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let mut session = Session::default();
+        session.settings.wrap = true;
+        session.settings.team.codex = usize::MAX;
+        save(&path, &session)?;
+        let restored = load(&path)?.unwrap();
+        assert!(restored.settings.wrap);
+        assert_eq!(restored.settings.team, TeamRoster::default());
         Ok(())
     }
 }

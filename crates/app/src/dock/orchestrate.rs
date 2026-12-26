@@ -9,12 +9,7 @@ const MUTED: u32 = theme::TEXT_MUTED;
 
 /// Wrap the answer and keep the original text available to copy.
 /// `lines` caps its height. `None` shows the whole message.
-pub(super) fn message_text(
-    place: &str,
-    message: &Message,
-    lines: Option<usize>,
-    cx: &mut Context<Workspace>,
-) -> Div {
+pub(super) fn message_text(place: &str, message: &Message, lines: Option<usize>) -> Div {
     let text = message.body.clone();
     let shown = store_code_agents::shared_images::readable(&text);
     let media = media_row(place, message);
@@ -33,16 +28,106 @@ pub(super) fn message_text(
                 .child(VerticalPane::message(place, message.id, shown, lines))
                 .children(media),
         )
-        .child(
-            icon_button(
-                ElementId::Name(format!("copy-{place}-{}", message.id).into()),
-                IconName::Copy,
-                "Copy full message",
+        .when(message.from != REVIEWER, |d| {
+            d.child(CopyControl {
+                id: ElementId::Name(format!("copy-{place}-{}", message.id).into()),
+                text,
+            })
+        })
+}
+
+/// How long the check shows after a copy.
+const COPIED: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Small copy control. Shows a check for a moment after copying.
+#[derive(IntoElement)]
+struct CopyControl {
+    id: ElementId,
+    /// Original message text, copied in full.
+    text: String,
+}
+
+/// Copies so far and when the last one happened.
+#[derive(Default, Clone, Copy)]
+struct Copied {
+    count: u32,
+    at: Option<std::time::Instant>,
+}
+
+impl Copied {
+    fn showing(&self, now: std::time::Instant) -> bool {
+        self.at
+            .is_some_and(|at| now.saturating_duration_since(at) < COPIED)
+    }
+}
+
+impl RenderOnce for CopyControl {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = ElementId::NamedChild(self.id.clone().into(), "copied".into());
+        let state = window.use_keyed_state(key, cx, |_, _| Copied::default());
+        let now = *state.read(cx);
+        let copied = now.showing(std::time::Instant::now());
+        let icon = div().flex().items_center().justify_center().child(
+            crate::controls::glyph(if copied {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .size(px(14.)),
+        );
+        let icon = if copied && !cx.reduce_motion() {
+            icon.with_animation(
+                ElementId::NamedChild(
+                    self.id.clone().into(),
+                    format!("check-{}", now.count).into(),
+                ),
+                Animation::new(crate::motion::PANEL).with_easing(crate::motion::ease_out),
+                |d, t| d.opacity(t),
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-            })),
-        )
+            .into_any_element()
+        } else {
+            icon.into_any_element()
+        };
+        let label = if copied {
+            "Copied"
+        } else {
+            "Copy full message"
+        };
+        let text = self.text;
+        crate::motion::hover(self.id)
+            .tint(0xffffff, 0.08)
+            .aria_label(label)
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .size(px(20.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .text_color(rgb(if copied { theme::SUCCESS } else { MUTED }))
+            .cursor_pointer()
+            .child(icon)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                let count = state.update(cx, |s, cx| {
+                    s.count = s.count.wrapping_add(1);
+                    s.at = Some(std::time::Instant::now());
+                    cx.notify();
+                    s.count
+                });
+                // Redraw once the check expires. A newer copy keeps its own timer.
+                let state = state.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(COPIED).await;
+                    state.update(cx, |s, cx| {
+                        if s.count == count {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            })
+    }
 }
 
 /// Screenshots and recordings an agent named, shown under its message.
@@ -225,7 +310,7 @@ pub(super) fn chat_thread(
             } else {
                 theme::SURFACE
             }))
-            .child(message_text(place, m, lines, cx));
+            .child(message_text(place, m, lines));
         thread = thread.child(
             div()
                 .flex()
@@ -414,9 +499,23 @@ impl Workspace {
                         .placeholder("Write a reply")
                 }));
             }
+            // Give a team member the room the Team panel took. Its draft and
+            // recipient stay, and the Team button reopens it.
+            let member = d
+                .team
+                .running
+                .as_ref()
+                .is_some_and(|run| run.members.contains(name));
+            if member && d.open && d.team.visible {
+                d.open = false;
+                d.full = false;
+            }
             if let Some(input) = &d.reply {
                 window.focus(&input.focus_handle(cx), cx);
             }
+        }
+        if d.agent != name {
+            d.detail = Default::default();
         }
         d.agent = name;
         cx.notify();
@@ -658,15 +757,22 @@ impl Workspace {
     pub fn orchestrate_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.current().dock;
         let rows = self.agent_rows();
-        let body = match d
+        let selected = d
             .agent
             .as_ref()
-            .and_then(|name| rows.iter().find(|r| &r.name == name))
-        {
-            Some(row) => self.agent_detail(row, cx),
-            None => self.team_overview(&rows, cx),
-        };
-        // Open the agent at the top so the question stays visible.
+            .and_then(|name| rows.iter().find(|r| &r.name == name));
+        // Agent details pin their composer, so they scroll inside. No lotus behind them.
+        if let Some(row) = selected {
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.agent_detail(row, width, cx))
+                .into_any_element();
+        }
+        let body = self.team_overview(&rows, cx);
         let key = format!(
             "orchestrate-{}-{}",
             self.active,
@@ -763,16 +869,22 @@ impl Workspace {
                 path_list(&owned.unclaimed, 5),
             ));
         }
-        let recent: Vec<_> = d.snapshot.messages.iter().rev().take(5).collect();
+        let recent = latest(&d.snapshot.messages, 5);
         if !recent.is_empty() {
+            let members = d.team.running.as_ref().map(|run| run.members.as_slice());
             let mut feed = div().flex().flex_col().gap_1().min_w_0();
-            for m in recent {
+            for (m, to) in recent {
+                let route = if to.len() > 1 {
+                    muted(format!("you → {}", recipients(&to, members)))
+                } else {
+                    route(m, 1)
+                };
                 feed = feed.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(route(m, 1).flex_none().w(px(170.)).truncate())
+                        .child(route.flex_none().w(px(170.)).truncate())
                         .when_some(m.time_label(), |row, time| {
                             row.child(muted(time).flex_none())
                         })
@@ -1130,15 +1242,20 @@ impl Workspace {
             )
     }
 
-    /// Stack messages and status on narrow screens.
-    fn agent_detail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
-        let mut view = div()
+    /// Header and question stay in place. The composer stays pinned under the
+    /// conversation. Wide views show progress beside it; narrow views switch.
+    fn agent_detail(&self, row: &Row, width: f32, cx: &mut Context<Self>) -> Div {
+        let d = &self.current().dock;
+        let wide = width - 48. >= WIDE_DETAIL;
+        let mut top = div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap_3()
+            .pb_3()
             .child(self.agent_header(row, cx));
         if let Some(reason) = row.attention() {
-            view = view.child(
+            top = top.child(
                 card()
                     .p_4()
                     .gap_1()
@@ -1151,56 +1268,74 @@ impl Workspace {
                             "Question for you"
                         },
                     ))
-                    .child(selectable(
-                        format!("reason-{}", row.name),
-                        reason.to_owned(),
-                    )),
+                    .child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("question-{}-{}", self.active, row.name).into(),
+                            ))
+                            .max_h(px(96.))
+                            .overflow_y_scroll()
+                            .child(selectable(
+                                format!("reason-{}", row.name),
+                                reason.to_owned(),
+                            )),
+                    ),
             );
         }
-        view = view.child(self.chat_with(row, cx));
-        if let Some(summary) = row.status.as_ref().and_then(|s| s.summary.as_ref()) {
-            view = view.child(section(
-                "Final update",
-                Some("Reported by the agent".into()),
-                card()
-                    .p_4()
-                    .bg(rgb(theme::SURFACE))
-                    .child(selectable(format!("summary-{}", row.name), summary.clone())),
-            ));
-        }
-        let concerns = self.agent_concerns(row);
-        if !concerns.is_empty() {
-            let mut list = div().flex().flex_col().gap_1();
-            for concern in concerns {
-                list = list.child(div().text_color(rgb(theme::WARNING)).child(concern));
+        if !wide {
+            let mut switch = crate::view::segment();
+            for (label, progress) in [("Conversation", false), ("Progress", true)] {
+                switch = switch.child(
+                    crate::view::segment_button(label, d.detail.progress == progress).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.projects[this.active].dock.detail.progress = progress;
+                            cx.notify();
+                        }),
+                    ),
+                );
             }
-            view = view.child(section("Worth checking", None, list));
+            top = top.child(div().flex().child(switch));
         }
-        view.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
-                .gap_8()
-                .child(
-                    self.agent_traffic(row, cx)
-                        .flex_grow(3.)
-                        .flex_basis(px(420.)),
-                )
-                .child(self.report(row).flex_grow(2.).flex_basis(px(300.))),
-        )
+        let pane = |kind: &str| {
+            ElementId::Name(format!("detail-{kind}-{}-{}", self.active, row.name).into())
+        };
+        let mut body = div().flex().flex_1().min_h_0().min_w_0().gap_6();
+        let mut main = div().flex().flex_col().flex_1().min_w_0().min_h_0();
+        main = if !wide && d.detail.progress {
+            main.child(VerticalPane::new(pane("progress"), self.progress(row, cx)))
+        } else {
+            main.child(VerticalPane::new(pane("chat"), self.conversation(row, cx)).follow_end())
+        };
+        body = body.child(main.children(self.composer(row, cx)));
+        if wide {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(PROGRESS_WIDTH))
+                    .min_h_0()
+                    .child(VerticalPane::new(pane("progress"), self.progress(row, cx))),
+            );
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px_6()
+            .py_5()
+            .text_sm()
+            .child(top)
+            .child(body)
     }
 
+    /// One line of facts and actions, then what the agent is doing.
     fn agent_header(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
         let open = row.name.clone();
         let stop = row.name.clone();
         let mut facts = vec![row.group.label().to_owned(), provider(row).to_owned()];
-        if !row.group.needs_attention()
-            && plan::latest_to_reviewer(&row.name, &d.snapshot.messages).is_some()
-        {
-            facts.push("No pending question reported".into());
-        }
         if row.lead {
             facts.push("Lead".into());
         }
@@ -1210,26 +1345,20 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div().flex().child(
-                    icon_button("back-overview", IconName::ArrowLeft, "Back to all agents")
-                        .w_auto()
-                        .px_2()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child("Team overview")
-                        .on_click(cx.listener(|this, _, w, cx| this.select_agent(None, w, cx))),
-                ),
-            )
+            .gap_1()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        icon_button("back-overview", IconName::ArrowLeft, "Back to all agents")
+                            .text_color(rgb(MUTED))
+                            .on_click(cx.listener(|this, _, w, cx| this.select_agent(None, w, cx))),
+                    )
                     .child(dot(row.group))
-                    .child(title(row.name.clone()).flex_1().min_w_0().truncate())
+                    .child(title(row.name.clone()).flex_none())
+                    .child(muted(facts.join(" · ")).flex_1().min_w_0().truncate())
                     .child(
                         button("Open terminal", false)
                             .border_1()
@@ -1257,10 +1386,14 @@ impl Workspace {
                         )
                     }),
             )
-            .child(muted(facts.join(" · ")))
             .when_some(row.status.as_ref(), |d, status| {
                 d.when(row.group != Group::Blocked, |d| {
-                    d.child(div().child(status.activity.clone()))
+                    d.child(
+                        div()
+                            .pl(px(36.))
+                            .line_clamp(2)
+                            .child(status.activity.clone()),
+                    )
                 })
             })
     }
@@ -1273,6 +1406,15 @@ impl Workspace {
 
     fn reply_fields(&self, input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Div {
         let d = &self.current().dock;
+        // Reading the draft here redraws the view as you type.
+        let sendable = !d.reply_sending
+            && d.reply_images.loading.is_none()
+            && (!d.reply_images.pending.is_empty() || !input.read(cx).value().trim().is_empty());
+        let notice = d.reply_notice.clone().or_else(|| {
+            d.reply_ghost
+                .as_ref()
+                .map(|_| "Tab to fill the suggested reply. Edit before sending.".to_owned())
+        });
         div()
             .flex()
             .flex_col()
@@ -1295,35 +1437,20 @@ impl Workspace {
                     .child(self.image_button(Target::Reply, cx))
                     .child(div().flex_1().min_w_0().child(
                         gpui_kit::component::input::Textarea::new(input).disabled(d.reply_sending),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    ))
                     .child(
-                        muted(d.reply_notice.clone().unwrap_or_else(|| {
-                            if d.reply_ghost.is_some() {
-                                "Tab to fill the suggested reply. Edit before sending.".into()
-                            } else {
-                                String::new()
-                            }
-                        }))
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .child(
-                        button("Send", true)
-                            .bg(rgb(theme::PRIMARY))
-                            .text_color(rgb(0xffffff))
-                            .on_click(cx.listener(|this, _, w, cx| this.send_reply(w, cx))),
+                        super::send_button("reply-send", "Send reply".to_owned(), sendable)
+                            .when(sendable, |b| {
+                                b.on_click(cx.listener(|this, _, w, cx| this.send_reply(w, cx)))
+                            }),
                     ),
             )
+            .when_some(notice, |d, notice| d.child(muted(notice)))
     }
 
-    /// You and this agent, like a chat app, with the reply box below.
-    fn chat_with(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+    /// The assignment, then you and this agent like a chat app. Older turns wait
+    /// behind Show earlier.
+    fn conversation(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         const SHOWN: usize = 40;
         let d = &self.current().dock;
         // Skip the team setup prompt for team members.
@@ -1334,8 +1461,7 @@ impl Workspace {
             .filter(|run| run.members.contains(&row.name))
             .map_or(0, |run| run.after);
         let turns = plan::chat(&d.snapshot.messages, |n| n == row.name, after, SHOWN);
-        let mut body = card().p_4().gap_4().bg(rgb(theme::EDITOR));
-        // Keep what the agent was told to do in view, in full.
+        let mut body = div().flex().flex_col().gap_4().pr_4().min_w_0();
         let assignment = plan::assignment(&row.name, self.team_lead(), &d.snapshot.messages)
             .filter(|m| !turns.iter().any(|t| t.message.id == m.id));
         if let Some(m) = assignment {
@@ -1344,6 +1470,13 @@ impl Workspace {
             } else {
                 format!("From {}", m.from)
             };
+            let open = d.detail.assignment;
+            let shown = store_code_agents::shared_images::readable(&m.body);
+            let first = shown
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or_default()
+                .to_owned();
             body = body.child(
                 div()
                     .flex()
@@ -1353,55 +1486,158 @@ impl Workspace {
                     .border_b_1()
                     .border_color(rgb(theme::BORDER))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::ACCENT))
-                                    .child("Assignment"),
-                            )
-                            .child(muted(from))
-                            .when_some(m.time_label(), |d, time| d.child(muted(time))),
+                        disclosure(
+                            "assignment",
+                            open,
+                            cx.listener(|this, _, _, cx| {
+                                let detail = &mut this.projects[this.active].dock.detail;
+                                detail.assignment = !detail.assignment;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::ACCENT))
+                                .child("Assignment"),
+                        )
+                        .child(muted(from))
+                        .when_some(m.time_label(), |d, time| d.child(muted(time))),
                     )
-                    .child(message_text("assignment", m, None, cx)),
+                    .map(|d| {
+                        if open {
+                            d.child(message_text("assignment", m, Some(PREVIEW_LINES)))
+                        } else {
+                            d.child(
+                                div()
+                                    .pl(px(22.))
+                                    .text_color(rgb(MUTED))
+                                    .truncate()
+                                    .child(first),
+                            )
+                        }
+                    }),
             );
         }
-        body = if turns.is_empty() {
+        let start = first_shown(turns.len(), d.detail.earlier);
+        if start > 0 {
+            body = body.child(
+                div().flex().justify_center().child(
+                    crate::motion::hover("show-earlier")
+                        .cursor_pointer()
+                        .px_2()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(rgb(theme::ACCENT))
+                        .child(format!("Show {start} earlier"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.projects[this.active].dock.detail.earlier = true;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        if turns.is_empty() {
             body.child(muted(if row.running {
                 "No messages yet. Send one below."
             } else {
                 "No messages with you."
             }))
         } else {
-            body.child(chat_thread("detail", &turns, None, 0, None, &|_| false, cx))
-        };
-        if let Some(input) = d.reply.as_ref().filter(|_| row.running) {
-            body = body.child(
-                div()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(theme::BORDER))
-                    .child(self.reply_box(input, cx)),
-            );
+            body.child(chat_thread(
+                "detail",
+                &turns[start..],
+                None,
+                0,
+                Some(PREVIEW_LINES),
+                &|_| false,
+                cx,
+            ))
         }
-        section("Conversation", None, body)
     }
 
-    /// Messages between this agent and other agents.
+    /// Reply box pinned under the conversation while the agent runs.
+    fn composer(&self, row: &Row, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let d = &self.current().dock;
+        let input = d.reply.as_ref().filter(|_| row.running)?;
+        Some(
+            div()
+                .id(("agent-composer", self.active))
+                .max_h(relative(0.6))
+                .overflow_y_scroll()
+                .flex_none()
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(theme::BORDER))
+                .child(self.reply_box(input, cx)),
+        )
+    }
+
+    /// Final update, warnings, plan, checks, files and agent traffic.
+    fn progress(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        let mut view = div().flex().flex_col().gap_5().pr_4().min_w_0();
+        if let Some(summary) = row.status.as_ref().and_then(|s| s.summary.as_ref()) {
+            view = view.child(section(
+                "Final update",
+                Some("Reported by the agent".into()),
+                card()
+                    .p_4()
+                    .bg(rgb(theme::SURFACE))
+                    .child(selectable(format!("summary-{}", row.name), summary.clone())),
+            ));
+        }
+        let concerns = self.agent_concerns(row);
+        if !concerns.is_empty() {
+            let mut list = div().flex().flex_col().gap_1();
+            for concern in concerns {
+                list = list.child(div().text_color(rgb(theme::WARNING)).child(concern));
+            }
+            view = view.child(section("Worth checking", None, list));
+        }
+        view.child(self.report(row, cx))
+            .child(self.agent_traffic(row, cx))
+    }
+
+    /// Messages between this agent and other agents, collapsed to a count.
     fn agent_traffic(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         const SHOWN: usize = 12;
         let d = &self.current().dock;
-        let mut body = div().flex().flex_col().gap_3().min_w_0();
         let mut feed = plan::activity(&row.name, &d.snapshot.messages, SHOWN * 3);
         feed.retain(|(m, _)| m.from != REVIEWER && m.to != REVIEWER);
+        if feed.is_empty() {
+            return section(
+                "With other agents",
+                None,
+                muted("No messages with other agents."),
+            );
+        }
         let more = feed.len() > SHOWN;
         feed.truncate(SHOWN);
-        if feed.is_empty() {
-            body = body.child(muted("No messages with other agents."));
+        let open = d.detail.traffic;
+        let count = if more {
+            format!("{SHOWN}+")
+        } else {
+            feed.len().to_string()
+        };
+        let mut body = div().flex().flex_col().gap_3().min_w_0().child(
+            disclosure(
+                "traffic",
+                open,
+                cx.listener(|this, _, _, cx| {
+                    let detail = &mut this.projects[this.active].dock.detail;
+                    detail.traffic = !detail.traffic;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("With other agents"),
+            )
+            .child(muted(count)),
+        );
+        if !open {
+            return body;
         }
         for (m, count) in feed {
             body = body.child(
@@ -1420,7 +1656,7 @@ impl Workspace {
                             .child(route(m, count))
                             .when_some(m.time_label(), |row, time| row.child(muted(time))),
                     )
-                    .child(message_text("history", m, scroll::message_lines(false), cx)),
+                    .child(message_text("history", m, Some(PREVIEW_LINES))),
             );
         }
         if more {
@@ -1428,7 +1664,7 @@ impl Workspace {
                 "Older messages are under Project messages in the panel below.",
             ));
         }
-        section("With other agents", None, body)
+        body
     }
 
     /// Flag issues in the agent's report.
@@ -1455,8 +1691,9 @@ impl Workspace {
         changes.files().iter().any(|f| f.path == path)
     }
 
-    /// Assignment and reported progress.
-    fn report(&self, row: &Row) -> Div {
+    /// Reported plan, checks and files. Failures come first, passes fold away.
+    fn report(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        let d = &self.current().dock;
         let mut view = div().flex().flex_col().gap_5().min_w_0();
         let Some(status) = &row.status else {
             return view.child(section(
@@ -1500,11 +1737,21 @@ impl Workspace {
                 list,
             ));
         }
+        let mut sorted: Vec<_> = status.checks.iter().collect();
+        sorted.sort_by_key(|check| check_rank(check.outcome));
+        let passed = sorted
+            .iter()
+            .filter(|check| check.outcome == CheckOutcome::Pass)
+            .count();
+        let show_passed = d.detail.passed;
         let mut checks = div().flex().flex_col().gap_1();
         if status.checks.is_empty() {
             checks = checks.child(muted("None reported."));
         }
-        for check in &status.checks {
+        let shown = sorted
+            .into_iter()
+            .filter(|check| show_passed || check.outcome != CheckOutcome::Pass);
+        for check in shown {
             let (label, color) = match check.outcome {
                 CheckOutcome::Pass => ("Pass", theme::SUCCESS),
                 CheckOutcome::Fail => ("Fail", theme::DANGER),
@@ -1536,6 +1783,22 @@ impl Workspace {
                     ),
             );
         }
+        if passed > 0 {
+            checks = checks.child(
+                disclosure(
+                    "passed-checks",
+                    show_passed,
+                    cx.listener(|this, _, _, cx| {
+                        let detail = &mut this.projects[this.active].dock.detail;
+                        detail.passed = !detail.passed;
+                        cx.notify();
+                    }),
+                )
+                .text_xs()
+                .text_color(rgb(theme::SUCCESS))
+                .child(format!("{passed} passed")),
+            );
+        }
         view = view.child(section(
             "Checks",
             Some("Reported by the agent".into()),
@@ -1556,6 +1819,58 @@ impl Workspace {
     }
 }
 
+/// Agent details split into two columns from this text width.
+const WIDE_DETAIL: f32 = 880.;
+/// Progress column width beside the conversation.
+const PROGRESS_WIDTH: f32 = 340.;
+/// Turns shown before Show earlier.
+const RECENT_TURNS: usize = 10;
+/// Long messages preview this many lines until expanded.
+const PREVIEW_LINES: usize = 6;
+
+/// Index of the first turn shown. Older turns wait behind Show earlier.
+fn first_shown(len: usize, earlier: bool) -> usize {
+    if earlier {
+        0
+    } else {
+        len.saturating_sub(RECENT_TURNS)
+    }
+}
+
+/// Failures first, passes last.
+fn check_rank(outcome: CheckOutcome) -> u8 {
+    match outcome {
+        CheckOutcome::Fail => 0,
+        CheckOutcome::Pending => 1,
+        CheckOutcome::Skipped => 2,
+        CheckOutcome::Pass => 3,
+    }
+}
+
+/// A clickable row with a chevron that opens or closes a section.
+fn disclosure(
+    id: &'static str,
+    open: bool,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> crate::motion::Hover {
+    crate::motion::hover(id)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .child(
+            crate::controls::glyph(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(px(14.))
+            .text_color(rgb(MUTED)),
+        )
+        .on_click(toggle)
+}
+
 /// Highlight messages sent directly to you.
 fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     let label = |s: &str| if s == REVIEWER { "you" } else { s }.to_owned();
@@ -1566,6 +1881,39 @@ fn route(m: &store_code_agents::relay::Message, count: usize) -> Div {
     muted(text).when(m.to == REVIEWER, |d| d.text_color(rgb(theme::ACCENT)))
 }
 
+/// Newest first. Copies of one message you sent to several agents share a row
+/// that lists every recipient.
+fn latest(
+    messages: &[store_code_agents::relay::Message],
+    limit: usize,
+) -> Vec<(&store_code_agents::relay::Message, Vec<&str>)> {
+    let mut rows: Vec<(&store_code_agents::relay::Message, Vec<&str>)> = Vec::new();
+    for m in messages.iter().rev() {
+        let copy = m.batch.filter(|_| m.from == REVIEWER).and_then(|batch| {
+            rows.iter()
+                .position(|(first, _)| first.from == REVIEWER && first.batch == Some(batch))
+        });
+        match copy {
+            Some(row) => rows[row].1.insert(0, &m.to),
+            None if rows.len() < limit => rows.push((m, vec![m.to.as_str()])),
+            None => break,
+        }
+    }
+    rows
+}
+
+/// "team" only when the copies reached exactly the running team.
+fn recipients(to: &[&str], members: Option<&[String]>) -> String {
+    let whole_team = members.is_some_and(|members| {
+        members.len() == to.len() && members.iter().all(|m| to.contains(&m.as_str()))
+    });
+    if whole_team {
+        "team".to_owned()
+    } else {
+        to.join(", ")
+    }
+}
+
 /// The Team panel wins when it is open, since it sits under the cursor.
 fn message_box<T>(team: Option<T>, reply: Option<T>) -> Option<T> {
     team.or(reply)
@@ -1573,7 +1921,96 @@ fn message_box<T>(team: Option<T>, reply: Option<T>) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{message_box, reply_completion};
+    use super::{
+        check_rank, first_shown, latest, message_box, recipients, reply_completion, Copied, COPIED,
+        RECENT_TURNS, REVIEWER,
+    };
+    use store_code_agents::relay::{CheckOutcome, Message};
+
+    #[test]
+    fn latest_shows_one_row_per_message_sent_to_the_team() {
+        let message = |id, from: &str, to: &str, batch| Message {
+            id,
+            sent_at_ms: None,
+            from: from.into(),
+            to: to.into(),
+            body: "hi".into(),
+            reply_to: None,
+            batch,
+        };
+        let messages = [
+            message(1, "a", "b", None),
+            message(2, REVIEWER, "a", Some(2)),
+            message(3, REVIEWER, "b", Some(2)),
+            message(4, REVIEWER, "a", None),
+            message(5, REVIEWER, "b", None),
+            message(6, "a", REVIEWER, Some(2)),
+        ];
+        let rows: Vec<_> = latest(&messages, 5)
+            .into_iter()
+            .map(|(m, to)| (m.id, to))
+            .collect();
+        // Direct sends with the same text stay separate. Agent mail never merges.
+        assert_eq!(
+            rows,
+            [
+                (6, vec![REVIEWER]),
+                (5, vec!["b"]),
+                (4, vec!["a"]),
+                (3, vec!["a", "b"]),
+                (1, vec!["b"]),
+            ]
+        );
+        assert_eq!(latest(&messages, 2).len(), 2);
+        let team = ["a".to_owned(), "b".to_owned()];
+        assert_eq!(recipients(&["a", "b"], Some(&team)), "team");
+        assert_eq!(recipients(&["a", "b"], Some(&team[..1])), "a, b");
+        assert_eq!(recipients(&["a", "b"], None), "a, b");
+    }
+
+    #[test]
+    fn detail_shows_recent_turns_until_asked_for_earlier() {
+        assert_eq!(first_shown(0, false), 0);
+        assert_eq!(first_shown(RECENT_TURNS, false), 0);
+        assert_eq!(first_shown(RECENT_TURNS + 7, false), 7);
+        assert_eq!(first_shown(RECENT_TURNS + 7, true), 0);
+    }
+
+    #[test]
+    fn failing_checks_come_first_and_passes_last() {
+        let mut outcomes = [
+            CheckOutcome::Pass,
+            CheckOutcome::Skipped,
+            CheckOutcome::Fail,
+            CheckOutcome::Pending,
+        ];
+        outcomes.sort_by_key(|o| check_rank(*o));
+        assert_eq!(
+            outcomes,
+            [
+                CheckOutcome::Fail,
+                CheckOutcome::Pending,
+                CheckOutcome::Skipped,
+                CheckOutcome::Pass
+            ]
+        );
+    }
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn copy_check_shows_briefly_after_each_copy() {
+        let start = Instant::now();
+        assert!(!Copied::default().showing(start));
+        let copied = Copied {
+            count: 1,
+            at: Some(start),
+        };
+        assert!(copied.showing(start));
+        assert!(copied.showing(start + COPIED - Duration::from_millis(1)));
+        assert!(!copied.showing(start + COPIED));
+        // A clock read before the copy still shows the check.
+        assert!(copied.showing(start.checked_sub(Duration::from_millis(5)).unwrap_or(start)));
+    }
 
     #[test]
     fn slash_prefers_the_open_team_box() {

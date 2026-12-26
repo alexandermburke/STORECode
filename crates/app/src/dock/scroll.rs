@@ -1,5 +1,5 @@
 //! Keep the scrollbar pinned while the text moves.
-use gpui_kit::base::{ScrollableMask, Scrollbar, ScrollbarMode};
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -22,8 +22,6 @@ pub(super) fn message_lines(full: bool) -> Option<usize> {
 pub(super) struct VerticalPane {
     id: ElementId,
     content: Div,
-    message: bool,
-    lines: Option<usize>,
     follow: bool,
 }
 
@@ -32,8 +30,6 @@ impl VerticalPane {
         Self {
             id: id.into(),
             content,
-            message: false,
-            lines: None,
             follow: false,
         }
     }
@@ -45,22 +41,94 @@ impl VerticalPane {
         self
     }
 
-    /// Wrap a message. `lines` caps its height with its own scrollbar.
-    pub(super) fn message(place: &str, id: u64, text: String, lines: Option<usize>) -> Self {
-        Self {
+    /// Keep scrolling on the conversation, including over a long message.
+    pub(super) fn message(
+        place: &str,
+        id: u64,
+        text: String,
+        lines: Option<usize>,
+    ) -> impl IntoElement {
+        MessageBody {
             id: ElementId::Name(format!("message-{place}-{id}").into()),
             content: div()
-                .pr_4()
+                .min_w_0()
                 .text_size(px(15.))
                 .line_height(px(LINE_HEIGHT))
                 .child(crate::link_text::linked(
                     ElementId::Name(format!("text-{place}-{id}").into()),
                     text.into(),
                 )),
-            message: true,
             lines,
-            follow: false,
         }
+    }
+}
+
+#[derive(IntoElement)]
+struct MessageBody {
+    id: ElementId,
+    content: Div,
+    lines: Option<usize>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Preview {
+    overflow: bool,
+    expanded: bool,
+}
+
+impl RenderOnce for MessageBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(lines) = self.lines else {
+            return self.content.into_any_element();
+        };
+        let limit = px(LINE_HEIGHT * lines as f32);
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Preview::default());
+        let preview = *state.read(cx);
+        let measured = state.clone();
+        // Measure the full wrapped text, even when the preview clips it.
+        let clip = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(!preview.expanded, |d| d.max_h(limit))
+            .child(self.content.flex_none())
+            .on_children_prepainted(move |bounds, window, _| {
+                let overflow = bounds.first().is_some_and(|b| b.size.height > limit);
+                if overflow != preview.overflow {
+                    let measured = measured.clone();
+                    window.on_next_frame(move |_, cx| {
+                        measured.update(cx, |state, cx| {
+                            state.overflow = overflow;
+                            cx.notify();
+                        });
+                    });
+                }
+            });
+        div()
+            .id(self.id)
+            .min_w_0()
+            .child(clip)
+            .when(preview.overflow, |d| {
+                let label = if preview.expanded {
+                    "Show less"
+                } else {
+                    "Show more"
+                };
+                d.child(
+                    div().flex().child(
+                        crate::view::button(label, false)
+                            .text_xs()
+                            .text_color(rgb(crate::theme::ACCENT))
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| {
+                                    s.expanded = !s.expanded;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -85,10 +153,7 @@ impl RenderOnce for VerticalPane {
             .track_scroll(&handle)
             .min_w_0()
             .min_h_0()
-            .when_some(self.lines.filter(|_| self.message), |d, lines| {
-                d.max_h(px(LINE_HEIGHT * lines as f32))
-            })
-            .when(!self.message, |d| d.flex_1());
+            .flex_1();
         div()
             .id(self.id)
             .relative()
@@ -98,10 +163,6 @@ impl RenderOnce for VerticalPane {
             .min_w_0()
             .min_h_0()
             .child(content)
-            // Give the wheel back to the page at either end of a message.
-            .when(self.message, |d| {
-                d.child(ScrollableMask::new(Axis::Vertical, &handle))
-            })
             .child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Always))
     }
 }

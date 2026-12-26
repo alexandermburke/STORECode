@@ -4,6 +4,7 @@ use gpui_kit::component::input::{Enter, IndentInline, Textarea, TextareaState};
 use std::time::{Duration, Instant};
 use store_code_agents::orchestrate::{self as plan, TeamRequest};
 use store_code_agents::wrap_up::{WrapUp, RESUME};
+use store_code_git::session::TeamRoster;
 
 /// Wait this long before allowing a forced close.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
@@ -28,9 +29,6 @@ pub(super) struct Team {
     pub goal: Option<Entity<TextareaState>>,
     /// Follow the shared goal until someone edits the draft.
     seeded: String,
-    lead_claude: bool,
-    codex: usize,
-    claude: usize,
     pub(super) ending: Option<Ending>,
     pub(super) recipient: Option<String>,
     /// Reset to everyone after sending a suggested prompt.
@@ -39,6 +37,7 @@ pub(super) struct Team {
     notice: Option<String>,
     /// Current placeholder.
     pub(super) ghost: Option<String>,
+    /// Last lead picked from open agents. Kept when switching modes.
     existing_lead: Option<String>,
 }
 
@@ -83,29 +82,6 @@ impl Team {
         std::mem::replace(&mut ending.overdue, overdue) != overdue
     }
 
-    fn programs(&self) -> Vec<Program> {
-        let mut group = vec![if self.lead_claude {
-            Program::Claude
-        } else {
-            Program::Codex
-        }];
-        group.extend(std::iter::repeat_n(Program::Codex, self.codex));
-        group.extend(std::iter::repeat_n(Program::Claude, self.claude));
-        group
-    }
-    fn adjust(&mut self, claude: bool, add: bool) {
-        let total = self.codex + self.claude;
-        let n = if claude {
-            &mut self.claude
-        } else {
-            &mut self.codex
-        };
-        if add && total < 4 {
-            *n += 1;
-        } else if !add {
-            *n = n.saturating_sub(1);
-        }
-    }
     pub(super) fn editor(
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -121,6 +97,25 @@ impl Team {
     }
 }
 
+fn team_programs(roster: TeamRoster) -> Vec<Program> {
+    let mut group = vec![if roster.lead_claude {
+        Program::Claude
+    } else {
+        Program::Codex
+    }];
+    group.extend(std::iter::repeat_n(Program::Codex, roster.codex));
+    group.extend(std::iter::repeat_n(Program::Claude, roster.claude));
+    group
+}
+
+/// A closed direct recipient must never turn a private draft into a broadcast.
+fn message_targets(mut open: Vec<String>, recipient: Option<&str>) -> Vec<String> {
+    if let Some(name) = recipient {
+        open.retain(|agent| agent == name);
+    }
+    open
+}
+
 impl Workspace {
     fn open_agents(&self) -> Vec<String> {
         self.current()
@@ -132,6 +127,19 @@ impl Workspace {
             .collect()
     }
 
+    /// Open agents mode needs two agents. Prefer the last pick, then the first open agent.
+    fn existing_lead(&self) -> Option<String> {
+        let available = self.open_agents();
+        if !self.settings.team.open_agents || available.len() < 2 {
+            return None;
+        }
+        let picked = self.current().dock.team.existing_lead.as_ref();
+        picked
+            .filter(|lead| available.contains(lead))
+            .or(available.first())
+            .cloned()
+    }
+
     pub(super) fn toggle_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.goal().to_owned();
         let d = &mut self.projects[self.active].dock;
@@ -141,9 +149,6 @@ impl Workspace {
         d.feed = false;
         d.confirm = false;
         if show {
-            if d.team.goal.is_none() {
-                d.team.claude = 1;
-            }
             let untouched = match &d.team.goal {
                 Some(input) => *input.read(cx).value() == *d.team.seeded,
                 None => true,
@@ -206,11 +211,11 @@ impl Workspace {
             self.projects[index].changes.evidence.goal = text.clone();
         }
         let d = &self.current().dock;
-        if let Some(lead) = &d.team.existing_lead {
+        if let Some(lead) = self.existing_lead() {
             let assignment = d.team_images.text(&text);
             let index = self.active;
             let mut members = self.open_agents();
-            let Some(position) = members.iter().position(|id| id == lead) else {
+            let Some(position) = members.iter().position(|id| *id == lead) else {
                 return;
             };
             members.swap(0, position);
@@ -260,7 +265,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let programs = d.team.programs();
+        let programs = team_programs(self.settings.team);
         window.focus(&self.focus, cx);
         self.launch_group(programs, Some(text), LaunchInput::TeamDraft, window, cx);
     }
@@ -487,7 +492,7 @@ impl Workspace {
 
     fn send_direction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
-        let d = &mut self.projects[index].dock;
+        let d = &self.projects[index].dock;
         if d.team.running.is_none() {
             return;
         }
@@ -501,16 +506,11 @@ impl Workspace {
         if body.is_empty() {
             return;
         }
-        // Default to all agents. Skip shells.
-        let targets = match d.team.recipient.clone() {
-            Some(one) => vec![one],
-            None => d
-                .tabs
-                .iter()
-                .filter(|t| !t.exited && t.program != Program::Shell)
-                .map(|t| t.name.clone())
-                .collect(),
-        };
+        let targets = message_targets(self.open_agents(), d.team.recipient.as_deref());
+        if targets.is_empty() {
+            return;
+        }
+        let d = &mut self.projects[index].dock;
         let relay = d.relay.clone();
         d.team.sending = true;
         d.team.notice = None;
@@ -559,7 +559,16 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn team_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn team_settings(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.models_button(compact, cx))
+            .child(self.access_button(compact, cx))
+    }
+
+    pub(super) fn team_view(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.current();
         let d = &p.dock;
         let t = &d.team;
@@ -612,27 +621,30 @@ impl Workspace {
         }
         if let Some(group) = &t.running {
             let recipient = t.recipient.clone();
-            let one_agent = recipient.is_some();
+            // Keep the goal, End team and roster in view while the chat scrolls.
+            let mut header = div().flex_none().px_4().pt_2().text_sm();
             let open_agents = d
                 .tabs
                 .iter()
                 .filter(|t| !t.exited && t.program != Program::Shell)
                 .count();
-            let mut title =
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(super::orchestrate::selectable(
-                                format!("team-goal-{}", self.active),
-                                self.goal().to_owned(),
-                            )),
-                    );
+            // One line so a long goal never pushes the controls out of view. The chat shows it in full.
+            let goal_line = self.goal().to_owned();
+            let mut title = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .pb_2()
+                .child(
+                    div()
+                        .id(("team-goal", self.active))
+                        .flex_1()
+                        .min_w(px(160.))
+                        .truncate()
+                        .child(goal_line.clone())
+                        .tooltip(move |w, cx| Tooltip::new(goal_line.clone()).build(w, cx)),
+                );
             let waiting = t
                 .ending
                 .as_ref()
@@ -690,7 +702,7 @@ impl Workspace {
                     } else {
                         format!("Waiting for {} to save.", waiting.join(", "))
                     };
-                    body = body.child(title).child(
+                    header = header.child(title).child(
                         div()
                             .pb_2()
                             .text_xs()
@@ -708,7 +720,7 @@ impl Workspace {
                     } else {
                         "Detach team"
                     };
-                    body = body.child(
+                    header = header.child(
                         title.child(
                             button(label, false)
                                 .text_color(rgb(theme::DANGER))
@@ -790,7 +802,7 @@ impl Workspace {
                         }),
                 );
             }
-            body = body.child(roster);
+            header = header.child(roster);
             // Your messages and the replies, oldest first, like a chat app.
             let messages = &d.snapshot.messages;
             let lead = group.members.first().map_or("", String::as_str);
@@ -859,18 +871,31 @@ impl Workspace {
                 if !d.team_images.pending.is_empty() || d.team_images.loading.is_some() {
                     body = body.child(self.previews(Target::Team, cx));
                 }
+                let destination = match &recipient {
+                    Some(agent) if !alive(agent) => format!("{agent} (closed)"),
+                    Some(agent) => agent.clone(),
+                    None => format!("All open agents ({open_agents})"),
+                };
+                let can_send = !t.sending
+                    && d.team_images.loading.is_none()
+                    && open_agents > 0
+                    && recipient.as_deref().is_none_or(alive)
+                    && (!d.team_images.pending.is_empty()
+                        || !input.read(cx).value().trim().is_empty());
                 body = body.child(
                     div()
                         .flex()
                         .items_center()
                         .pt_2()
                         .gap_2()
-                        .child(self.image_button(Target::Team,cx))
+                        .child(self.image_button(Target::Team, cx))
                         .child(
                             div()
-                                .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| {
-                                    this.paste_image(Target::Team, cx)
-                                }))
+                                .capture_action(cx.listener(
+                                    |this, _: &gpui_kit::component::input::Paste, _, cx| {
+                                        this.paste_image(Target::Team, cx)
+                                    },
+                                ))
                                 .flex_1()
                                 .min_w_0()
                                 .capture_action(cx.listener(|this, key: &Enter, w, cx| {
@@ -894,7 +919,31 @@ impl Workspace {
                                 }))
                                 .child(Textarea::new(input).disabled(t.sending)),
                         )
-                        .when(one_agent, |d| {
+                        .child(
+                            send_button("team-send", format!("Send to {destination}"), can_send)
+                                .when(can_send, |b| {
+                                    b.on_click(
+                                        cx.listener(|this, _, w, cx| this.send_direction(w, cx)),
+                                    )
+                                }),
+                        ),
+                );
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .pt_1()
+                        .child(self.team_settings(compact, cx))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(format!("To: {destination}")),
+                        )
+                        .when(recipient.is_some(), |d| {
                             d.child(button("To all", false).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     let team = &mut this.projects[this.active].dock.team;
@@ -903,25 +952,7 @@ impl Workspace {
                                     cx.notify();
                                 },
                             )))
-                        })
-                        .child(
-                            button("Send", true)
-                                .bg(rgb(theme::PRIMARY))
-                                .text_color(rgb(0xffffff))
-                                .child(match &recipient {
-                                    Some(one) => format!(" to {one}"),
-                                    None => format!(" to all ({open_agents})"),
-                                })
-                                .tooltip(move |w, cx| {
-                                    Tooltip::new(if one_agent {
-                                        "Goes only to this agent"
-                                    } else {
-                                        "Goes to every open Codex and Claude tab. Click a name to message one agent."
-                                    })
-                                    .build(w, cx)
-                                })
-                                .on_click(cx.listener(|this, _, w, cx| this.send_direction(w, cx))),
-                        ),
+                        }),
                 );
             }
             let offered = self.offered();
@@ -966,12 +997,15 @@ impl Workspace {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .child(header)
                 .child(messages)
                 .child(body)
                 .into_any_element();
         } else {
             let available = self.open_agents();
-            let use_existing = t.existing_lead.is_some();
+            let roster = self.settings.team;
+            let existing_lead = self.existing_lead();
+            let use_existing = existing_lead.is_some();
             if available.len() >= 2 || use_existing {
                 body = body.child(
                     div()
@@ -980,7 +1014,8 @@ impl Workspace {
                         .gap_2()
                         .child(button("New sessions", !use_existing).on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.projects[this.active].dock.team.existing_lead = None;
+                                this.settings.team.open_agents = false;
+                                this.save_session(cx);
                                 cx.notify();
                             },
                         )))
@@ -988,8 +1023,8 @@ impl Workspace {
                             button("Open agents", use_existing)
                                 .child(format!(" ({})", available.len()))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.projects[this.active].dock.team.existing_lead =
-                                        this.open_agents().into_iter().next();
+                                    this.settings.team.open_agents = true;
+                                    this.save_session(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -1011,7 +1046,7 @@ impl Workspace {
                             .py_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(t.existing_lead.as_ref() == Some(&id), |d| {
+                            .when(existing_lead.as_ref() == Some(&id), |d| {
                                 d.bg(rgb(theme::SELECTION))
                             })
                             .child(id.clone())
@@ -1026,9 +1061,13 @@ impl Workspace {
                 let mut lead = crate::view::segment();
                 for (label, claude) in [("Codex", false), ("Claude", true)] {
                     lead = lead.child(
-                        crate::view::segment_button(label, t.lead_claude == claude).on_click(
+                        crate::view::segment_button(label, roster.lead_claude == claude).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.projects[this.active].dock.team.lead_claude = claude;
+                                if this.settings.team.lead_claude == claude {
+                                    return;
+                                }
+                                this.settings.team.lead_claude = claude;
+                                this.save_session(cx);
                                 cx.notify();
                             }),
                         ),
@@ -1036,9 +1075,13 @@ impl Workspace {
                 }
                 choices = choices.child(lead);
                 choices = choices.child(separator()).child("Workers");
-                for (name, claude, count) in [("Codex", false, t.codex), ("Claude", true, t.claude)]
-                {
+                for (name, claude, count) in [
+                    ("Codex", false, roster.codex),
+                    ("Claude", true, roster.claude),
+                ] {
                     let control = |add: bool| {
+                        let mut next = roster;
+                        next.adjust(claude, add);
                         let id = match (claude, add) {
                             (false, false) => "remove-codex",
                             (true, false) => "remove-claude",
@@ -1055,10 +1098,14 @@ impl Workspace {
                                 (true, true) => "Add Claude worker",
                             },
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.projects[this.active].dock.team.adjust(claude, add);
-                            cx.notify();
-                        }))
+                        .when(next == roster, |b| b.opacity(0.35).cursor_default())
+                        .when(next != roster, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.team.adjust(claude, add);
+                                this.save_session(cx);
+                                cx.notify();
+                            }))
+                        })
                     };
                     choices = choices.child(
                         div()
@@ -1074,12 +1121,12 @@ impl Workspace {
                 }
             }
             body = body
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Goal"))
-                .child(choices);
-            let valid_count = if let Some(lead) = &t.existing_lead {
+                .child(choices)
+                .child(div().pb_1().font_weight(FontWeight::SEMIBOLD).child("Goal"));
+            let valid_count = if let Some(lead) = &existing_lead {
                 (2..=5).contains(&available.len()) && available.contains(lead)
             } else {
-                t.codex + t.claude > 0
+                roster.codex + roster.claude > 0
             };
             let ready = !d.starting
                 && d.team_images.loading.is_none()
@@ -1117,15 +1164,48 @@ impl Workspace {
                         ),
                 );
             }
-            body=body.child(div().flex().items_center().gap_3().py_2()
-                .child(div().flex_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(
-                    if use_existing && !valid_count {"Choose a lead from two to five open agent sessions."}
-                    else if use_existing {"All listed agents receive the goal. Other agents work for the selected lead. Idle agents must check their inbox."}
-                    else if t.codex+t.claude==0 {"Choose 1 to 4 workers."}
-                    else if p.error.is_some() {"Open a working Git project to start a team."}
-                    else {"All selected agents receive this goal and share the checkout. It also appears in Review notes. The lead assigns work and reviews replies. Provider usage applies."}))
-                .when(ready,|b|b.child(button(if use_existing {"Send assignments"} else {"Start team"},true).bg(rgb(theme::PRIMARY))
-                    .on_click(cx.listener(|this,_,w,cx|this.start_team(w,cx))))));
+            let hint = if use_existing && !valid_count {
+                "Choose a lead from two to five open agent sessions."
+            } else if use_existing {
+                "All listed agents receive the goal. Other agents work for the selected lead. Idle agents must check their inbox."
+            } else if !valid_count {
+                "Choose 1 to 4 workers."
+            } else if p.error.is_some() {
+                "Open a working Git project to start a team."
+            } else {
+                "The team shares this checkout. The goal is saved in Review notes. Provider usage applies."
+            };
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(self.team_settings(compact, cx))
+                        .child(div().flex_1())
+                        .when(ready, |b| {
+                            b.child(
+                                button(
+                                    if use_existing {
+                                        "Send assignments"
+                                    } else {
+                                        "Start team"
+                                    },
+                                    true,
+                                )
+                                .bg(rgb(theme::PRIMARY))
+                                .on_click(cx.listener(|this, _, w, cx| this.start_team(w, cx))),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(hint),
+                );
         }
         VerticalPane::new(panel_id, body).into_any_element()
     }
@@ -1378,7 +1458,18 @@ mod phone {
 
 #[cfg(test)]
 mod tests {
-    use super::{Program, Team, TeamRun};
+    use super::{message_targets, team_programs, Program, Team, TeamRoster, TeamRun};
+
+    #[test]
+    fn sends_only_to_the_displayed_audience() {
+        let open = vec!["codex-1".to_owned(), "claude-2".to_owned()];
+        assert_eq!(message_targets(open.clone(), None), open);
+        assert_eq!(
+            message_targets(open.clone(), Some("claude-2")),
+            ["claude-2"]
+        );
+        assert!(message_targets(open, Some("closed")).is_empty());
+    }
 
     #[test]
     fn usage_warning_only_precedes_setup_and_is_shared_across_projects() {
@@ -1402,9 +1493,33 @@ mod tests {
     }
 
     #[test]
-    fn roster_is_bounded_and_lead_is_always_first() {
-        let mut t = Team {
+    fn team_uses_saved_lead_and_mixed_workers() {
+        assert_eq!(
+            team_programs(TeamRoster::default()),
+            [Program::Codex, Program::Claude]
+        );
+        let team = TeamRoster {
             lead_claude: true,
+            codex: 2,
+            claude: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            team_programs(team),
+            [
+                Program::Claude,
+                Program::Codex,
+                Program::Codex,
+                Program::Claude
+            ]
+        );
+    }
+
+    #[test]
+    fn roster_is_bounded_and_lead_is_always_first() {
+        let mut t = TeamRoster {
+            lead_claude: true,
+            claude: 0,
             ..Default::default()
         };
         for _ in 0..6 {
@@ -1412,7 +1527,7 @@ mod tests {
         }
         t.adjust(true, true);
         assert_eq!(
-            t.programs(),
+            team_programs(t),
             [
                 Program::Claude,
                 Program::Codex,
@@ -1424,6 +1539,6 @@ mod tests {
         for _ in 0..7 {
             t.adjust(false, false);
         }
-        assert_eq!(t.programs(), [Program::Claude]);
+        assert_eq!(team_programs(t), [Program::Claude]);
     }
 }

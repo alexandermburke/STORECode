@@ -228,18 +228,10 @@ pub fn final_update(rows: &[Row], messages: &[Message]) -> Option<FinalUpdate> {
     })
 }
 
-/// Flag gaps in the report. `changed` checks repo-relative paths against Git's working tree.
+/// Flag gaps in the report. Individual failures are already listed in Checks.
+/// `changed` checks repo-relative paths against Git's working tree.
 pub fn concerns(status: &Status, running: bool, changed: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
-    let failing: Vec<_> = status
-        .checks
-        .iter()
-        .filter(|c| c.outcome == CheckOutcome::Fail)
-        .map(|c| c.name.as_str())
-        .collect();
-    if !failing.is_empty() {
-        out.push(format!("Failing check reported: {}", failing.join(", ")));
-    }
     if status.state == AgentState::Done {
         if !status
             .checks
@@ -975,6 +967,11 @@ mod tests {
         use crate::relay::{CheckReport, PlanItem};
         let mut report = status(AgentState::Done);
         report.files = vec!["src/a.rs".into(), "./src/b.rs".into()];
+        report.checks.push(CheckReport {
+            name: "cargo check".into(),
+            outcome: CheckOutcome::Fail,
+            detail: Some("Compiler error".into()),
+        });
         report.plan.push(PlanItem {
             text: "x".into(),
             state: StepState::Active,

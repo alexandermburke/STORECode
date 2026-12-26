@@ -19,6 +19,28 @@ use store_code_agents::{
 use store_code_core::AgentAccess;
 use team_panel::{Team, TeamRun};
 
+/// Keep the action in the same place as a draft grows to multiple lines.
+fn send_button(id: &'static str, label: String, enabled: bool) -> crate::motion::Hover {
+    crate::motion::hover(id)
+        .aria_label(label.clone())
+        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded_full()
+        .radius(px(14.))
+        .bg(rgb(if enabled {
+            theme::PRIMARY
+        } else {
+            theme::SELECTION
+        }))
+        .text_color(rgb(if enabled { 0xffffff } else { theme::TEXT_MUTED }))
+        .when(enabled, |b| b.cursor_pointer())
+        .child(crate::controls::glyph(IconName::ArrowUp))
+}
+
 #[derive(Clone, Copy)]
 enum LaunchInput {
     Direct,
@@ -42,6 +64,16 @@ struct Tab {
 const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Refresh rate for estimates and activity times.
 const CLOCK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Disclosure choices for the selected agent, reset when the selection changes.
+#[derive(Default)]
+struct AgentDetail {
+    progress: bool,
+    earlier: bool,
+    assignment: bool,
+    traffic: bool,
+    passed: bool,
+}
 
 #[derive(Default)]
 pub struct Dock {
@@ -67,6 +99,7 @@ pub struct Dock {
     pub orchestrate: bool,
     /// Selected agent. `None` opens the team overview.
     agent: Option<String>,
+    detail: AgentDetail,
     /// Last message opened from each agent.
     agent_seen: std::collections::HashMap<String, u64>,
     stop_confirm: bool,
@@ -85,6 +118,10 @@ pub struct Dock {
 }
 
 impl Dock {
+    pub fn showing_overview(&self) -> bool {
+        self.orchestrate && self.agent.is_none() && !(self.open && self.full)
+    }
+
     /// Any terminals or agents still open?
     pub fn has_sessions(&self) -> bool {
         self.starting || self.tabs.iter().any(|t| !t.exited)
@@ -629,17 +666,30 @@ impl Workspace {
                 menu = menu.label("New Codex and Claude sessions");
                 for access in AgentAccess::ALL {
                     let workspace = workspace.clone();
-                    let label = format!("{} - {}", access.label(), access.detail());
                     menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(access == current)
-                            .on_click(move |_, _, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.settings.agents.access = access;
-                                    this.save_session(cx);
-                                    cx.notify();
-                                });
-                            }),
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .py_0p5()
+                                .text_sm()
+                                .child(access.label())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(theme::TEXT_MUTED))
+                                        .child(access.detail()),
+                                )
+                        })
+                        .accessibility_label(format!("{}. {}", access.label(), access.detail()))
+                        .checked(access == current)
+                        .on_click(move |_, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.agents.access = access;
+                                this.save_session(cx);
+                                cx.notify();
+                            });
+                        }),
                     );
                 }
                 menu
@@ -697,9 +747,11 @@ impl Workspace {
                 .when(d.open && d.team.visible, |b| b.bg(rgb(theme::SELECTION)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_team(window, cx))),
         );
-        bar = bar
-            .child(self.models_button(compact, cx))
-            .child(self.access_button(compact, cx));
+        if !d.open || !d.team.visible {
+            bar = bar
+                .child(self.models_button(compact, cx))
+                .child(self.access_button(compact, cx));
+        }
         if d.open && !d.tabs.is_empty() {
             let attention: std::collections::HashSet<String> = self
                 .agent_rows()
@@ -943,7 +995,7 @@ impl Workspace {
             return dock
                 .child(crate::motion::enter(
                     ElementId::Name(format!("dock-team-{}", self.active).into()),
-                    self.team_view(cx),
+                    self.team_view(compact, cx),
                 ))
                 .into_any_element();
         }
@@ -984,7 +1036,6 @@ impl Workspace {
                             "inbox",
                             message,
                             scroll::message_lines(d.full),
-                            cx,
                         )),
                 );
             }
